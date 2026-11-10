@@ -2,7 +2,7 @@ import { StandingBadge } from "@/components/v2/Standing";
 import { requireOrg } from "@/lib/v2/tenant";
 import { standing } from "@/lib/v2/trustTiers";
 import { companyProfile } from "@sealedrfq/db/workspace";
-import { ListingEditor } from "./ProfileControls";
+import { ListingEditor, ProfileEditor } from "./ProfileControls";
 
 export const dynamic = "force-dynamic";
 
@@ -79,10 +79,24 @@ export default async function Page({ params }: { params: Promise<{ org: string }
                 : "The address is visible only inside this organisation. Other organisations see 'not shared'."}
             </div>
             <div className="note">
-              Name, country, role, summary and website are read-only here. This application cannot
-              change them yet: the organisation record has no write path for the app, so they are
-              set outside it.
+              The organisation's name comes from your identity provider and is changed there, not
+              here. Verification status is set by an issuer and cannot be changed from inside this
+              application at all — that is deliberate, because the directory shows it to buyers
+              deciding who may bid.
             </div>
+          </div>
+
+          <div className="panel">
+            <div className="head">
+              Edit the profile <span className="hint">administrators</span>
+            </div>
+            {isAdmin ? (
+              <ProfileEditor profile={p} />
+            ) : (
+              <div className="note">
+                An organisation administrator can change these details.
+              </div>
+            )}
           </div>
 
           <div className="panel">

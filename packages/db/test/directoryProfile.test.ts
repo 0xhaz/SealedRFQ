@@ -180,21 +180,38 @@ withDb("company profile", () => {
     expect(other.rows[0].c).toBeNull();
   });
 
-  it("cannot be edited by the application role: there is no UPDATE policy on organizations", async () => {
-    // Documents a gap rather than a feature. The grant says UPDATE; row-level security says zero
-    // rows. If this starts failing, a migration added a policy, and the same migration must stop
-    // verification_status from being writable by the organization it describes.
-    const res = await withTenant(SUP_ADMIN, ORG_PUBLIC, (q) =>
-      q.query(
-        "UPDATE organizations SET summary = 'changed', verification_status = 'issuer_verified' WHERE id = $1",
-        [ORG_PUBLIC],
+  /**
+   * This test used to record the opposite: no UPDATE policy existed, so every edit silently
+   * affected zero rows, and its comment said that whichever migration added the policy must also
+   * stop `verification_status` being writable by the organization it describes. 0017 did both, so
+   * the tripwire fired as intended and this is the behaviour it asked for.
+   *
+   * The two halves fail differently on purpose. `summary` is granted and policy-allowed, so it
+   * writes. `verification_status` is outside the UPDATE grant, so it raises 42501 before any policy
+   * is consulted — which is why asking for both in one statement writes neither.
+   */
+  it("is editable by an administrator, except for the columns the grant withholds", async () => {
+    // ORG_PUBLIC is seeded issuer_verified, so the attempted value differs from the stored one:
+    // otherwise a refusal and a successful no-op write would look identical.
+    await expect(
+      withTenant(SUP_ADMIN, ORG_PUBLIC, (q) =>
+        q.query(
+          "UPDATE organizations SET summary = 'changed', verification_status = 'revoked' WHERE id = $1",
+          [ORG_PUBLIC],
+        ),
       ),
+    ).rejects.toMatchObject({ code: "42501" });
+
+    const res = await withTenant(SUP_ADMIN, ORG_PUBLIC, (q) =>
+      q.query("UPDATE organizations SET summary = 'changed' WHERE id = $1", [ORG_PUBLIC]),
     );
-    expect(res.rowCount).toBe(0);
-    const { rows } = await admin.query("SELECT summary FROM organizations WHERE id = $1", [
-      ORG_PUBLIC,
-    ]);
-    expect(rows[0].summary).toBe("We move cold goods");
+    expect(res.rowCount).toBe(1);
+    const { rows } = await admin.query(
+      "SELECT summary, verification_status FROM organizations WHERE id = $1",
+      [ORG_PUBLIC],
+    );
+    expect(rows[0].summary).toBe("changed");
+    expect(rows[0].verification_status).toBe("issuer_verified");
   });
 
   it("lets an administrator add and remove a tag and a region", async () => {
@@ -208,18 +225,25 @@ withDb("company profile", () => {
     expect(p?.capabilities).toEqual(["customs-brokerage"]);
   });
 
-  it("refuses a member, and the refusal is the admin check rather than the policy", async () => {
+  it("refuses a member at the accessor and again at the database", async () => {
     await expect(setListing(SUP_MEMBER, ORG_PUBLIC, "capability", "welding", true)).rejects.toThrow(
       ProfileError,
     );
-    // The policy alone would let the member write: this is the gap the application-level check covers.
-    await withTenant(SUP_MEMBER, ORG_PUBLIC, (q) =>
-      q.query("INSERT INTO organization_capabilities VALUES ($1, 'direct-write')", [ORG_PUBLIC]),
-    );
+    /*
+     * This second half used to assert that the raw INSERT succeeded, recording that the only gate
+     * was the application check above. 0017 added `app.is_org_admin()` to the policy, so a member
+     * who goes around the accessor is now refused too. Both layers are asserted because either one
+     * alone is a single point of failure, and the app-level one is the easier to bypass.
+     */
+    await expect(
+      withTenant(SUP_MEMBER, ORG_PUBLIC, (q) =>
+        q.query("INSERT INTO organization_capabilities VALUES ($1, 'direct-write')", [ORG_PUBLIC]),
+      ),
+    ).rejects.toThrow(/row-level security/);
     const { rows } = await admin.query(
       "SELECT 1 FROM organization_capabilities WHERE tag = 'direct-write'",
     );
-    expect(rows.length).toBe(1);
+    expect(rows.length).toBe(0);
   });
 
   it("cannot tag another organization", async () => {

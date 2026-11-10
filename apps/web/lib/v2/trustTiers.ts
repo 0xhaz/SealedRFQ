@@ -76,6 +76,6 @@ export const UNREPRESENTED_TIERS: { tier: string; needs: string }[] = [
   {
     tier: "Criterion qualified",
     needs:
-      "A qualification against a stated criterion, read for this organisation. Qualification today is recorded on Arc per wallet and per tender; the database has no link from an organisation to a wallet, and a directory is not scoped to one tender or criterion.",
+      "A qualification against a stated criterion, read for this organisation. An organisation-to-wallet link does exist, through organization_signers to wallet_links, but both are scoped to the viewer: a session sees only its own organisation's signers and only its own user's wallet links, so a directory can never read another organisation's. Qualification itself is recorded on Arc per wallet and per tender, and a directory listing is not scoped to one tender or criterion.",
   },
 ];
