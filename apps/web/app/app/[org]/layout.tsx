@@ -1,7 +1,7 @@
-import { Header } from "@/components/Header";
-import { OrgSwitcher } from "@/components/v2/OrgSwitcher";
+import { AppFrame } from "@/components/v2/AppFrame";
+import { ADMIN_ROLE, visibleGroups } from "@/lib/v2/nav";
 import { requireOrg } from "@/lib/v2/tenant";
-import { UserButton } from "@clerk/nextjs";
+import { auth } from "@clerk/nextjs/server";
 
 /**
  * Every page under `/app/[org]` is scoped by this one call. The invariant lives here rather than
@@ -15,16 +15,13 @@ export default async function OrgLayout({
   params: Promise<{ org: string }>;
 }) {
   const { org } = await params;
-  await requireOrg(org);
+  const { orgSegment } = await requireOrg(org);
+  // Asked of Clerk rather than read off `Tenant.role`, which has had its `org:` prefix stripped. The
+  // sidebar only hides a door; the page behind it must still refuse a member on its own.
+  const { has } = await auth();
   return (
-    <div className="shell">
-      <Header />
-      <div style={{ display: "flex", gap: 12, alignItems: "center", padding: "8px 0" }}>
-        <OrgSwitcher />
-        <div className="spacer" />
-        <UserButton />
-      </div>
+    <AppFrame groups={visibleGroups(has({ role: ADMIN_ROLE }))} orgSegment={orgSegment}>
       {children}
-    </div>
+    </AppFrame>
   );
 }
