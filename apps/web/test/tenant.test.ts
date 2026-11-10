@@ -21,7 +21,7 @@ vi.mock("next/navigation", () => ({
   },
 }));
 
-import { requireOrg, sessionTenant } from "@/lib/v2/tenant";
+import { requireOrg, requireOrgAdmin, sessionTenant } from "@/lib/v2/tenant";
 
 const USER = "11111111-1111-4111-8111-111111111111";
 const ORG = "22222222-2222-4222-8222-222222222222";
@@ -133,5 +133,47 @@ describe("sessionTenant", () => {
   it("is null without an organization, so an action can refuse in its own way", async () => {
     authMock.mockResolvedValue({ userId: "user_1", orgId: null, orgSlug: null });
     await expect(sessionTenant()).resolves.toBeNull();
+  });
+});
+
+/**
+ * Hiding a link is not access control.
+ *
+ * The sidebar omits the settings entries for a member, and before `requireOrgAdmin` existed a
+ * member who typed the URL arrived anyway. ADR-006 and ADR-022 both name that mistake: an
+ * app-level list is necessary for a tidy interface and never sufficient for refusing anybody.
+ */
+describe("requireOrgAdmin", () => {
+  const session = (role: string, has: (c: { role: string }) => boolean) => ({
+    userId: "user_1",
+    orgId: "org_1",
+    orgSlug: "acme",
+    orgRole: role,
+    has,
+    redirectToSignIn: signIn,
+  });
+
+  it("admits an administrator", async () => {
+    authMock.mockResolvedValue(session("org:admin", ({ role }) => role === "org:admin"));
+    upsertUser.mockResolvedValue(USER);
+    upsertOrganization.mockResolvedValue(ORG);
+    await expect(requireOrgAdmin("acme")).resolves.toMatchObject({ orgId: ORG, role: "admin" });
+  });
+
+  it("refuses a member who types the URL, rather than merely not linking it", async () => {
+    authMock.mockResolvedValue(session("org:member", () => false));
+    upsertUser.mockResolvedValue(USER);
+    upsertOrganization.mockResolvedValue(ORG);
+    expect(await capture(() => requireOrgAdmin("acme"))).toBe("/app/acme/inbox");
+  });
+
+  it("never consults the membership projection to decide", async () => {
+    // The role comes from the Clerk session. A projection read here would reintroduce the
+    // single-gate collapse that ADR-024 exists to prevent.
+    authMock.mockResolvedValue(session("org:member", () => false));
+    upsertUser.mockResolvedValue(USER);
+    upsertOrganization.mockResolvedValue(ORG);
+    await capture(() => requireOrgAdmin("acme"));
+    expect(myOrganizations).not.toHaveBeenCalled();
   });
 });

@@ -1,11 +1,11 @@
-import { requireOrg } from "@/lib/v2/tenant";
+import { requireOrgAdmin } from "@/lib/v2/tenant";
 
 export const dynamic = "force-dynamic";
 
 export default async function Page({ params }: { params: Promise<{ org: string }> }) {
   const { org } = await params;
   // The layout has already run this; a page cannot assume it did, as the inbox notes.
-  await requireOrg(org);
+  await requireOrgAdmin(org);
   return (
     <section className="desk-head">
       <h2 className="section-title">Wallets & signers</h2>

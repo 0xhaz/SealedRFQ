@@ -68,3 +68,25 @@ export const requireOrg = cache(async (slug: string): Promise<Tenant> => {
   if (seg !== slug) redirect(`/app/${seg}/inbox`);
   return resolve({ ...s, userId: s.userId, orgId: s.orgId }, seg);
 });
+
+/**
+ * The tenant, but only for an administrator of it.
+ *
+ * Hiding a link is not access control. The sidebar omits the settings entries for a member, and a
+ * member who types the URL would still arrive — which is the mistake ADR-006 and ADR-022 both name
+ * about this codebase's own ancestors: an app-level list is necessary for a tidy interface and
+ * never sufficient for refusing anybody. The refusal has to live on the page.
+ *
+ * Redirects to the organization's inbox rather than erroring, because a member reaching an
+ * administrator's page is ordinarily a stale link or a shared URL, not an attack, and an inbox is a
+ * more useful answer than a wall. It discloses nothing either way: the page is never rendered and
+ * nothing about it is read.
+ */
+export const requireOrgAdmin = cache(async (slug: string): Promise<Tenant> => {
+  const tenant = await requireOrg(slug);
+  const { has } = await auth();
+  // The real Clerk role string. An invented slug makes has() return false forever, which fails
+  // closed but renders the page for nobody and looks like a bug rather than a policy.
+  if (!has({ role: "org:admin" })) redirect(`/app/${tenant.orgSegment}/inbox`);
+  return tenant;
+});
