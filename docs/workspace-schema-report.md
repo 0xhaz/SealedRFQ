@@ -49,7 +49,7 @@ Commands run (abbreviated): `pnpm db:migrate` (applied 0014); `npx vitest run` (
 
 ## Unsure / concerns
 
-- Any member of the active org can create delegations and agents. RFC implies owner/admin should gate this. I did not gate on role because memberships is RLS-protected and `role` vs `clerk_role` is unsettled; needs a definer role function.
+- RESOLVED in 0015: creating/updating agents and creating/revoking delegations require `clerk_role = 'org:admin'` in the active org via `app.is_org_admin()` (definer). Reads stay open to members. Member tests assert the row-level-security message, not just 42501; member revoke/update affects 0 rows. Mutation check (function returning true) failed 3 gate tests. Tests: db 164 -> 170 (7 files); turbo --force 8/8. No DELETE is deliberate (history); status comment says recorded, not enforced.
 - Action vocabulary and 366-day cap are my choices; verify against the Agent surface.
 - No DELETE on agents/delegations means an agent cannot be removed by the app role (no retired state added).
 - `record_agent_verification` trusts the caller's verdict (the app runs verifyAgent). Not a stronger posture than today.

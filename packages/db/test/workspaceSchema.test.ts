@@ -23,6 +23,8 @@ const withDb = reachable ? describe : describe.skip;
 
 const U_A = "11111111-1111-1111-1111-111111111111";
 const U_B = "22222222-2222-2222-2222-222222222222";
+// A plain member of ORG_A: sees what an admin sees, may not create or revoke.
+const U_M = "44444444-4444-4444-4444-444444444444";
 const ORG_A = "aaaaaaaa-0000-0000-0000-000000000001";
 const ORG_B = "aaaaaaaa-0000-0000-0000-000000000002";
 const ORG_PUBLIC = "aaaaaaaa-0000-0000-0000-000000000003";
@@ -36,12 +38,13 @@ beforeEach(async () => {
   await admin.query(`
     TRUNCATE request_responses, request_invitations, documents, requests, memberships,
              organizations, users, membership_removals RESTART IDENTITY CASCADE;
-    INSERT INTO users (id, clerk_user_id) VALUES ('${U_A}','user_a'), ('${U_B}','user_b');
+    INSERT INTO users (id, clerk_user_id) VALUES ('${U_A}','user_a'), ('${U_B}','user_b'), ('${U_M}','user_m');
     INSERT INTO organizations (id, name, clerk_org_id, contact_email) VALUES
       ('${ORG_A}','Org A','org_a','a@example.com'), ('${ORG_B}','Org B','org_b','b@example.com');
     INSERT INTO organizations (id, name, clerk_org_id, discoverable, contact_email, contact_visibility)
       VALUES ('${ORG_PUBLIC}','Open Co','org_pub', true, 'hello@open.example', 'public');
-    INSERT INTO memberships (org_id, user_id) VALUES ('${ORG_A}','${U_A}'), ('${ORG_B}','${U_B}');
+    INSERT INTO memberships (org_id, user_id, clerk_role) VALUES
+      ('${ORG_A}','${U_A}','org:admin'), ('${ORG_B}','${U_B}','org:admin'), ('${ORG_A}','${U_M}','org:member');
     INSERT INTO agent_profiles (id, organization_id, name) VALUES
       ('${AGENT_A}','${ORG_A}','A agent'), ('${AGENT_B}','${ORG_B}','B agent');
     INSERT INTO agent_delegations (id, agent_id, organization_id, granted_by, allowed_actions,
@@ -134,6 +137,80 @@ withDb("agent tenancy", () => {
         ),
       ),
     ).rejects.toMatchObject({ code: "42501" });
+  });
+});
+
+withDb("the admin gate", () => {
+  const newAgent = (q: pg.PoolClient) =>
+    q.query("INSERT INTO agent_profiles (organization_id, name) VALUES ($1,'new')", [ORG_A]);
+  const newDelegation = (q: pg.PoolClient, by: string) =>
+    q.query(
+      `INSERT INTO agent_delegations (agent_id, organization_id, granted_by, allowed_actions,
+         tender_scope, max_amount, daily_limit, expires_at)
+       VALUES ($1,$2,$3, ARRAY['read_tender'], ARRAY[$4]::uuid[], 1, 1, now() + interval '1 day')`,
+      [AGENT_A, ORG_A, by, TENDER],
+    );
+
+  it("refuses a plain member creating an agent, as a row-level-security violation", async () => {
+    // 42501 alone is also what a missing column grant raises; the message tells the policy apart.
+    await expect(withTenant(U_M, ORG_A, newAgent)).rejects.toMatchObject({
+      code: "42501",
+      message: expect.stringMatching(/row-level security/),
+    });
+    expect((await admin.query("SELECT 1 FROM agent_profiles WHERE name='new'")).rows).toHaveLength(
+      0,
+    );
+  });
+
+  it("refuses a plain member creating a delegation, as a row-level-security violation", async () => {
+    await expect(withTenant(U_M, ORG_A, (q) => newDelegation(q, U_M))).rejects.toMatchObject({
+      code: "42501",
+      message: expect.stringMatching(/row-level security/),
+    });
+    const { rows } = await admin.query("SELECT count(*)::int AS n FROM agent_delegations");
+    expect(rows[0].n).toBe(1);
+  });
+
+  it("lets an admin create both", async () => {
+    await withTenant(U_A, ORG_A, newAgent);
+    await withTenant(U_A, ORG_A, (q) => newDelegation(q, U_A));
+    expect((await admin.query("SELECT 1 FROM agent_profiles WHERE name='new'")).rows).toHaveLength(
+      1,
+    );
+    expect((await admin.query("SELECT count(*)::int AS n FROM agent_delegations")).rows[0].n).toBe(
+      2,
+    );
+  });
+
+  it("does not let a member revoke or edit; the row is simply not updatable to them", async () => {
+    const r = await withTenant(U_M, ORG_A, (q) =>
+      q.query("UPDATE agent_delegations SET revoked_at = now() WHERE id = $1", [DELEG_A]),
+    );
+    expect(r.rowCount).toBe(0);
+    const e = await withTenant(U_M, ORG_A, (q) =>
+      q.query("UPDATE agent_profiles SET name = 'renamed' WHERE id = $1", [AGENT_A]),
+    );
+    expect(e.rowCount).toBe(0);
+    expect(
+      (await admin.query("SELECT revoked_at FROM agent_delegations WHERE id=$1", [DELEG_A])).rows[0]
+        .revoked_at,
+    ).toBeNull();
+    expect(
+      (await admin.query("SELECT name FROM agent_profiles WHERE id=$1", [AGENT_A])).rows[0].name,
+    ).toBe("A agent");
+  });
+
+  it("keeps reads open to a plain member", async () => {
+    const seen = await withTenant(U_M, ORG_A, async (q) => ({
+      agents: (await q.query("SELECT id FROM agent_profiles")).rows.map((r) => r.id),
+      deleg: (await q.query("SELECT id FROM agent_delegations")).rows.map((r) => r.id),
+    }));
+    expect(seen).toEqual({ agents: [AGENT_A], deleg: [DELEG_A] });
+  });
+
+  it("treats a stale or forged role as no role", async () => {
+    // An admin of ORG_B acting as ORG_A is not a member there, so active_org() is NULL.
+    await expect(withTenant(U_B, ORG_A, newAgent)).rejects.toMatchObject({ code: "42501" });
   });
 });
 
@@ -431,8 +508,8 @@ withDb("grants and functions", () => {
         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
        WHERE n.nspname = 'app' AND p.proname IN
          ('org_is_discoverable','organization_contact','record_agent_verification',
-          'reset_agent_verification','freeze_delegation_revocation')`);
-    expect(rows).toHaveLength(5);
+          'reset_agent_verification','freeze_delegation_revocation','is_org_admin')`);
+    expect(rows).toHaveLength(6);
     for (const r of rows) {
       expect(r.proconfig).toContain("search_path=pg_catalog, pg_temp");
       // A NULL or `=X/...` entry would mean PUBLIC holds EXECUTE.
