@@ -9,8 +9,18 @@ export default async function NewRequest({ params }: { params: Promise<{ org: st
   const { org } = await params;
   const { userId, orgId, orgSegment } = await requireOrg(org);
 
-  // Offered only the organization actually acted as; the action ignores any other.
-  const buying = (await myOrganizations(userId)).filter((o) => o.can_buy && o.id === orgId);
+  /*
+   * Three different situations used to arrive here as one message, "This organisation cannot buy".
+   * Only the third is about buying, and the first is the one that actually happens: membership rows
+   * come from a Clerk webhook, while the user and organization rows are upserted from the session on
+   * every request. So a brand-new organization has a row, has a user, and has no membership until
+   * the webhook lands — and `app.active_org()` returns NULL without one, which empties this list and
+   * every other org-scoped query. Telling someone their organisation cannot buy sends them to edit a
+   * profile flag that is already correct.
+   */
+  const mine = await myOrganizations(userId);
+  const acting = mine.find((o) => o.id === orgId);
+  const buying = acting?.can_buy ? [acting] : [];
 
   return (
     <>
@@ -24,11 +34,25 @@ export default async function NewRequest({ params }: { params: Promise<{ org: st
 
       <div className="grid">
         <div className="col">
-          {buying.length === 0 ? (
+          {!acting ? (
             <div className="panel">
-              <div className="head">Nothing to post from</div>
+              <div className="head">Your membership has not arrived yet</div>
               <div className="note" style={{ margin: "0 20px 18px" }}>
-                This organisation cannot buy. <Link href={`/app/${orgSegment}/inbox`}>Back to the inbox</Link>.
+                You are signed in to this organisation, but this workspace has no membership record
+                for you yet, so it cannot show you anything belonging to it. Membership arrives from
+                your identity provider a moment after the organisation is created or you are added
+                to it. If it does not appear after a reload, the webhook that delivers it has not
+                reached this environment, and an administrator needs to look at it.{" "}
+                <Link href={`/app/${orgSegment}/inbox`}>Back to the inbox</Link>.
+              </div>
+            </div>
+          ) : buying.length === 0 ? (
+            <div className="panel">
+              <div className="head">This organisation is not set up to buy</div>
+              <div className="note" style={{ margin: "0 20px 18px" }}>
+                An administrator can turn buying on under{" "}
+                <Link href={`/app/${orgSegment}/profile`}>Company profile</Link>, then post a
+                request from here. <Link href={`/app/${orgSegment}/inbox`}>Back to the inbox</Link>.
               </div>
             </div>
           ) : (
