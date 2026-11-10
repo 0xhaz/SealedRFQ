@@ -21,6 +21,10 @@
       "types": "./dist/documents.d.ts",
       "import": "./dist/documents.js"
     },
+    "./agents": {
+      "types": "./dist/agents.d.ts",
+      "import": "./dist/agents.js"
+    },
     "./workspace": {
       "types": "./dist/workspace.d.ts",
       "import": "./dist/workspace.js"
