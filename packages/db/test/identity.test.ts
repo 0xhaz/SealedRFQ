@@ -581,16 +581,18 @@ withDb("wallet links", () => {
     );
     await expect(
       admin.query(
-        `INSERT INTO organization_signers (organization_id, wallet_link_id, approval_scope)
-         VALUES ($1,$2,'payments')`,
+        `INSERT INTO organization_signers (organization_id, wallet_link_id, approval_scope, limits_json)
+         VALUES ($1,$2,'payment','{"min_amount":"0","max_amount":"1","currency":"USDC"}')`,
         [ORG, id],
       ),
     ).resolves.toBeTruthy();
   });
 
-  it("gives the application role no access to organization_signers", async () => {
+  // 0016 gave the application role SELECT, INSERT and UPDATE(revoked_at) on signers, gated by
+  // policy; what it must still lack is any way to erase a nomination. Writes are in signers.test.ts.
+  it("gives the application role no way to delete a signer", async () => {
     await expect(
-      withUser(USER, (q) => q.query("SELECT 1 FROM organization_signers")),
+      withUser(USER, (q) => q.query("DELETE FROM organization_signers")),
     ).rejects.toThrow(/permission denied/);
   });
 });

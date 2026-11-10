@@ -28,6 +28,10 @@
     "./workspace": {
       "types": "./dist/workspace.d.ts",
       "import": "./dist/workspace.js"
+    },
+    "./signers": {
+      "types": "./dist/signers.d.ts",
+      "import": "./dist/signers.js"
     }
   },
   "scripts": {
