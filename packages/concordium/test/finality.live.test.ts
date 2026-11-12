@@ -12,6 +12,7 @@
 import { ConcordiumGRPCNodeClient, credentials } from "@concordium/web-sdk/nodejs";
 import { bls12_381 as bls } from "@noble/curves/bls12-381.js";
 import { beforeAll, describe, expect, it } from "vitest";
+import { meetsStakeQuorum, periodOfEpoch } from "../src/epochTransition.js";
 import { type FinalityProof, fetchFinalityProof } from "../src/finality.js";
 
 const live = process.env.CCD_LIVE === "1";
@@ -76,8 +77,19 @@ describe.skipIf(!live)("a live quorum certificate", () => {
 
   it("carries more than two thirds of effective stake", () => {
     // Quorum is measured in stake, not in headcount, which is the detail most descriptions skip.
-    expect(proof.signedStakeBps).toBeGreaterThan(6_667);
+    // Asserted through the same bigint predicate the contract applies rather than through the
+    // basis-point figure, which floors and so disagrees with the contract near the threshold.
+    expect(proof.meetsQuorum).toBe(true);
+    expect(meetsStakeQuorum(proof.signedStake, proof.totalStake)).toBe(true);
     expect(proof.signedStake).toBeLessThanOrEqual(proof.totalStake);
+    // Reported, not relied on.
+    expect(proof.signedStakeBps).toBeGreaterThanOrEqual(6_666);
+  });
+
+  it("names the reward period its committee belongs to", () => {
+    // The period the committee must be registered under. Derived once, here, because deriving it
+    // a second time at the call site is how a committee gets filed against the wrong period.
+    expect(proof.period).toBe(periodOfEpoch(proof.epoch));
   });
 
   it("is encoded the way the contract reads it", () => {

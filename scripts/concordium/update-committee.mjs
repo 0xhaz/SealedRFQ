@@ -12,13 +12,25 @@
  * same committee off a Concordium node and check the hash registered here against it. That is a
  * weaker claim than a proof and is described as one.
  *
+ * Three states have to stay apart here, and conflating any two of them is how this goes wrong:
+ * the registry is current; the registry is behind and can be fixed now; and the registry is
+ * behind because Concordium has not entered the period yet, so there is nothing to read. The last
+ * of those happens at every reward period boundary, lasts minutes, needs nobody, and an earlier
+ * version of this script exited non-zero on it with a message about clocks disagreeing.
+ *
+ * A node that cannot be reached is a fourth answer and not a verdict on the registry.
+ * `classifyTransition` holds that decision, pure and unit-tested, so the cases that cannot be
+ * arranged against a live chain are still covered.
+ *
  * Usage:
  *   node scripts/concordium/update-committee.mjs [--dry-run]
+ *   node scripts/concordium/update-committee.mjs --check [--json]
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ConcordiumGRPCNodeClient, credentials } from "@concordium/web-sdk/nodejs";
-import { fetchFinalityProof } from "@sealedrfq/concordium/finality";
+import { classifyTransition } from "@sealedrfq/concordium";
+import { fetchFinalityProof, readFinalizedEpoch } from "@sealedrfq/concordium/finality";
 import { http, createPublicClient, createWalletClient, parseAbi } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
@@ -26,6 +38,8 @@ const ROOT = resolve(import.meta.dirname, "../..");
 const dryRun = process.argv.includes("--dry-run");
 /** Report whether the registry is current and exit non-zero if not. Needs no signing key. */
 const checkOnly = process.argv.includes("--check");
+/** Machine-readable, so a dashboard consumes the state rather than parsing a sentence. */
+const jsonOut = process.argv.includes("--json");
 
 function die(message) {
   console.error(`\n  ${message}\n`);
@@ -58,12 +72,22 @@ const REGISTRY = process.env.V2_EPOCH_REGISTRY;
 const RPC = process.env.ARC_TESTNET_RPC_URL;
 const PK = process.env.ADMIN_PK;
 if (!REGISTRY || !RPC) die("V2_EPOCH_REGISTRY and ARC_TESTNET_RPC_URL must be set");
-if (!PK && !checkOnly) die("ADMIN_PK must be set, or pass --check to report without updating");
+const REWARD_PERIOD_EPOCHS = BigInt(process.env.CCD_REWARD_PERIOD_EPOCHS ?? 24);
+// A dry run sends nothing, so it has no business demanding a signing key. It did, which meant the
+// one mode safe to run anywhere was the one mode that needed the secret.
+if (!PK && !checkOnly && !dryRun) {
+  die("ADMIN_PK must be set, or pass --check or --dry-run to report without updating");
+}
 
 const ABI = parseAbi([
   "function currentPeriod() view returns (uint64)",
   "function currentEpoch() view returns (uint64)",
   "function periodsBehind() view returns (uint64)",
+  "function latestPeriod() view returns (uint64)",
+  // The gate the contract actually applies. `periodsBehind` is a gap, and a gap of zero does not
+  // imply the gate is open: register a period ahead of the clock while the clock's own is missing
+  // and `periodsBehind` reads 0 while every qualification is refused.
+  "function isFresh() view returns (bool)",
   "function proposeCommittee(uint64 period, bytes32 membersHash, uint128 totalStake)",
   "function committees(uint64 period) view returns (bytes32 membersHash, uint128 totalStake, uint64 registeredAt, bool present)",
 ]);
@@ -86,28 +110,88 @@ const ccd = new ConcordiumGRPCNodeClient(
   credentials.createSsl(),
 );
 
-const [period, epoch, behind] = await Promise.all([
-  publicClient.readContract({ address: REGISTRY, abi: ABI, functionName: "currentPeriod" }),
-  publicClient.readContract({ address: REGISTRY, abi: ABI, functionName: "currentEpoch" }),
-  publicClient.readContract({ address: REGISTRY, abi: ABI, functionName: "periodsBehind" }),
+const read = (functionName) =>
+  publicClient.readContract({ address: REGISTRY, abi: ABI, functionName });
+
+const [period, epoch, behind, latestPeriod, fresh] = await Promise.all([
+  read("currentPeriod"),
+  read("currentEpoch"),
+  read("periodsBehind"),
+  read("latestPeriod"),
+  read("isFresh"),
 ]);
-console.log(`\nregistry        ${REGISTRY}`);
-console.log(`updater         ${account?.address ?? "(none: --check)"}`);
-console.log(`epoch / period  ${epoch} / ${period}`);
-console.log(`periods behind  ${behind}`);
+
+// Asked of the node, not assumed, so a boundary can be told apart from a neglected registry.
+const concordium = await readFinalizedEpoch(ccd);
+const state = classifyTransition(
+  { currentEpoch: epoch, currentPeriod: period, latestPeriod, currentPeriodPresent: fresh },
+  concordium,
+  { rewardPeriodEpochs: REWARD_PERIOD_EPOCHS },
+);
+
+if (jsonOut) {
+  // For a dashboard, which needs the distinction rather than a paragraph about it.
+  console.log(
+    JSON.stringify(
+      {
+        registry: REGISTRY,
+        arcEpoch: String(epoch),
+        arcPeriod: String(period),
+        latestPeriod: String(latestPeriod),
+        concordiumEpoch: concordium.reachable ? String(concordium.finalizedEpoch) : null,
+        concordiumUnreachable: concordium.reachable ? null : concordium.reason,
+        ...state,
+        periodsBehind: String(state.periodsBehind),
+        epochsBehind: state.epochsBehind === undefined ? null : String(state.epochsBehind),
+        epochsAhead: state.epochsAhead === undefined ? null : String(state.epochsAhead),
+        registrablePeriod:
+          state.registrablePeriod === undefined ? null : String(state.registrablePeriod),
+      },
+      null,
+      2,
+    ),
+  );
+} else {
+  console.log(`\nregistry        ${REGISTRY}`);
+  console.log(`updater         ${account?.address ?? "(none: reporting only)"}`);
+  console.log(`arc epoch/period  ${epoch} / ${period}`);
+  console.log(
+    `ccd epoch         ${concordium.reachable ? concordium.finalizedEpoch : `unreachable (${concordium.reason})`}`,
+  );
+  console.log(`latest registered ${latestPeriod}, periods behind ${behind}`);
+  console.log(`gate              ${state.gateOpen ? "open" : "SHUT — qualification is refused"}`);
+  console.log(`\n[${state.severity}] ${state.state}: ${state.summary}\n`);
+}
 
 if (checkOnly) {
-  // Behind by one period or more means the registry is refusing every certificate right now.
-  console.log(
-    behind === 0n
-      ? "\nregistry is current\n"
-      : `\nREGISTRY IS ${behind} PERIOD(S) BEHIND — every qualification is being refused\n`,
+  // Exit on the gate, not on the gap: `periodsBehind` can read zero while the gate is shut. The
+  // message above says which of the five states it is, so a boundary blip is distinguishable in a
+  // log from a registry nobody has updated for a day, even though both are fail-closed and both
+  // exit non-zero.
+  process.exit(state.gateOpen ? 0 : 1);
+}
+
+if (state.state === "clock-disagreement") {
+  die(
+    `${state.summary}.\n  Registering a committee against the wrong period makes it unusable, silently.`,
   );
-  process.exit(behind === 0n ? 0 : 1);
+}
+
+if (state.state === "unreachable") {
+  die(`Concordium could not be reached, so there is no committee to read: ${concordium.reason}`);
+}
+
+if (state.severity === "wait" && state.state !== "unreachable") {
+  // Not a failure, in either direction. Either the committee for this period does not exist yet
+  // anywhere, or it exists under a period the registry's clock has not reached; the next
+  // scheduled run finds it. Exiting non-zero here would have trained everyone to ignore a red job
+  // at every reward period boundary, which costs more than it buys.
+  console.log("  nothing to register yet; the next run will pick it up.\n");
+  process.exit(0);
 }
 
 // The committee comes from a real finalized block, so what is registered is what actually signs.
-const proof = await fetchFinalityProof(ccd);
+const proof = await fetchFinalityProof(ccd, { rewardPeriodEpochs: REWARD_PERIOD_EPOCHS });
 console.log(`\ncommittee from block ${proof.blockHash}`);
 console.log(`  epoch ${proof.epoch}, ${proof.signedStakeBps} bps of stake signed`);
 console.log(`  membersHash ${proof.membersHash}`);
@@ -115,10 +199,11 @@ console.log(`  totalStake  ${proof.totalStake}`);
 
 // The registry's clock, not Concordium's: they are derived from the same era genesis, but a
 // drifting Arc timestamp would otherwise register a committee against the wrong period.
-const proofPeriod = proof.epoch / BigInt(process.env.CCD_REWARD_PERIOD_EPOCHS ?? 24);
-if (proofPeriod !== period) {
+// Derived inside `fetchFinalityProof` from the certificate's own epoch, rather than a second time
+// here: two derivations of the same number is how one of them ends up wrong.
+if (proof.period !== period) {
   die(
-    `the certificate is from period ${proofPeriod} but the registry says ${period}.\n  Registering a committee against the wrong period makes it unusable, silently.`,
+    `the certificate is from period ${proof.period} but the registry says ${period}.\n  The classification above said ${state.state}; this is a second, later disagreement.\n  Registering a committee against the wrong period makes it unusable, silently.`,
   );
 }
 

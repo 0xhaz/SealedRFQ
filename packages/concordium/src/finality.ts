@@ -21,12 +21,24 @@ import type { ConcordiumGRPCClient } from "@concordium/web-sdk";
 import { BlockHash } from "@concordium/web-sdk";
 import { bls12_381 as bls } from "@noble/curves/bls12-381.js";
 import { type CommitteeMember, encodeCommittee, signerBitmap } from "./committee.js";
+import {
+  type ConcordiumView,
+  meetsStakeQuorum,
+  periodOfEpoch,
+  stakeBps,
+} from "./epochTransition.js";
 
 export type FinalityProof = {
   /** The block the certificate speaks for, which is not the block it was found in. */
   blockHash: `0x${string}`;
   round: bigint;
   epoch: bigint;
+  /**
+   * The reward period the certificate's epoch falls in, which is the committee it must be verified
+   * against. Carried rather than left to the caller: deriving it a second time is how a committee
+   * gets registered against the wrong period, and that failure is silent.
+   */
+  period: bigint;
   /** The committee, encoded as the contract reads it. */
   members: `0x${string}`;
   membersHash: `0x${string}`;
@@ -35,8 +47,10 @@ export type FinalityProof = {
   signature: `0x${string}`;
   totalStake: bigint;
   signedStake: bigint;
-  /** Basis points of effective stake that signed. Quorum is two thirds, so above 6667. */
+  /** Basis points of effective stake that signed. For reporting; the decision is `meetsQuorum`. */
   signedStakeBps: number;
+  /** Two thirds of stake, by the same comparison the contract makes. */
+  meetsQuorum: boolean;
 };
 
 const hex = (b: Uint8Array): `0x${string}` => `0x${Buffer.from(b).toString("hex")}`;
@@ -60,7 +74,7 @@ function uncompressG1(compressed: Uint8Array): `0x${string}` {
  */
 export async function fetchFinalityProof(
   client: ConcordiumGRPCClient,
-  options: { maxBlocksBack?: number } = {},
+  options: { maxBlocksBack?: number; rewardPeriodEpochs?: bigint } = {},
 ): Promise<FinalityProof> {
   const maxBack = options.maxBlocksBack ?? 8;
   const consensus = await client.getConsensusStatus();
@@ -99,12 +113,14 @@ export async function fetchFinalityProof(
     const signedStake = members
       .filter((m) => signed.has(m.bakerId))
       .reduce((sum, m) => sum + m.stake, 0n);
-    const signedStakeBps = Number((signedStake * 10_000n) / committee.totalStake);
-    // Two thirds of effective stake, not of headcount. A certificate below that was never valid,
-    // and sending it on would waste a transaction to be told so by the contract.
-    if (signedStakeBps <= 6_667) {
+    // Two thirds of effective stake, not of headcount, and compared in bigint by exactly the
+    // predicate the contract applies. Gating on the basis-point figure instead rejected
+    // certificates that were genuinely above two thirds but floored to 6667, which the chain and
+    // the contract both accept: the strictness was a rounding artefact, not a rule.
+    const bps = stakeBps(signedStake, committee.totalStake);
+    if (!meetsStakeQuorum(signedStake, committee.totalStake)) {
       throw new Error(
-        `certificate for ${qc.blockHash} carries only ${signedStakeBps} bps of stake, below quorum`,
+        `certificate for ${qc.blockHash} carries only ${bps} bps of stake (${signedStake} of ${committee.totalStake}), below quorum`,
       );
     }
 
@@ -112,15 +128,47 @@ export async function fetchFinalityProof(
       blockHash: `0x${qc.blockHash}`,
       round: BigInt(qc.round),
       epoch: BigInt(qc.epoch),
+      period: periodOfEpoch(BigInt(qc.epoch), options.rewardPeriodEpochs ?? 24n),
       members: hex(committee.encoded),
       membersHash: committee.hash,
       signerBits: hex(bits),
       signature: uncompressG1(Buffer.from(qc.aggregateSignature, "hex")),
       totalStake: committee.totalStake,
       signedStake,
-      signedStakeBps,
+      signedStakeBps: bps,
+      meetsQuorum: true,
     };
   }
 
   throw new Error(`no quorum certificate found within ${maxBack} blocks of the last finalized one`);
+}
+
+/**
+ * The latest epoch a committee can actually be read for, or that the node could not be asked.
+ *
+ * The *last finalized* block's epoch, not the chain's current round. The committee for a reward
+ * period can only be read off a block, and reading it off an unfinalized one means registering a
+ * committee that a fork could still remove. One epoch of caution against a committee the chain
+ * might disown is a trade worth making when the registration is the one trusted step in the design.
+ *
+ * Returns rather than throws, because "the node could not be reached" is a third answer and the
+ * caller has to be able to tell it apart from "the committee is not there". An outage rendered as
+ * a finding is the failure this whole path is shaped to avoid.
+ */
+export async function readFinalizedEpoch(client: ConcordiumGRPCClient): Promise<ConcordiumView> {
+  try {
+    const consensus = await client.getConsensusStatus();
+    const info = await client.getBlockInfo(consensus.lastFinalizedBlock);
+    if (info.version !== 1) {
+      // Protocol 5 and earlier had no epochs in this sense, so there is nothing to compare and
+      // guessing would be worse than saying so.
+      return {
+        reachable: false,
+        reason: `the node reports a pre-BFT block (version ${info.version})`,
+      };
+    }
+    return { reachable: true, finalizedEpoch: BigInt(info.epoch) };
+  } catch (e) {
+    return { reachable: false, reason: e instanceof Error ? e.message : String(e) };
+  }
 }

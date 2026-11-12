@@ -71,6 +71,9 @@ contract ConcordiumEpochRegistry is AccessControl {
     event CommitteeRegistered(uint64 indexed period, bytes32 membersHash, uint128 totalStake);
 
     error StaleRegistry(uint64 expectedPeriod, uint64 latestRegistered);
+    /// The clock's period is registered but the certificate's own is not, which `StaleRegistry`
+    /// could not express: it reports the current period, and that one is present.
+    error NoCommitteeForEpoch(uint64 certificateEpoch, uint64 certificatePeriod);
     error CertificateTooOld(uint64 certificateEpoch, uint64 currentEpoch);
     error CertificateFromTheFuture(uint64 certificateEpoch, uint64 currentEpoch);
     error CommitteeMismatch();
@@ -188,11 +191,7 @@ contract ConcordiumEpochRegistry is AccessControl {
     }
 
     /// @notice The bytes a Concordium finalizer signs, from the node's quorumSignatureMessageBytes.
-    function quorumMessage(bytes32 blockHash, uint64 round, uint64 epoch)
-        public
-        view
-        returns (bytes memory)
-    {
+    function quorumMessage(bytes32 blockHash, uint64 round, uint64 epoch) public view returns (bytes memory) {
         return abi.encodePacked(QUORUM_PREFIX, eraGenesis, blockHash, round, epoch);
     }
 
@@ -215,9 +214,19 @@ contract ConcordiumEpochRegistry is AccessControl {
     ) external view returns (bool) {
         requireFresh();
         _requireRecent(epoch);
+        // Two different periods are consulted here and they are the same number only most of the
+        // time. `requireFresh` above asked about the period the *clock* is in; this asks about the
+        // period the *certificate* is in. For the two epochs either side of a boundary they
+        // differ, and both committees have to be held: the clock's, or a registry that stopped
+        // updating would keep answering from whatever committee it last happened to store, and the
+        // certificate's, because that is who actually signed.
         uint64 period = epoch / rewardPeriodEpochs;
         Committee memory c = committees[period];
-        if (!c.present) revert StaleRegistry(currentPeriod(), latestPeriod);
+        // Named separately from `StaleRegistry`, which reports the current period and so said
+        // nothing useful here: the current period is registered, or `requireFresh` would have
+        // reverted first. An operator reading the old revert saw a complaint about a period that
+        // was present and no mention of the one that was missing.
+        if (!c.present) revert NoCommitteeForEpoch(epoch, period);
         if (keccak256(members) != c.membersHash) revert CommitteeMismatch();
         if (members.length % 288 != 0 || members.length == 0) revert BadCommitteeEncoding();
 

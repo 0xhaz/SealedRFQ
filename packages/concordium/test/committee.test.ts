@@ -66,6 +66,31 @@ describe("encoding the committee", () => {
     expect(() => encodeCommittee([...members, members[0]])).toThrow(/appears twice/);
   });
 
+  /**
+   * The fixture is mainnet, whose total is 8.8e15 and comfortably inside a double. Testnet's is
+   * about 2.7e16, which is not, so the encoder's own arithmetic is pinned past the boundary here:
+   * a regression that put `Number` back into the sum would pass every other test in this file.
+   */
+  it("sums a total stake past Number.MAX_SAFE_INTEGER without losing the low digits", () => {
+    const members = membersFromFixture();
+    // Three bakers of 9e15 each: 2.7e16, the testnet magnitude, with a digit in the ones place
+    // that a double cannot hold at that scale.
+    const big = members
+      .slice(0, 3)
+      .map((m, i) => ({ ...m, stake: 9_041_152_175_337_447n + BigInt(i) }));
+    const { totalStake, encoded } = encodeCommittee(big);
+    expect(totalStake).toBe(27_123_456_526_012_344n);
+    expect(totalStake > BigInt(Number.MAX_SAFE_INTEGER)).toBe(true);
+    // And the stake words in the bytes the contract hashes carry the same exact figures.
+    const stakeAt = (i: number) =>
+      BigInt(`0x${Buffer.from(encoded.subarray(i * 288 + 256, i * 288 + 288)).toString("hex")}`);
+    expect([stakeAt(0), stakeAt(1), stakeAt(2)]).toEqual([
+      9_041_152_175_337_447n,
+      9_041_152_175_337_448n,
+      9_041_152_175_337_449n,
+    ]);
+  });
+
   it("refuses an empty committee rather than hashing nothing", () => {
     expect(() => encodeCommittee([])).toThrow(/no members/);
   });
