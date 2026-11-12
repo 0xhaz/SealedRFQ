@@ -634,11 +634,22 @@ withDb("the policies and the grants, not the accessors", () => {
    *
    * Written this way round because the previous attempt was inverted. A `SELECT *` probe alarms
    * when a new column is *not* granted — the safe case — and passes when it is, which is the leak.
-   * This one does the reverse, and the report's §4.9 mutates it both ways to show it.
+   * This one does the reverse, and the report's §F1 mutates it both ways to show it.
    *
-   * `requests` is deliberately absent: no public term admits a row of it (see the next test), so its
-   * table-wide grant from 0002 is not part of this surface, and that is the whole reason
-   * `app.public_tender` exists.
+   * ASKED AS A PRIVILEGE QUESTION AND NOT AS A GRANTEE QUESTION, which is the second thing this
+   * test got wrong. It read `information_schema.column_privileges WHERE grantee = 'sealedrfq_app'`,
+   * so it answered "was this column granted to that name?" when the question it exists to ask is
+   * "can the application role read this column?". Those differ: a `GRANT SELECT (col) … TO PUBLIC`
+   * is readable by `sealedrfq_app` — privilege checks resolve through `PUBLIC` — and appears under
+   * the grantee `PUBLIC`, so the old form would have passed while a stranger-reachable column had
+   * been added. `has_column_privilege` is the predicate that cannot miss it: it resolves `PUBLIC`,
+   * role membership, table-level grants and ownership, which is every path by which that role could
+   * come to read a column. The report's §F8 adds the column `TO PUBLIC` and shows the difference.
+   *
+   * `requests` is deliberately absent from the four lists: no public term admits a row of it (see
+   * the next test), so its table-wide grant from 0002 is not part of this surface, and that is the
+   * whole reason `app.public_tender` exists. It appears at the bottom instead, as the one table for
+   * which the table-wide predicate is *true* — which keeps that assertion from being vacuous.
    *
    * Two absences are asserted by name rather than left to the list comparison, because they are the
    * two columns whose withholding is an argument somebody might undo on purpose:
@@ -646,17 +657,26 @@ withDb("the policies and the grants, not the accessors", () => {
    * person who signed the instrument).
    */
   it("reaches exactly these columns, on exactly these tables, and no others", async () => {
-    const granted = async (table: string) => {
+    /*
+     * Every column of the table that `sealedrfq_app` can SELECT, by any route. Driven from
+     * `information_schema.columns` so a column the role cannot reach is still *considered* — the
+     * predicate is evaluated per column that exists, not per row of a grant table, so there is no
+     * grantee, no privilege_type and no `PUBLIC` for it to miss.
+     */
+    const reachable = async (table: string) => {
       const { rows } = await admin.query<{ column_name: string }>(
-        `SELECT column_name FROM information_schema.column_privileges
-          WHERE grantee = 'sealedrfq_app' AND table_name = $1 AND privilege_type = 'SELECT'
-          ORDER BY column_name`,
+        `SELECT c.column_name
+           FROM information_schema.columns c
+          WHERE c.table_schema = 'public' AND c.table_name = $1
+            AND has_column_privilege('sealedrfq_app', ('public.' || $1)::regclass,
+                                     c.column_name, 'SELECT')
+          ORDER BY c.column_name`,
         [table],
       );
       return rows.map((r) => r.column_name);
     };
 
-    expect(await granted("pack_documents")).toEqual([
+    expect(await reachable("pack_documents")).toEqual([
       "byte_size",
       "content_sha256",
       "created_at",
@@ -668,7 +688,7 @@ withDb("the policies and the grants, not the accessors", () => {
       "request_id",
       "supersedes",
     ]);
-    expect(await granted("pack_versions")).toEqual([
+    expect(await reachable("pack_versions")).toEqual([
       "addendum_id",
       "deadline_at",
       "id",
@@ -679,7 +699,7 @@ withDb("the policies and the grants, not the accessors", () => {
       "request_id",
       "rubric_hash",
     ]);
-    expect(await granted("addenda")).toEqual([
+    expect(await reachable("addenda")).toEqual([
       "id",
       "issued_at",
       "number",
@@ -687,7 +707,7 @@ withDb("the policies and the grants, not the accessors", () => {
       "request_id",
       "summary",
     ]);
-    expect(await granted("clarifications")).toEqual([
+    expect(await reachable("clarifications")).toEqual([
       "addendum_id",
       "answer",
       "answered_at",
@@ -698,21 +718,41 @@ withDb("the policies and the grants, not the accessors", () => {
       "request_id",
     ]);
 
-    expect(await granted("addenda")).not.toContain("issued_by");
-    expect(await granted("clarifications")).not.toContain("asked_by_org");
+    expect(await reachable("addenda")).not.toContain("issued_by");
+    expect(await reachable("clarifications")).not.toContain("asked_by_org");
 
     /*
-     * And none of the four may be granted table-wide, which is the rule 0008, 0017, 0021, 0023,
-     * 0024 and 0025 establish. A table-level `SELECT` would satisfy every list above today — it
-     * expands to exactly the current columns — and would then enrol every future column
+     * And none of the four may be SELECT-able as a whole table, which is the rule 0008, 0017, 0021,
+     * 0023, 0024 and 0025 establish. A table-level `SELECT` would satisfy every list above today —
+     * it expands to exactly the current columns — and would then enrol every future column
      * automatically, which is the failure this test exists to catch one step earlier.
+     *
+     * `has_table_privilege` again rather than a grantee filter, and for the same reason plus one
+     * more: it is false for a table carrying only column-level grants (checked — `addenda` returns
+     * false today), so it distinguishes the two kinds of grant, which is the distinction the rule is
+     * about.
      */
-    const { rows: tableWide } = await admin.query<{ table_name: string }>(
-      `SELECT table_name FROM information_schema.table_privileges
-        WHERE grantee = 'sealedrfq_app' AND privilege_type = 'SELECT'
-          AND table_name IN ('pack_documents', 'pack_versions', 'addenda', 'clarifications')`,
-    );
-    expect(tableWide.map((r) => r.table_name)).toEqual([]);
+    const tableWide = async (table: string) => {
+      const { rows } = await admin.query<{ whole: boolean }>(
+        "SELECT has_table_privilege('sealedrfq_app', ('public.' || $1)::regclass, 'SELECT') AS whole",
+        [table],
+      );
+      return rows[0].whole;
+    };
+    for (const table of ["pack_documents", "pack_versions", "addenda", "clarifications"]) {
+      expect({ table, grantedWholeTable: await tableWide(table) }).toEqual({
+        table,
+        grantedWholeTable: false,
+      });
+    }
+
+    /*
+     * And `requests` is the control: 0002's blanket grant is still on it, so the predicate above
+     * returns *true* for exactly one table in this schema's pack area. Without this assertion the
+     * four above could pass because `has_table_privilege` had been misspelled into something that
+     * is false for everything.
+     */
+    expect(await tableWide("requests")).toBe(true);
   });
 
   /**
