@@ -1,5 +1,7 @@
+import { ChainTenderLinks } from "@/components/v2/ChainTenderLinks";
 import { auditTender } from "@/lib/v2/auditRecords";
 import { requireOrg } from "@/lib/v2/tenant";
+import { chainTendersForRequest } from "@sealedrfq/db/chainTenders";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { DeploymentEvidence, PublicCheckForm, TwoViews } from "../_parts";
@@ -9,7 +11,10 @@ export const dynamic = "force-dynamic";
 export default async function Page({ params }: { params: Promise<{ org: string; request: string }> }) {
   const { org, request } = await params;
   const { userId, orgId, orgSegment } = await requireOrg(org);
-  const rec = await auditTender(userId, orgId, request);
+  const [rec, chainLinks] = await Promise.all([
+    auditTender(userId, orgId, request),
+    chainTendersForRequest(userId, orgId, request),
+  ]);
   // A request another organisation owns is invisible to RLS and lands here too, so this cannot be
   // used to tell "not yours" from "does not exist".
   if (!rec) notFound();
@@ -96,16 +101,36 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
             )}
           </div>
 
+          <ChainTenderLinks
+            links={chainLinks}
+            emptyNote="No on-chain tender is recorded for this request. This page cannot name the decision that belongs to it and will not guess one — a link is written when the request is published from here, and a tender published by any other route leaves none. If you know the RFQ number, the public check below re-hashes the published memo against its anchor."
+          />
+
           <div className="panel">
             <div className="head">
-              Decision anchor<span className="hint">Arc testnet (5042002)</span>
+              Decision anchor
+              <span className="hint">
+                {chainLinks.length > 0 ? "check this tender" : "nothing to check"}
+              </span>
             </div>
-            <div className="note">
-              <b>No anchored decision is recorded for this request.</b> The workspace holds no link
-              from a request to an on-chain RFQ, so this page cannot name the decision that belongs to
-              it, and will not guess one. If you know the RFQ number, the public check re-hashes the
-              published memo against its anchor.
-            </div>
+            {chainLinks.length > 0 ? (
+              <div className="note">
+                <b>
+                  This request is RFQ{" "}
+                  {chainLinks.map((l) => l.rfqId.toString()).join(" and RFQ ")}.
+                </b>{" "}
+                The public check re-hashes the published decision memo for an RFQ number against its
+                anchor on Arc, and needs no account. It is a different claim from the link above: the
+                link says which tender this request became, and the check says whether the memo
+                published for that tender is the one that was anchored. Neither is asserted by the
+                other.
+              </div>
+            ) : (
+              <div className="note">
+                There is no RFQ number to check here. The form takes one anyway, so a number you hold
+                from elsewhere can still be checked.
+              </div>
+            )}
             <div style={{ padding: "0 20px 18px" }}>
               <PublicCheckForm org={orgSegment} />
             </div>

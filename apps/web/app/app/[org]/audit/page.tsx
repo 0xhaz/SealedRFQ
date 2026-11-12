@@ -1,5 +1,7 @@
 import { auditTenders } from "@/lib/v2/auditRecords";
+import { byRequest, chainLabel } from "@/lib/v2/publishLinks";
 import { requireOrg } from "@/lib/v2/tenant";
+import { chainTenders } from "@sealedrfq/db/chainTenders";
 import Link from "next/link";
 import { DeploymentEvidence, PublicCheckForm, TwoViews } from "./_parts";
 
@@ -9,7 +11,13 @@ export default async function Page({ params }: { params: Promise<{ org: string }
   const { org } = await params;
   // The layout has already run this; a page cannot assume it did, as the inbox notes.
   const { userId, orgId, orgSegment } = await requireOrg(org);
-  const tenders = await auditTenders(userId, orgId);
+  const [tenders, links] = await Promise.all([
+    auditTenders(userId, orgId),
+    chainTenders(userId, orgId),
+  ]);
+  // Grouped rather than joined in SQL: the link table and the request table are read through
+  // separate accessors, each under the policy that owns it.
+  const linksFor = byRequest(links);
 
   return (
     <>
@@ -47,7 +55,9 @@ export default async function Page({ params }: { params: Promise<{ org: string }
                   </tr>
                 </thead>
                 <tbody>
-                  {tenders.map((t) => (
+                  {tenders.map((t) => {
+                    const mine = linksFor.get(t.id) ?? [];
+                    return (
                     <tr className="row" key={t.id}>
                       <td data-label="Tender">
                         <Link className="linklike" href={`/app/${orgSegment}/audit/${t.id}`}>
@@ -61,18 +71,29 @@ export default async function Page({ params }: { params: Promise<{ org: string }
                         {t.status}
                       </td>
                       <td data-label="Documents">{t.document_count}</td>
-                      <td className="hint" data-label="On-chain">
-                        no RFQ linked
+                      <td data-label="On-chain">
+                        {mine.length === 0 ? (
+                          <span className="hint">no RFQ linked</span>
+                        ) : (
+                          <span className="mono-sm">
+                            {mine.map((l) => `RFQ ${l.rfqId.toString()}`).join(", ")}
+                            <br />
+                            <span className="hint">{chainLabel(mine[0])}</span>
+                          </span>
+                        )}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             )}
             <div className="note" style={{ margin: "0 20px 18px" }}>
-              "No RFQ linked" is a statement about this workspace, not about the chain: it records no
-              link between a request and an on-chain RFQ number, so nothing here can say whether one
-              exists.
+              An RFQ number here was recorded when the tender was published, from the number in that
+              transaction's own receipt, and it carries the network it was recorded on. "No RFQ
+              linked" stays a statement about this workspace rather than about the chain: it means no
+              link was recorded for that request, which is also what a tender published outside this
+              application looks like from here.
             </div>
           </div>
 

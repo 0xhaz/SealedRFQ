@@ -92,8 +92,10 @@ export function DeploymentEvidence() {
         </div>
         <div className="note">
           Recorded against {arcLabel} only. A hash here does not resolve on any other chain's
-          explorer. These are this deployment's records; the workspace does not yet link them to a
-          request or organisation, so they are not shown as <i>yours</i>.
+          explorer. These are this deployment's records, made before anything in the application
+          could publish a tender, so no request or organisation is recorded against them and they
+          are not shown as <i>yours</i>. A tender published from this workspace does carry that
+          link, and it appears on the request rather than here.
         </div>
         <LinkRows links={arcEvidenceLinks()} />
         <div className="kv">
