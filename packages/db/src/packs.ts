@@ -96,20 +96,38 @@ export async function addPackDocument(
 
   const contentSha256 = createHash("sha256").update(input.bytes).digest("hex");
 
-  /*
-   * Bytes first, row second, and nothing is deleted if the row does not land.
-   *
-   * `documents.ts` removes its blob on a failed insert because its key is random, so an orphan is
-   * unreachable garbage. Here the key is the content hash and is shared by every row with the same
-   * bytes — a file attached to two tenders is stored once — so deleting on failure could pull the
-   * bytes out from under a live row in another pack. An unreferenced blob is collectable later; a
-   * row whose bytes are missing is a pack document that 404s, which is the failure this whole
-   * table exists to prevent.
-   */
-  await blobStore().put(contentSha256, input.bytes);
-
   return withTenant(userId, orgId, async (q) => {
     try {
+      /*
+       * Authorise before writing anything to the blob store.
+       *
+       * The insert's policy would refuse an unowned request anyway, but by then the bytes are on
+       * disk, and they cannot be cleaned up safely: the key is a content address, so the same blob
+       * legitimately backs every row with those bytes — a file attached to two tenders is stored
+       * once — and deleting on a failed insert could pull the bytes out from under a live row in
+       * another pack. Leaving them instead let any session with a request id persist arbitrary,
+       * unbounded bytes for a tender it has nothing to do with. Checking first removes the choice.
+       *
+       * `app.owns_request` is the same term the write policy uses, so the check and the policy
+       * cannot disagree about who may write here.
+       */
+      const { rows: owner } = await q.query<{ owns: boolean }>(
+        "SELECT app.owns_request($1) AS owns",
+        [input.requestId],
+      );
+      if (!owner[0]?.owns) {
+        throw new PackError("no such request, or it is not yours to add documents to");
+      }
+
+      /*
+       * Bytes second, row third, and nothing is deleted if the row does not land. Past the
+       * ownership check the remaining ways to fail are a bad `supersedes` or a refused CHECK, and
+       * those leave an unreferenced blob that is collectable later. A row whose bytes are missing
+       * is a pack document that 404s, which is the failure this whole table exists to prevent, so
+       * the ordering errs that way deliberately.
+       */
+      await blobStore().put(contentSha256, input.bytes);
+
       const { rows } = await q.query<{ id: string }>(
         `INSERT INTO pack_documents
            (request_id, org_id, kind, filename, content_sha256, byte_size, media_type, supersedes)

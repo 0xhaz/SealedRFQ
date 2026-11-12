@@ -113,9 +113,15 @@ CREATE POLICY pack_versions_owner_write ON pack_versions FOR INSERT WITH CHECK (
   org_id = app.active_org() AND app.owns_request(request_id)
 );
 
--- No UPDATE and no DELETE policy on either table, so neither is permitted at all. A pack document
--- is superseded by a new row, never edited; a version is a published fact. A workspace that can
--- rewrite which documents a bid answered can rewrite its own audit trail.
+-- No UPDATE and no DELETE policy on either table, so no row here can be edited or removed on its
+-- own: a pack document is superseded by a new row, and a version is a published fact. That is a
+-- claim about revision, and it is the whole claim. It is deliberately not a claim that these rows
+-- cannot disappear — `request_id` and `org_id` cascade, `requests_owner_write` is FOR ALL, and the
+-- app role holds DELETE on `requests`, so the owning organisation deleting its request takes the
+-- pack with it. That is deleting the tender, not rewriting what a bid answered, and it is what lets
+-- an unpublished draft be thrown away. Whether a *published* pack may still be deleted that way is
+-- a real question, and it belongs to the migration that introduces publication as a state, since
+-- there is nothing here to distinguish a draft from a published tender.
 --
 -- 0002's blanket grant covered only the tables that existed then, so these start with nothing.
 -- Column-level, so a column added by a later migration is unreadable until it is granted

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
@@ -212,7 +212,23 @@ withDb("who may read and write a pack", () => {
     expect(Number(rows[0].n)).toBe(0);
   });
 
-  it("gives even the owner no way to edit or delete a published row", async () => {
+  it("writes no bytes for a request the caller does not own", async () => {
+    // Authorisation has to come before the blob store, not after it. The insert's policy refuses
+    // the row either way, but bytes already on disk cannot be cleaned up safely — the key is a
+    // content address another pack may legitimately share — so an unauthorised caller would
+    // otherwise persist arbitrary, unbounded bytes for a tender it has nothing to do with.
+    const bytes = Buffer.from("bytes a stranger should never be able to persist");
+    const key = sha(bytes);
+    await expect(
+      addPackDocument(STRANGER, STRANGER_ORG, { ...spec, requestId: REQUEST, bytes }),
+    ).rejects.toThrow(PackError);
+    const root = process.env.DOCUMENT_DIR as string;
+    expect(existsSync(join(root, key.slice(0, 2), key.slice(2, 4), key))).toBe(false);
+  });
+
+  it("gives even the owner no way to edit or delete a pack document in place", async () => {
+    // In place is the claim, and the only one. Deleting the whole request cascades these rows away,
+    // which is deleting the tender rather than revising what a bid answered.
     const added = await addPackDocument(BUYER, ORG, spec);
     await withTenant(BUYER, ORG, async (q) => {
       // No UPDATE or DELETE policy and no such grant, so either the statement is refused or it
