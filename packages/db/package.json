@@ -36,6 +36,10 @@
     "./chainTenders": {
       "types": "./dist/chainTenders.d.ts",
       "import": "./dist/chainTenders.js"
+    },
+    "./packs": {
+      "types": "./dist/packs.d.ts",
+      "import": "./dist/packs.js"
     }
   },
   "scripts": {
@@ -49,7 +53,8 @@
   "dependencies": {
     "pg": "^8.13.1",
     "viem": "^2",
-    "@sealedrfq/concordium": "workspace:*"
+    "@sealedrfq/concordium": "workspace:*",
+    "@sealedrfq/shared": "workspace:*"
   },
   "devDependencies": {
     "@types/pg": "^8.11.10",
