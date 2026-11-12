@@ -28,6 +28,7 @@ const {
   PackError,
   addPackDocument,
   effectivePackDocuments,
+  issueAddendum,
   packDocumentBytes,
   packVersions,
   publishPack,
@@ -77,15 +78,23 @@ const asFiles = (docs: Array<{ filename: string; contentSha256: string; kind: st
     kind: kind as "reference" | "returnable" | "process",
   }));
 
+/**
+ * The root as an outsider would recompute it from the stored parts.
+ *
+ * `ordinal` is a parameter rather than a constant because an addendum's root is over the same
+ * shape at the next ordinal: a version that hashed a stale ordinal would collide with its own
+ * predecessor whenever an addendum changed only the documents.
+ */
 const rootOver = (
   files: Array<{ filename: string; contentSha256: string; kind: string }>,
   deadlineAt: Date = DEADLINE,
   rubricHash: string = RUBRIC,
+  ordinal = 1,
 ) =>
   manifestRoot(
     buildManifest({
       requestId: REQUEST,
-      ordinal: 1,
+      ordinal,
       deadlineAt: deadlineAt.toISOString(),
       rubricHash,
       files: asFiles(files),
@@ -97,11 +106,16 @@ const versionCount = async () => {
   return Number(rows[0].n);
 };
 
+const addendumCount = async () => {
+  const { rows } = await admin.query("SELECT count(*) AS n FROM addenda");
+  return Number(rows[0].n);
+};
+
 beforeEach(async () => {
   if (!reachable) return;
   await admin.query(`
-    TRUNCATE pack_versions, pack_documents, request_responses, request_invitations, requests,
-             memberships, organizations, users RESTART IDENTITY CASCADE;
+    TRUNCATE pack_versions, addenda, pack_documents, request_responses, request_invitations,
+             requests, memberships, organizations, users RESTART IDENTITY CASCADE;
     INSERT INTO users (id, clerk_user_id) VALUES
       ('${BUYER}','u_buyer'), ('${SUPPLIER}','u_supplier'), ('${STRANGER}','u_stranger');
     INSERT INTO organizations (id, name, clerk_org_id, discoverable) VALUES
@@ -511,5 +525,365 @@ withDb("deleting a tender once its pack is published", () => {
       [OTHER_REQUEST],
     );
     expect(rows[0]).toEqual({ requests: "0", documents: "0" });
+  });
+});
+
+/**
+ * The rule the whole design turns on: once a pack is published, an addendum is the only thing that
+ * may change it.
+ *
+ * Every regime surveyed agrees on this one mechanic — a change travels as a single numbered,
+ * approved instrument that reaches every participant at once, and a bidder records which
+ * instruments it has seen. So the interesting assertions here are not that `issueAddendum` works,
+ * but that nothing else does: a bare document add to a published pack is refused, and every
+ * effective document stays covered by the newest root.
+ */
+withDb("issuing an addendum", () => {
+  /** A week later. Only later is lawful, under every policy. */
+  const LATER = new Date(DEADLINE.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const EARLIER = new Date(DEADLINE.getTime() - 24 * 60 * 60 * 1000);
+  const OTHER_RUBRIC = `0x${"cd".repeat(32)}` as const;
+
+  const annex = {
+    kind: "reference" as const,
+    filename: "annex-a.pdf",
+    bytes: Buffer.from("annex A, issued with addendum 1"),
+  };
+
+  /** A published pack of one document, which is the precondition for every test below. */
+  const publishOne = async () => {
+    await addPackDocument(BUYER, ORG, spec);
+    return publishPack(BUYER, ORG, publication);
+  };
+
+  const material = {
+    requestId: REQUEST,
+    summary: "Annex A added; the specification is unchanged.",
+    tier: "material" as const,
+  };
+
+  it("mints the next ordinal and numbers the addendum from 1", async () => {
+    const first = await publishOne();
+
+    const one = await issueAddendum(BUYER, ORG, { ...material, documents: [annex] });
+    expect(one).toMatchObject({ number: 1, ordinal: 2 });
+    expect(one.manifestRoot).not.toBe(first.manifestRoot);
+
+    const two = await issueAddendum(BUYER, ORG, {
+      requestId: REQUEST,
+      summary: "The deadline moves out by a week.",
+      tier: "material",
+      deadlineAt: LATER,
+    });
+    expect(two).toMatchObject({ number: 2, ordinal: 3 });
+
+    const versions = await packVersions(BUYER, ORG, REQUEST);
+    expect(versions.map((v) => v.ordinal)).toEqual([1, 2, 3]);
+    // Recomputed from the stored parts, the way a dispute would be settled years later: the root
+    // is over the effective set at this ordinal, under this deadline and this rubric.
+    const effective = await effectivePackDocuments(BUYER, ORG, REQUEST);
+    expect(two.manifestRoot).toBe(rootOver(effective, LATER, RUBRIC, 3));
+    expect(versions[2]?.manifestRoot).toBe(two.manifestRoot);
+
+    // The numbering is the bidder's handle on "which instruments have you seen", so it is stored
+    // and sequential rather than derived from the ordinal.
+    const { rows } = await admin.query(
+      "SELECT number, summary, issued_by FROM addenda WHERE request_id = $1 ORDER BY number",
+      [REQUEST],
+    );
+    expect(rows.map((r) => Number(r.number))).toEqual([1, 2]);
+    expect(rows[0].issued_by).toBe(BUYER);
+  });
+
+  it("refuses to move the deadline earlier", async () => {
+    await publishOne();
+    await expect(issueAddendum(BUYER, ORG, { ...material, deadlineAt: EARLIER })).rejects.toThrow(
+      /earlier/i,
+    );
+    // Same instant too: an addendum exists to record a change, and a no-op would mint a version
+    // differing from its predecessor in nothing but the ordinal.
+    await expect(issueAddendum(BUYER, ORG, { ...material, deadlineAt: DEADLINE })).rejects.toThrow(
+      PackError,
+    );
+    expect(await versionCount()).toBe(1);
+    expect(await addendumCount()).toBe(0);
+  });
+
+  it("carries the previous deadline and rubric when the addendum does not change them", async () => {
+    await publishOne();
+    const one = await issueAddendum(BUYER, ORG, { ...material, documents: [annex] });
+
+    const versions = await packVersions(BUYER, ORG, REQUEST);
+    expect(versions[1]).toMatchObject({ ordinal: 2, deadlineAt: DEADLINE, rubricHash: RUBRIC });
+    // Carried rather than dropped: a version whose deadline came back null, or whose rubric was
+    // the caller's absent one, would be a published commitment to terms nobody set.
+    const effective = await effectivePackDocuments(BUYER, ORG, REQUEST);
+    expect(one.manifestRoot).toBe(rootOver(effective, DEADLINE, RUBRIC, 2));
+  });
+
+  it("changes only the rubric when that is all the addendum moves", async () => {
+    await publishOne();
+    const one = await issueAddendum(BUYER, ORG, {
+      requestId: REQUEST,
+      summary: "The weighting between price and quality is corrected.",
+      tier: "material",
+      rubricHash: OTHER_RUBRIC,
+    });
+    const versions = await packVersions(BUYER, ORG, REQUEST);
+    expect(versions[1]).toMatchObject({
+      ordinal: 2,
+      deadlineAt: DEADLINE,
+      rubricHash: OTHER_RUBRIC,
+    });
+    const effective = await effectivePackDocuments(BUYER, ORG, REQUEST);
+    expect(one.manifestRoot).toBe(rootOver(effective, DEADLINE, OTHER_RUBRIC, 2));
+  });
+
+  it("refuses an addendum before the pack is published", async () => {
+    // There is nothing to amend: no root has been published, so no supplier has relied on
+    // anything, and the buyer edits its draft and publishes once.
+    await addPackDocument(BUYER, ORG, spec);
+    await expect(issueAddendum(BUYER, ORG, { ...material, documents: [annex] })).rejects.toThrow(
+      /not published/i,
+    );
+    expect(await versionCount()).toBe(0);
+    expect(await addendumCount()).toBe(0);
+    // And the documents the refused addendum carried were not written either.
+    expect(await effectivePackDocuments(BUYER, ORG, REQUEST)).toHaveLength(1);
+  });
+
+  it("refuses to change a published pack by any other route", async () => {
+    // The sole-instrument rule, enforced rather than documented. A bare add to a published pack
+    // would put a document in the effective set that appears in no manifest root — so the pack a
+    // supplier reads would differ from the pack it commits to, with nothing recording the change.
+    await publishOne();
+
+    // Bytes unique to this test: the blob store is one directory for the whole file, so a payload
+    // another test has legitimately stored would make the disk assertion below pass for free.
+    const late = {
+      kind: "reference" as const,
+      filename: "annex-a.pdf",
+      bytes: Buffer.from("annex A, which only an addendum may carry"),
+    };
+    await expect(addPackDocument(BUYER, ORG, { ...spec, ...late })).rejects.toThrow(PackError);
+    // Through the privileged pool: under RLS an unwritten row and a hidden row look alike.
+    const { rows } = await admin.query(
+      "SELECT filename FROM pack_documents WHERE request_id = $1",
+      [REQUEST],
+    );
+    expect(rows.map((r) => r.filename)).toEqual(["spec.pdf"]);
+    expect(await packVersions(BUYER, ORG, REQUEST)).toHaveLength(1);
+    // Refused before the blob store, as for an unauthorised caller: bytes on disk cannot be
+    // cleaned up safely, because the key is a content address another pack may legitimately share.
+    const root = process.env.DOCUMENT_DIR as string;
+    const key = sha(late.bytes);
+    expect(existsSync(join(root, key.slice(0, 2), key.slice(2, 4), key))).toBe(false);
+
+    // The same document through the one instrument that may carry it: accepted, and the version
+    // moves with it.
+    const one = await issueAddendum(BUYER, ORG, { ...material, documents: [late] });
+    expect(one.ordinal).toBe(2);
+    const effective = await effectivePackDocuments(BUYER, ORG, REQUEST);
+    expect(effective.map((f) => f.filename).sort()).toEqual(["annex-a.pdf", "spec.pdf"]);
+    // The invariant the refusal exists for: every effective document is covered by the newest root.
+    expect(rootOver(effective, DEADLINE, RUBRIC, 2)).toBe(one.manifestRoot);
+  });
+
+  it("carries a replacement for a published document, which a bare supersede cannot", async () => {
+    // Revising a published document is the commonest real addendum, and it is the case a bare
+    // `supersedes` write would silently remove a priced document from the effective set.
+    const first = await addPackDocument(BUYER, ORG, spec);
+    await publishPack(BUYER, ORG, publication);
+    const replacement = Buffer.from("the specification, version 2");
+    await expect(
+      addPackDocument(BUYER, ORG, { ...spec, bytes: replacement, supersedes: first.id }),
+    ).rejects.toThrow(PackError);
+
+    const one = await issueAddendum(BUYER, ORG, {
+      requestId: REQUEST,
+      summary: "The specification is reissued at revision B.",
+      tier: "material",
+      documents: [
+        { kind: spec.kind, filename: spec.filename, bytes: replacement, supersedes: first.id },
+      ],
+    });
+    expect(one.ordinal).toBe(2);
+    // The superseded version keeps being served: that is what makes a bid priced against ordinal 1
+    // still provable after the addendum.
+    const served = await packDocumentBytes(BUYER, ORG, first.id);
+    expect(served.bytes.toString()).toBe("the specification, version 1");
+    const effective = await effectivePackDocuments(BUYER, ORG, REQUEST);
+    expect(effective.map((f) => f.contentSha256)).toEqual([sha(replacement)]);
+    expect(one.manifestRoot).toBe(rootOver(effective, DEADLINE, RUBRIC, 2));
+  });
+
+  it("requires a summary, since the addendum is what tells a bidder what moved", async () => {
+    await publishOne();
+    for (const summary of ["", "   "]) {
+      await expect(
+        issueAddendum(BUYER, ORG, { ...material, summary, deadlineAt: LATER }),
+      ).rejects.toThrow(/summary/i);
+    }
+    expect(await versionCount()).toBe(1);
+    expect(await addendumCount()).toBe(0);
+  });
+
+  it("refuses a fundamental change rather than minting a version for it", async () => {
+    // A change that would have drawn different bidders cancels and reissues. The system cannot
+    // judge that, so the buyer declares it — and declaring it must not quietly do the other thing.
+    await publishOne();
+    const r = issueAddendum(BUYER, ORG, {
+      requestId: REQUEST,
+      summary: "s",
+      tier: "fundamental",
+      deadlineAt: LATER,
+    });
+    await expect(r).rejects.toThrow(/cancel/i);
+    expect(await packVersions(BUYER, ORG, REQUEST)).toHaveLength(1);
+    expect(await addendumCount()).toBe(0);
+  });
+
+  it("refuses a clarification tier, which changes nothing and needs no version", async () => {
+    // A clarification restates what the pack already meant, so bids priced against the current
+    // root stay valid and minting a version would invalidate them for nothing.
+    await publishOne();
+    await expect(
+      issueAddendum(BUYER, ORG, { ...material, tier: "clarification", documents: [annex] }),
+    ).rejects.toThrow(/clarification/i);
+    expect(await versionCount()).toBe(1);
+    expect(await addendumCount()).toBe(0);
+  });
+
+  it("refuses an addendum that moves nothing at all", async () => {
+    // Every stored addendum is material by construction. One that changes no document, no deadline
+    // and no rubric would still mint a version — a new root for an unchanged pack, which makes
+    // every bid against the old root read as stale for no reason anyone could point at.
+    await publishOne();
+    await expect(issueAddendum(BUYER, ORG, material)).rejects.toThrow(/changes nothing/i);
+    await expect(issueAddendum(BUYER, ORG, { ...material, rubricHash: RUBRIC })).rejects.toThrow(
+      /changes nothing/i,
+    );
+    expect(await versionCount()).toBe(1);
+    expect(await addendumCount()).toBe(0);
+  });
+
+  it("refuses a caller who does not own the request", async () => {
+    await publishOne();
+    await expect(
+      issueAddendum(STRANGER, STRANGER_ORG, { ...material, deadlineAt: LATER }),
+    ).rejects.toThrow(PackError);
+    // Being invited is permission to read the pack and bid against it, never to amend it.
+    await expect(
+      issueAddendum(SUPPLIER, SUPPLIER_ORG, { ...material, deadlineAt: LATER }),
+    ).rejects.toThrow(PackError);
+    expect(await versionCount()).toBe(1);
+    expect(await addendumCount()).toBe(0);
+  });
+
+  it("shows an invited supplier the addendum and an uninvited organisation nothing", async () => {
+    // An addendum nobody can read is not an instrument that reaches every participant at once,
+    // which is the one thing every regime agrees it must be.
+    await publishOne();
+    await issueAddendum(BUYER, ORG, { ...material, deadlineAt: LATER });
+    const read = (userId: string, orgId: string) =>
+      withTenant(userId, orgId, async (q) => {
+        const { rows } = await q.query(
+          "SELECT number, summary FROM addenda WHERE request_id = $1",
+          [REQUEST],
+        );
+        return rows;
+      });
+    expect(await read(SUPPLIER, SUPPLIER_ORG)).toHaveLength(1);
+    expect(await read(STRANGER, STRANGER_ORG)).toHaveLength(0);
+    expect(await read(BUYER, ORG)).toHaveLength(1);
+  });
+
+  it("gives even the owner no way to edit or delete an addendum in place", async () => {
+    // The addendum is the record of what changed and when. Editing its summary after the fact
+    // rewrites what bidders were told, which is the forgery the numbering exists to prevent.
+    await publishOne();
+    await issueAddendum(BUYER, ORG, { ...material, deadlineAt: LATER });
+    await withTenant(BUYER, ORG, async (q) => {
+      await q.query("UPDATE addenda SET summary = 'rewritten'").catch(() => undefined);
+    });
+    await withTenant(BUYER, ORG, async (q) => {
+      await q.query("DELETE FROM addenda").catch(() => undefined);
+    });
+    const { rows } = await admin.query("SELECT summary FROM addenda");
+    expect(rows.map((r) => r.summary)).toEqual([material.summary]);
+  });
+});
+
+/**
+ * And the schema's half of the same rule, which does not depend on the application being right.
+ *
+ * 0021 left `pack_versions.addendum_id` with a one-directional CHECK and no foreign key, because
+ * `addenda` did not exist yet: an ordinal-3 version citing no addendum passed, and one citing an
+ * addendum that did not exist passed too. 0023 closes both directions.
+ */
+withDb("what the schema will store as a pack version", () => {
+  const ROOT = `0x${"11".repeat(32)}` as const;
+  const insertVersion = (ordinal: number, addendumId: string | null) =>
+    admin.query(
+      `INSERT INTO pack_versions
+         (request_id, org_id, ordinal, manifest_root, deadline_at, rubric_hash, addendum_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [REQUEST, ORG, ordinal, ROOT, DEADLINE.toISOString(), RUBRIC, addendumId],
+    );
+
+  const insertAddendum = async (requestId: string, number: number) => {
+    const { rows } = await admin.query(
+      `INSERT INTO addenda (request_id, org_id, number, summary, issued_by)
+       VALUES ($1, $2, $3, 'what changed', $4) RETURNING id`,
+      [requestId, ORG, number, BUYER],
+    );
+    return rows[0].id as string;
+  };
+
+  it("refuses a version past the first that names no addendum", async () => {
+    // The tightening. Without it an amendment could mint a version with nothing recording why it
+    // exists, and the pack would have changed with no instrument behind the change.
+    await expect(insertVersion(2, null)).rejects.toMatchObject({ code: "23514" });
+  });
+
+  it("still refuses an addendum on the first version, which is publication itself", async () => {
+    const addendumId = await insertAddendum(REQUEST, 1);
+    await expect(insertVersion(1, addendumId)).rejects.toMatchObject({ code: "23514" });
+  });
+
+  it("refuses an addendum id that names no addendum", async () => {
+    await expect(insertVersion(2, "cccccccc-0000-0000-0000-000000000009")).rejects.toMatchObject({
+      code: "23503",
+    });
+  });
+
+  it("refuses an addendum belonging to another tender", async () => {
+    // The composite reference, as `pack_documents.supersedes` uses: without the request_id in the
+    // key, one tender's addendum could mint a version of another tender's pack.
+    const elsewhere = await insertAddendum(OTHER_REQUEST, 1);
+    await expect(insertVersion(2, elsewhere)).rejects.toMatchObject({ code: "23503" });
+  });
+
+  it("refuses two versions minted by one addendum", async () => {
+    const addendumId = await insertAddendum(REQUEST, 1);
+    await insertVersion(2, addendumId);
+    await expect(insertVersion(3, addendumId)).rejects.toMatchObject({ code: "23505" });
+  });
+
+  it("refuses two addenda with the same number on one tender", async () => {
+    await insertAddendum(REQUEST, 1);
+    await expect(insertAddendum(REQUEST, 1)).rejects.toMatchObject({ code: "23505" });
+    // The same number on another tender is a different addendum 1, and is fine.
+    await expect(insertAddendum(OTHER_REQUEST, 1)).resolves.toBeTruthy();
+  });
+
+  it("refuses an addendum with a blank summary", async () => {
+    await expect(
+      admin.query(
+        `INSERT INTO addenda (request_id, org_id, number, summary, issued_by)
+         VALUES ($1, $2, 1, '   ', $3)`,
+        [REQUEST, ORG, BUYER],
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
   });
 });

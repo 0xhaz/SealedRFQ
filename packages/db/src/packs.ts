@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import {
+  type ChangeTier,
   PRIVATE_POLICY,
   type PackFile,
   type TenderPolicy,
   buildManifest,
+  checkDeadlineMove,
   earliestLawfulDeadline,
   manifestRoot,
 } from "@sealedrfq/shared";
@@ -26,6 +28,15 @@ import { withTenant } from "./index.js";
  * also the line the schema draws around deletion — an unpublished draft can be thrown away with its
  * request, a published one cannot (0022), because the root is a representation other organisations
  * have relied on.
+ *
+ * And publication is the line this file's write path draws. Before it the buyer edits a draft
+ * freely. After it `issueAddendum` is the only route in: `addPackDocument` refuses a published
+ * pack, so a document cannot enter the effective set without a numbered instrument minting the
+ * version that covers it. That is the one mechanic every procurement regime surveyed agrees on — a
+ * change travels as a single approved instrument, reaches every participant at once, and is what a
+ * bidder acknowledges — and it is here as a refusal rather than as a convention, because the
+ * failure it prevents is silent: a document a supplier can read that appears in no root is a pack
+ * that differs from the pack the supplier commits to, with nothing anywhere recording the change.
  *
  * This is the published pack, so the bytes are stored content-addressed and unencrypted — the
  * opposite of `documents.ts`, where a supplier's confidential response is encrypted and the key is
@@ -63,6 +74,24 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const KINDS: readonly PackFile["kind"][] = ["reference", "returnable", "process"];
 
+/** Checked against rather than switched on, so a value from untyped JavaScript is refused too. */
+const TIERS: readonly ChangeTier[] = ["clarification", "material", "fundamental"];
+
+/**
+ * One version of one file as a caller offers it.
+ *
+ * The same shape before and after publication, because it is the same act — the difference is
+ * which function will accept it. Before publication `addPackDocument` takes it directly; after
+ * publication only `issueAddendum` does, carrying it with the summary that says why it appeared.
+ */
+export type PackDocumentInput = {
+  kind: PackFile["kind"];
+  filename: string;
+  bytes: Buffer;
+  /** The row this replaces, which is how a revision is recorded. */
+  supersedes?: string;
+};
+
 /**
  * Recorded at upload rather than sniffed at download.
  *
@@ -93,34 +122,28 @@ function mediaTypeFor(filename: string): string {
 }
 
 /**
- * Add one version of one file to a tender's pack.
+ * Add one version of one file to a tender's *unpublished* pack.
  *
  * `supersedes` names the row this replaces, which is how a revision is recorded: the old row keeps
  * its bytes and leaves the effective set, and a bid that cited it stays checkable. Writing is the
  * owning organisation's alone — an invited supplier reads the pack and never writes to it — and
  * the policy decides that, not this function.
+ *
+ * Once the pack is published this refuses, and `issueAddendum` is the only way in. The refusal is
+ * the sole-instrument rule itself: a document added here after publication would be in the set a
+ * supplier reads and in no manifest root, so nothing would record that the pack had changed and a
+ * bid would commit to a pack that is not the one on offer. Note what enforces it — this check, on
+ * the same connection and transaction as the write. The table's INSERT policy has no publication
+ * term, so the guarantee is this function's and not the schema's; the invariant is about two tables
+ * at once and no constraint can see it.
  */
 export async function addPackDocument(
   userId: string,
   orgId: string,
-  input: {
-    requestId: string;
-    kind: PackFile["kind"];
-    filename: string;
-    bytes: Buffer;
-    supersedes?: string;
-  },
+  input: PackDocumentInput & { requestId: string },
 ): Promise<{ id: string; contentSha256: string }> {
   if (!UUID.test(input.requestId)) throw new PackError("that is not a request id");
-  if (input.supersedes !== undefined && !UUID.test(input.supersedes)) {
-    throw new PackError("that is not a pack document id");
-  }
-  if (!KINDS.includes(input.kind)) {
-    throw new PackError(`a pack document is ${KINDS.join(", ")}, not "${input.kind}"`);
-  }
-  assertPlainFilename(input.filename);
-
-  const contentSha256 = createHash("sha256").update(input.bytes).digest("hex");
+  assertDocumentInput(input);
 
   return withTenant(userId, orgId, async (q) => {
     try {
@@ -145,39 +168,115 @@ export async function addPackDocument(
         throw new PackError("no such request, or it is not yours to add documents to");
       }
 
-      /*
-       * Bytes second, row third, and nothing is deleted if the row does not land. Past the
-       * ownership check the remaining ways to fail are a bad `supersedes` or a refused CHECK, and
-       * those leave an unreferenced blob that is collectable later. A row whose bytes are missing
-       * is a pack document that 404s, which is the failure this whole table exists to prevent, so
-       * the ordering errs that way deliberately.
-       */
-      await blobStore().put(contentSha256, input.bytes);
+      // Ownership first, then the lock, then the state: a session that does not own the tender
+      // learns nothing about whether it is published, and never takes a lock on somebody's row.
+      await lockPack(q, input.requestId);
+      if ((await newestVersion(q, input.requestId)) !== null) {
+        throw new PackError(
+          "this pack is published, so a change to it is an addendum: add this document through issueAddendum",
+        );
+      }
 
-      const { rows } = await q.query<{ id: string }>(
-        `INSERT INTO pack_documents
-           (request_id, org_id, kind, filename, content_sha256, byte_size, media_type, supersedes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         RETURNING id`,
-        [
-          input.requestId,
-          orgId,
-          input.kind,
-          input.filename,
-          contentSha256,
-          input.bytes.byteLength,
-          mediaTypeFor(input.filename),
-          input.supersedes ?? null,
-        ],
-      );
-      const row = rows[0];
-      if (!row) throw new PackError("could not record the pack document");
-      return { id: row.id, contentSha256 };
+      return await writePackDocument(q, orgId, input.requestId, input);
     } catch (e) {
       if (e instanceof PackError) throw e;
       throw asPackError(e);
     }
   });
+}
+
+/** Shared by both write paths, so a document added on an addendum is validated identically. */
+function assertDocumentInput(input: PackDocumentInput): void {
+  if (input.supersedes !== undefined && !UUID.test(input.supersedes)) {
+    throw new PackError("that is not a pack document id");
+  }
+  if (!KINDS.includes(input.kind)) {
+    throw new PackError(`a pack document is ${KINDS.join(", ")}, not "${input.kind}"`);
+  }
+  assertPlainFilename(input.filename);
+}
+
+/**
+ * Store the bytes and record the row, on a connection that has already authorised the write.
+ *
+ * Bytes second, row third, and nothing is deleted if the row does not land. Past the ownership
+ * check the remaining ways to fail are a bad `supersedes` or a refused CHECK, and those leave an
+ * unreferenced blob that is collectable later. A row whose bytes are missing is a pack document
+ * that 404s, which is the failure this whole table exists to prevent, so the ordering errs that way
+ * deliberately.
+ */
+async function writePackDocument(
+  q: PoolClient,
+  orgId: string,
+  requestId: string,
+  input: PackDocumentInput,
+): Promise<{ id: string; contentSha256: string }> {
+  const contentSha256 = createHash("sha256").update(input.bytes).digest("hex");
+  await blobStore().put(contentSha256, input.bytes);
+
+  const { rows } = await q.query<{ id: string }>(
+    `INSERT INTO pack_documents
+       (request_id, org_id, kind, filename, content_sha256, byte_size, media_type, supersedes)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     RETURNING id`,
+    [
+      requestId,
+      orgId,
+      input.kind,
+      input.filename,
+      contentSha256,
+      input.bytes.byteLength,
+      mediaTypeFor(input.filename),
+      input.supersedes ?? null,
+    ],
+  );
+  const row = rows[0];
+  if (!row) throw new PackError("could not record the pack document");
+  return { id: row.id, contentSha256 };
+}
+
+/**
+ * Serialise every write to one tender's pack on the tender's own row.
+ *
+ * The sole-instrument rule is a claim about two tables at once — every effective document is
+ * covered by the newest root — and READ COMMITTED alone does not keep it. Two transactions can each
+ * read the other's precondition before either commits: `addPackDocument` sees "not published" while
+ * `publishPack` is in flight, and its document lands outside every root with nothing recording it.
+ * One row lock, taken by all three writers before they read anything they act on, removes the
+ * interleaving; taking the same lock first everywhere is also why they cannot deadlock against each
+ * other.
+ *
+ * It is held across a blob write, and that cost is accepted: what queues behind it is one
+ * organisation's own uploads to one of its own tenders, and the alternative is a rule that holds
+ * only when nobody is in a hurry. Callers lock after `app.owns_request` passes, so this never takes
+ * a lock on a row the session does not own — `requests_owner_write` would refuse the lock anyway,
+ * and an invited supplier would get a privilege error where it should get a plain refusal.
+ */
+async function lockPack(q: PoolClient, requestId: string): Promise<void> {
+  await q.query("SELECT 1 FROM requests WHERE id = $1 FOR UPDATE", [requestId]);
+}
+
+/** What a published version carries forward, or null when the pack has never been published. */
+type NewestVersion = { ordinal: number; deadline_at: Date; rubric_hash: string };
+
+/**
+ * The newest published version of a pack, or null when there is none.
+ *
+ * One query for two questions that must not drift: "may this pack still be written to directly?"
+ * and "what does an addendum carry forward?". A row in `pack_versions` exists only because somebody
+ * published, so "has a version" *is* "is published" — the same discriminator 0022 draws deletion
+ * around, and no flag to keep in step with anything.
+ */
+async function newestVersion(q: PoolClient, requestId: string): Promise<NewestVersion | null> {
+  const { rows } = await q.query<NewestVersion>(
+    `SELECT ordinal, deadline_at, rubric_hash
+       FROM pack_versions
+      WHERE request_id = $1
+      ORDER BY ordinal DESC
+      LIMIT 1`,
+    [requestId],
+  );
+  return rows[0] ?? null;
 }
 
 /**
@@ -304,12 +403,12 @@ export async function packDocumentBytes(
  * dispatch instant passed to it is `new Date()` — publication *is* the dispatch — which is also
  * why `earliestLawfulDeadline` throwing on a bad instant is correct and unreachable from here.
  *
- * What one transaction does and does not buy. Reading the effective set and inserting the version
+ * What one transaction and one lock buy. Reading the effective set and inserting the version
  * together means the root cannot be built over a set that was rolled back, and a failed
- * publication leaves no version row. It is not a promise that the effective set stays equal to the
- * newest root: nothing here or in `addPackDocument` stops a document being added after
- * publication, by design, because a post-publication change is what an addendum records. A set
- * ahead of the newest root is therefore a real state with a defined meaning, not a corruption.
+ * publication leaves no version row. `lockPack` adds the part a transaction alone does not give:
+ * without it a concurrent `addPackDocument` could read "not published" a moment before this insert
+ * commits and leave its document outside every root. From here on the effective set changes only
+ * through `issueAddendum`, which mints the covering version in the same transaction.
  */
 export async function publishPack(
   userId: string,
@@ -358,6 +457,8 @@ export async function publishPack(
         throw new PackError("no such request, or it is not yours to publish");
       }
 
+      await lockPack(q, input.requestId);
+
       const files = (await selectEffective(q, input.requestId)).map(toEffective);
       if (files.length === 0) {
         // The pack is the legal object. An empty one is a tender nobody can bid against, and its
@@ -398,6 +499,200 @@ export async function publishPack(
     } catch (e) {
       if (e instanceof PackError) throw e;
       throw asPublishError(e);
+    }
+  });
+}
+
+/**
+ * Change a published pack, which is the only way a published pack changes.
+ *
+ * One numbered instrument does everything at once: it carries the documents, it may move the
+ * deadline or the rubric, it says in prose what moved, and it mints the version whose root covers
+ * the result. Nothing here is optional decoration — a bidder's defence is "I priced the pack as
+ * amended by addenda 1 to 3", so the number, the summary and the root have to be one record, made
+ * in one transaction, or that sentence has no referent.
+ *
+ * `tier` is an input and never a column. Only `material` reaches the table: a `clarification`
+ * restates what the pack already said, so bids priced against the current root stay valid and
+ * minting a version would invalidate them for nothing; a `fundamental` change would have drawn a
+ * different field of bidders, which is a new tender rather than an amendment, so it is refused with
+ * the instruction to cancel and reissue. The system cannot judge which of the three a change is, so
+ * the buyer declares it — and declaring the one that is not an addendum must not quietly do the
+ * addendum anyway. Every stored row is therefore material by construction, which is why there is no
+ * tier column to contradict.
+ *
+ * The deadline is delegated to `checkDeadlineMove` rather than compared here. It refuses an earlier
+ * deadline unconditionally, not by consulting the policy, and it refuses the same instant as well;
+ * a second implementation of that rule in this file is a second place for it to be got wrong.
+ *
+ * What is carried forward and why it is carried rather than defaulted: a version stores the
+ * deadline and rubric *as of* that version, so an addendum that changes only the documents must
+ * repeat the previous two values. Left null or taken from a caller's absent field, the new version
+ * would be a published commitment to terms nobody set, and the root would not be recomputable from
+ * the row.
+ */
+export async function issueAddendum(
+  userId: string,
+  orgId: string,
+  input: {
+    requestId: string;
+    summary: string;
+    tier: ChangeTier;
+    deadlineAt?: Date;
+    rubricHash?: Hex;
+    documents?: PackDocumentInput[];
+  },
+  policy: TenderPolicy = PRIVATE_POLICY,
+): Promise<{ number: number; ordinal: number; manifestRoot: Hex }> {
+  if (!UUID.test(input.requestId)) throw new PackError("that is not a request id");
+
+  // Tier first: it decides whether an addendum is the right instrument at all, so the other two
+  // are refusals rather than variants of this call. Checked against the list and not switched on,
+  // so a value arriving from untyped JavaScript is refused rather than treated as material.
+  if (!TIERS.includes(input.tier)) {
+    throw new PackError(`a change is ${TIERS.join(", ")}, not "${input.tier}"`);
+  }
+  if (input.tier === "fundamental") {
+    throw new PackError(
+      "a fundamental change would have drawn a different field of bidders, so it is a new tender: cancel this one and reissue it rather than amending it",
+    );
+  }
+  if (input.tier === "clarification") {
+    throw new PackError(
+      "a clarification restates what the pack already says, so it mints no version and issues no addendum",
+    );
+  }
+
+  const summary = input.summary.trim();
+  if (summary.length < 1 || summary.length > 4000) {
+    throw new PackError(
+      "an addendum needs a summary of what changed, because the summary is what tells a bidder what moved",
+    );
+  }
+
+  if (input.rubricHash !== undefined && !PREFIXED_SHA256.test(input.rubricHash)) {
+    throw new PackError("a rubric hash is 0x followed by 64 hex characters");
+  }
+  // Lowercased before it is compared with the previous value as well as before it is stored:
+  // `buildManifest` lowercases it, so a stored upper-cased variant would leave a root that cannot
+  // be reproduced from the row it sits in.
+  const offeredRubric = input.rubricHash?.toLowerCase() as Hex | undefined;
+
+  const documents = input.documents ?? [];
+  for (const document of documents) assertDocumentInput(document);
+
+  return withTenant(userId, orgId, async (q) => {
+    try {
+      // The same term the write policies evaluate, so the check and the policies cannot disagree
+      // about who may amend. A refused policy alone would say only 42501.
+      const { rows: owner } = await q.query<{ owns: boolean }>(
+        "SELECT app.owns_request($1) AS owns",
+        [input.requestId],
+      );
+      if (!owner[0]?.owns) {
+        throw new PackError("no such request, or it is not yours to amend");
+      }
+
+      await lockPack(q, input.requestId);
+
+      const previous = await newestVersion(q, input.requestId);
+      if (previous === null) {
+        // Nothing has been published, so nobody has relied on anything and there is no instrument
+        // to issue: the buyer edits its draft through `addPackDocument` and publishes once.
+        throw new PackError(
+          "this pack is not published, so there is nothing for an addendum to amend",
+        );
+      }
+
+      let deadlineAt = previous.deadline_at;
+      if (input.deadlineAt !== undefined) {
+        const move = checkDeadlineMove(policy, previous.deadline_at, input.deadlineAt);
+        if (!move.ok) throw new PackError(move.reason);
+        deadlineAt = input.deadlineAt;
+      }
+
+      const previousRubric = assertPrefixedSha256(previous.rubric_hash);
+      const rubricHash = offeredRubric ?? previousRubric;
+
+      /*
+       * An addendum that moves nothing is refused, because every stored row is material by
+       * construction and this would be the exception that proves otherwise. It would still mint a
+       * version — a new root over an unchanged pack — and every bid priced against the old root
+       * would read as stale with nothing a buyer could point at as the change. The deadline needs
+       * no comparison here: `checkDeadlineMove` has already refused the same instant.
+       */
+      if (
+        documents.length === 0 &&
+        input.deadlineAt === undefined &&
+        rubricHash === previousRubric
+      ) {
+        throw new PackError(
+          "an addendum records a change, and this one changes nothing: no document, deadline or rubric moved",
+        );
+      }
+
+      // Documents before the addendum row, because the root is over the set they produce. Both are
+      // in this transaction, so a refused filename leaves neither the bytes referenced nor a
+      // number consumed.
+      for (const document of documents) {
+        await writePackDocument(q, orgId, input.requestId, document);
+      }
+
+      /*
+       * The number is computed and inserted in one statement, from the rows this session can see —
+       * which, for the owning organisation, is all of them. Consecutive from 1 because it is what a
+       * bidder acknowledges, so a gap would be an instrument nobody was sent. `coalesce(max, 0) + 1`
+       * can be read concurrently by two sessions, and `addenda_number_once` is what makes that a
+       * refusal rather than two addenda sharing a number; `lockPack` means it should not arise.
+       */
+      const { rows: issued } = await q.query<{ id: string; number: number }>(
+        `INSERT INTO addenda (request_id, org_id, number, summary, issued_by)
+         SELECT $1, $2, coalesce(max(a.number), 0) + 1, $3, $4
+           FROM addenda a
+          WHERE a.request_id = $1
+         RETURNING id, number`,
+        [input.requestId, orgId, summary, userId],
+      );
+      const addendum = issued[0];
+      if (!addendum) throw new PackError("could not record the addendum");
+
+      /*
+       * The ordinal is in the hash, so it is the new one. A version that hashed its predecessor's
+       * ordinal would produce the predecessor's root whenever an addendum changed only the
+       * documents' order of discovery — two versions claiming one identity, and `matchManifest`
+       * unable to say which one a bid answered.
+       */
+      const ordinal = previous.ordinal + 1;
+      const files = (await selectEffective(q, input.requestId)).map(toEffective);
+      const root = manifestRoot(
+        buildManifest({
+          requestId: input.requestId,
+          ordinal,
+          deadlineAt: deadlineAt.toISOString(),
+          rubricHash,
+          files: files.map((f) => ({
+            filename: f.filename,
+            contentSha256: f.contentSha256,
+            kind: f.kind,
+          })),
+        }),
+      );
+
+      // `addendum_id` goes in with the row rather than being stamped afterwards: 0023's CHECK
+      // refuses a version past the first that names no addendum, and a CHECK is immediate, so
+      // there is no moment at which an unexplained version exists.
+      const { rows } = await q.query<{ ordinal: number }>(
+        `INSERT INTO pack_versions
+           (request_id, org_id, ordinal, manifest_root, deadline_at, rubric_hash, addendum_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING ordinal`,
+        [input.requestId, orgId, ordinal, root, deadlineAt.toISOString(), rubricHash, addendum.id],
+      );
+      if (!rows[0]) throw new PackError("could not record the pack version");
+      return { number: addendum.number, ordinal, manifestRoot: root };
+    } catch (e) {
+      if (e instanceof PackError) throw e;
+      throw asAddendumError(e);
     }
   });
 }
@@ -507,6 +802,38 @@ function asPublishError(e: unknown): Error {
   // 23514 check_violation: a column refused a value — a root or rubric hash in the wrong form, or
   // an ordinal/addendum combination the table forbids. A caller bug, not a state.
   if (code === "23514") return new PackError("that pack version is not storable as given");
+  return e as Error;
+}
+
+/**
+ * An addendum's error mapping, which is a third set of states behind the same SQLSTATEs.
+ *
+ * The 23505s are told apart by constraint name rather than guessed at, because two very different
+ * things raise it here: a document on this addendum superseding one that something already
+ * supersedes, and a concurrent addendum having taken the number or the ordinal. Reporting either as
+ * the other sends the reader looking for a problem that is not there.
+ */
+function asAddendumError(e: unknown): Error {
+  const code = (e as { code?: string }).code;
+  // 42501 insufficient_privilege, which a refused row-level security policy also raises. Reachable
+  // only if the ownership check and a write policy disagree, so it says the same thing.
+  if (code === "42501") return new PackError("no such request, or it is not yours to amend");
+  if (code === "23505") {
+    if ((e as { constraint?: string }).constraint === "pack_documents_superseded_once") {
+      return new PackError("that document has already been replaced");
+    }
+    return new PackError(
+      "another addendum was issued at the same moment; re-read the pack and issue this one again",
+    );
+  }
+  // 23503 foreign_key_violation: a `supersedes` naming a document outside this tender. The other
+  // reference this statement could break is the version's own addendum, inserted a moment ago in
+  // this transaction, so it is this one.
+  if (code === "23503") {
+    return new PackError("the document being superseded is not part of this tender");
+  }
+  // 23514 check_violation: a column refused a value, which is a caller bug rather than a state.
+  if (code === "23514") return new PackError("that addendum is not storable as given");
   return e as Error;
 }
 
