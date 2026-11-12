@@ -110,6 +110,45 @@ So:
 Keeping them in one table with a visibility flag was considered and rejected: two opposite access
 models sharing one policy is the shape that produced this codebase's last two visibility defects.
 
+## Where the bytes live
+
+**This needs no larger database.** Postgres already holds only metadata — id, organisation,
+request, hash, filename, storage key — and `documents.ts` writes the bytes to disk under
+`DOCUMENT_DIR`, sharded by key prefix. Nothing is stored as `bytea`, and nothing should be. A
+thousand tenders carrying fifty documents each is fifty thousand small rows.
+
+What changes is where the bytes go. Local disk is correct for development and wrong for
+production: it has no redundancy, does not survive a replaced container on most hosts, prevents a
+second application instance, and its backups sit outside the database's. Packs are also larger than
+intuition suggests — surveyed platforms cap submissions anywhere from 10MB to 2.14GB with no
+document limit, and construction packs carrying drawings run to multiple gigabytes.
+
+**Bytes move to S3-compatible object storage behind a narrow interface** — `put`, `get`, `delete`,
+keyed by content hash. The interface matters more than the provider: local disk stays the
+development implementation so tests need no network, and production binds the same interface to a
+bucket. The existing code already separates metadata from bytes, so this is one file.
+
+**Cloudflare R2 is the recommended provider, for one specific reason: egress is free.** A tender
+pack is downloaded by every supplier who considers bidding, which is precisely the access pattern
+that makes S3 egress expensive. Any S3-compatible provider works; nothing in the design depends on
+the choice.
+
+**Content-addressing and object storage suit each other.** The key is the hash, so integrity is
+checkable without a database lookup, a corrupted object is detectable on read, and the same file
+attached to ten tenders is stored once. Deduplication is a property of the scheme rather than a
+feature to build.
+
+**Encryption splits along the same line as the stores.** The private store keeps encrypting before
+upload, so the provider holds ciphertext and a leaked bucket yields nothing. A published pack
+document needs no encryption — it is meant to be read — which also means it can be served from a
+CDN edge rather than through the application.
+
+**Size limits are policy, not architecture.** No standard exists across the platforms surveyed, so
+the limit is configuration with a conservative default, enforced before upload begins rather than
+after. Chunked and resumable upload, and what happens to a deadline when an upload is in flight
+when it passes, are deliberately out of scope here and flagged for sub-project 2, where submission
+timing becomes load-bearing.
+
 ## Objects
 
 ### `pack_documents`
@@ -300,6 +339,8 @@ downloaded" implies in the regimes that require it.
   it belongs with evaluation in sub-project 2.
 - **Document preview, redlining, e-signature on the pack.** Not needed to complete a cycle.
 - **Virus scanning and format conversion.** Real operational requirements, not architecture.
+- **Chunked and resumable upload**, and what a deadline does to an upload still in flight. Deferred
+  to sub-project 2, where submission timing becomes load-bearing.
 - **The opening state machine.** Sub-project 2, and it needs a contract change.
 
 ## Testing
@@ -329,7 +370,10 @@ Before telling a buyer this meets any regime:
 
 ## Migration
 
-Additive. `documents` is untouched. `requests` gains nothing; the pack hangs off `request_id`.
+Additive. `documents` is untouched as a table, though its byte-writing moves behind the storage
+interface described above — a change that can land before or after the pack work, since nothing in
+the pack design depends on which implementation is bound. `requests` gains nothing; the pack hangs
+off `request_id`.
 Existing tenders have no pack and continue to work — `pack_versions` simply has no rows for them,
 and the publish flow reports that rather than inventing one.
 
