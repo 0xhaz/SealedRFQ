@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Header } from "@/components/site/Header";
 import { ProveQualification } from "@/components/site/ProveQualification";
-import { QUALIFICATION_DESCRIPTION } from "@/lib/v2/qualification";
+import { QUALIFICATION_DESCRIPTION, tenderFrom } from "@/lib/v2/qualification";
 
 export const dynamic = "force-dynamic";
 
@@ -11,8 +11,21 @@ export const dynamic = "force-dynamic";
  * It was the standalone twin of the gate on the V1 bid page; that page is gone, so this is now the
  * only way to make the proof. Public, because proving your own wallet's attributes needs no account
  * and the public evidence page links here.
+ *
+ * The tender comes from the query string, and used to be the literal `1`. Since this is the only
+ * qualification surface, that meant a supplier could qualify for RFQ 1 and for nothing else —
+ * while the publish form gates every tender by default and `requireConcordium` cannot be undone.
+ * Publishing with the defaults therefore produced a tender nobody could ever bid on.
+ *
+ * A query parameter rather than a path segment because `proxy.ts` lists `/qualify` exactly; a
+ * segment would need that matcher widened, and the public routes are not a list to edit casually.
  */
-export default function QualifyPage() {
+export default async function QualifyPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const tenderId = tenderFrom((await searchParams).tender);
   return (
     <div className="shell">
       <Header />
@@ -26,7 +39,24 @@ export default function QualifyPage() {
       </section>
       <div className="grid">
         <div className="col">
-          <ProveQualification tenderId={1} />
+          {tenderId === null ? (
+            <div className="panel">
+              <div className="head">
+                Which tender?<span className="hint">no tender named</span>
+              </div>
+              <div className="note">
+                A proof is bound to one tender, so this page needs to know which. Open it from the
+                tender you were invited to, or add the RFQ number to the address —{" "}
+                <span className="mono-sm">/qualify?tender=3</span>.
+              </div>
+              <div className="note">
+                Binding the proof to a tender is what stops it being replayed against another one,
+                and it is why one credential can qualify one wallet per tender and no more.
+              </div>
+            </div>
+          ) : (
+            <ProveQualification tenderId={tenderId} />
+          )}
         </div>
         <div className="right">
           <div className="panel">

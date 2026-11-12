@@ -48,3 +48,12 @@ export function purposeFor(
 ): string {
   return `tender:${tenderId}:${action}:${bidder.toLowerCase()}`;
 }
+
+export function tenderFrom(value: string | string[] | undefined): number | null {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (raw === undefined) return null;
+  // A tender id is a positive integer. Anything else is refused rather than coerced: `Number("")`
+  // is 0 and `parseInt("3x")` is 3, and either would bind a proof to a tender nobody meant.
+  if (!/^[1-9][0-9]{0,15}$/.test(raw.trim())) return null;
+  return Number(raw.trim());
+}
