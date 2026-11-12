@@ -53,7 +53,8 @@ export default async function RequestPage({
       <section className="desk-head">
         <h2 className="section-title">{request.title}</h2>
         <p className="desk-head-sub">
-          {request.type} from {request.org_name}, {request.status}
+          {request.type} from {request.org_name ?? "an organisation not shared with you"},{" "}
+          {request.status}
           {request.parent_rfi_id && (
             <>
               {" · converted from "}
@@ -92,7 +93,7 @@ export default async function RequestPage({
                   {responses.map((r) => (
                     <tr key={r.id}>
                       <td>
-                        <b>{r.org_name}</b>
+                        <b>{r.org_name ?? "Supplier (name not shared)"}</b>
                       </td>
                       <td>{r.body}</td>
                     </tr>

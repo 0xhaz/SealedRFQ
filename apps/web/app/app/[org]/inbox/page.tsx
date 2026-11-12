@@ -97,7 +97,7 @@ export default async function Inbox({ params }: { params: Promise<{ org: string 
                         <Link className="linklike" href={`/app/${orgSegment}/requests/${r.id}`}>
                           {r.title}
                         </Link>
-                        <span className="hint"> {r.org_name}</span>
+                        <span className="hint"> {r.org_name ?? "organisation not shared"}</span>
                       </td>
                       <td className="mono-sm" data-label="Type">
                         {r.type}

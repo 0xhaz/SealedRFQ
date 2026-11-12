@@ -39,7 +39,17 @@ export async function myOrganizations(userId: string): Promise<Organization[]> {
 }
 
 export type RequestSummary = RequestRow & {
-  org_name: string;
+  /**
+   * Null when this session may not read the counterparty's organization row.
+   *
+   * It is an outer join on purpose. With an inner join an invisible organization deleted the row
+   * that referenced it: an invited supplier's inbox came back empty, and a buyer's list of answers
+   * omitted the bid entirely — silently, with nothing logged and both sides believing the other had
+   * not acted. 0020 added the policy that makes a counterparty's name readable, so this should now
+   * be null only if that policy is ever narrowed. A missing name is a presentational problem; a
+   * missing tender is not.
+   */
+  org_name: string | null;
   response_count: number;
   invited_count: number;
 };
@@ -58,7 +68,7 @@ export async function visibleRequests(userId: string, orgId: string): Promise<Re
               (SELECT count(*) FROM request_responses rr WHERE rr.request_id = r.id) AS response_count,
               (SELECT count(*) FROM request_invitations ri WHERE ri.request_id = r.id) AS invited_count
          FROM requests r
-         JOIN organizations o ON o.id = r.org_id
+         LEFT JOIN organizations o ON o.id = r.org_id
         ORDER BY r.created_at DESC`,
     );
     return rows.map((r) => ({
@@ -81,7 +91,17 @@ export async function getRequest(
 export type ResponseRow = {
   id: string;
   org_id: string;
-  org_name: string;
+  /**
+   * Null when this session may not read the counterparty's organization row.
+   *
+   * It is an outer join on purpose. With an inner join an invisible organization deleted the row
+   * that referenced it: an invited supplier's inbox came back empty, and a buyer's list of answers
+   * omitted the bid entirely — silently, with nothing logged and both sides believing the other had
+   * not acted. 0020 added the policy that makes a counterparty's name readable, so this should now
+   * be null only if that policy is ever narrowed. A missing name is a presentational problem; a
+   * missing tender is not.
+   */
+  org_name: string | null;
   body: string;
   created_at: string;
 };
@@ -95,7 +115,7 @@ export async function responsesFor(
     const { rows } = await q.query<ResponseRow>(
       `SELECT rr.id, rr.org_id, o.name AS org_name, rr.body, rr.created_at
          FROM request_responses rr
-         JOIN organizations o ON o.id = rr.org_id
+         LEFT JOIN organizations o ON o.id = rr.org_id
         WHERE rr.request_id = $1
         ORDER BY rr.created_at`,
       [requestId],

@@ -427,11 +427,23 @@ export async function requestAnalysis(input: {
   }
 }
 
-/** Build the corpus from the responses this tenant can read. One source per response. */
+/**
+ * Build the corpus from the responses this tenant can read. One source per response.
+ *
+ * `org_name` is null when the counterparty's organization row is unreadable. The label is only ever
+ * shown to the buyer — the model receives aliases, never these — so an unnamed respondent must not
+ * drop its response from the corpus. Losing a bid from the analysis because its author's name could
+ * not be rendered would repeat, one layer up, the inner-join bug 0020 exists to fix.
+ */
 export function sourcesFromResponses(
-  responses: { id: string; org_name: string; body: string }[],
+  responses: { id: string; org_name: string | null; body: string }[],
 ): AnalysisSource[] {
   return responses
     .filter((r) => r.body.trim().length > 0)
-    .map((r) => ({ id: r.id, kind: "response" as const, label: r.org_name, text: r.body }));
+    .map((r) => ({
+      id: r.id,
+      kind: "response" as const,
+      label: r.org_name ?? "Supplier (name not shared)",
+      text: r.body,
+    }));
 }
