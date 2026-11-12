@@ -113,6 +113,15 @@ CREATE POLICY addenda_owner_write ON addenda FOR INSERT WITH CHECK (
 -- 0002's blanket grant covered only the tables that existed then, so this one starts with nothing.
 -- Column-level, so a column added by a later migration is unreadable until granted deliberately —
 -- the rule 0008 and 0017 establish. `id` is not insertable: it defaults, and the row returns it.
+--
+-- STALE AS OF 0026, AND LEFT STANDING RATHER THAN REWRITTEN, because this file has run everywhere:
+-- `0026` revokes `SELECT (issued_by)` from `sealedrfq_app`. It opened this table to a reader with no
+-- account — `addenda_public_pack` admits every row of an openly-advertised published tender — and a
+-- policy cannot admit a row column by column, so the id of the person who signed the instrument
+-- would have been reachable by a stranger. The INSERT grant below is untouched: `issueAddendum`
+-- still records the issuer, the column is still NOT NULL and still a foreign key, and the migration
+-- role still reads it. So the live privilege on this table is this list MINUS `issued_by`, and 0026
+-- is where the argument lives. (Comment only; no statement in this file has changed.)
 GRANT SELECT (id, request_id, org_id, number, summary, issued_by, issued_at)
   ON addenda TO sealedrfq_app;
 GRANT INSERT (request_id, org_id, number, summary, issued_by)

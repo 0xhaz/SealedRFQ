@@ -83,6 +83,15 @@ const DRAFT = "bbbbbbbb-0000-0000-0000-000000000003";
  * the term's absence observable.
  */
 const OPEN_TWO = "bbbbbbbb-0000-0000-0000-000000000004";
+/**
+ * Openly advertised, published, and `cancelled` — a tender whose pack is still served.
+ *
+ * `0026`'s gate ignores `requests.status` on purpose, and this fixture is that decision written
+ * down. See the test at the bottom of this file for the argument; the short form is that `status`
+ * is buyer-writable, so a status term would be a one-UPDATE retraction of a published public
+ * record.
+ */
+const CANCELLED = "bbbbbbbb-0000-0000-0000-000000000005";
 
 const DOC_SPEC = "cccccccc-0000-0000-0000-00000000000a";
 const DOC_OLD = "cccccccc-0000-0000-0000-00000000000b";
@@ -90,6 +99,7 @@ const DOC_NEW = "cccccccc-0000-0000-0000-00000000000c";
 const DOC_SHUT = "cccccccc-0000-0000-0000-00000000000d";
 const DOC_DRAFT = "cccccccc-0000-0000-0000-00000000000e";
 const DOC_TWO = "cccccccc-0000-0000-0000-00000000000f";
+const DOC_CANCELLED = "cccccccc-0000-0000-0000-000000000010";
 
 const ADDENDUM_OPEN = "dddddddd-0000-0000-0000-000000000001";
 const ADDENDUM_SHUT = "dddddddd-0000-0000-0000-000000000002";
@@ -153,7 +163,8 @@ beforeEach(async () => {
       ('${OPEN}','${ORG}','RFQ','open','Cold chain haulage', false),
       ('${SHUT}','${ORG}','RFQ','open','Warehouse racking', true),
       ('${DRAFT}','${ORG}','RFQ','draft','Forklift maintenance', false),
-      ('${OPEN_TWO}','${ORG}','RFQ','open','Pallet supply', false);
+      ('${OPEN_TWO}','${ORG}','RFQ','open','Pallet supply', false),
+      ('${CANCELLED}','${ORG}','RFQ','cancelled','Chilled storage', false);
     INSERT INTO request_invitations (request_id, org_id) VALUES
       ('${OPEN}','${SUPPLIER_ORG}'), ('${SHUT}','${SUPPLIER_ORG}');
     INSERT INTO pack_documents
@@ -164,7 +175,8 @@ beforeEach(async () => {
       ${doc(DOC_NEW, OPEN, "terms-v2.pdf", "c".repeat(64), DOC_OLD)},
       ${doc(DOC_SHUT, SHUT, "racking.pdf", "d".repeat(64))},
       ${doc(DOC_DRAFT, DRAFT, "forklift.pdf", "e".repeat(64))},
-      ${doc(DOC_TWO, OPEN_TWO, "pallets.pdf", TWO_SHA)};
+      ${doc(DOC_TWO, OPEN_TWO, "pallets.pdf", TWO_SHA)},
+      ${doc(DOC_CANCELLED, CANCELLED, "chilled.pdf", "a1".repeat(32))};
     INSERT INTO addenda (id, request_id, org_id, number, summary, issued_by) VALUES
       ('${ADDENDUM_OPEN}','${OPEN}','${ORG}',1,'The collection window moved to 06:00.','${BUYER}'),
       ('${ADDENDUM_SHUT}','${SHUT}','${ORG}',1,'The racking depth changed.','${BUYER}');
@@ -174,7 +186,8 @@ beforeEach(async () => {
       ('${OPEN}','${ORG}',2,'${ROOT_2}','${LATER.toISOString()}','${RUBRIC}','${ADDENDUM_OPEN}'),
       ('${SHUT}','${ORG}',1,'${ROOT_1}','${DEADLINE.toISOString()}','${RUBRIC}', NULL),
       ('${SHUT}','${ORG}',2,'${ROOT_2}','${LATER.toISOString()}','${RUBRIC}','${ADDENDUM_SHUT}'),
-      ('${OPEN_TWO}','${ORG}',1,'${ROOT_1}','${DEADLINE.toISOString()}','${RUBRIC}', NULL);
+      ('${OPEN_TWO}','${ORG}',1,'${ROOT_1}','${DEADLINE.toISOString()}','${RUBRIC}', NULL),
+      ('${CANCELLED}','${ORG}',1,'${ROOT_1}','${DEADLINE.toISOString()}','${RUBRIC}', NULL);
     INSERT INTO clarifications
       (id, request_id, asked_by_org, question, answer, answered_at, published_at) VALUES
       ('${C_DISCLOSED}','${OPEN}','${SUPPLIER_ORG}','Where is collection?',
@@ -217,6 +230,31 @@ const seeded = async (request: string) => {
     addenda: Number(r.addenda),
     disclosed: Number(r.disclosed),
   };
+};
+
+/**
+ * The five sessionless reads of one tender, as one value per table.
+ *
+ * Each table gets its own `it` below rather than five assertions in one, and that is the fix for a
+ * review finding: five `expect`s in a row stop at the first failure, so a transcript of the
+ * invite-only case could only ever report `publicTender` and said nothing about `publicAddenda` or
+ * `publicClarifications`. Named per table so a regression names the table that regressed.
+ */
+const PUBLIC_READS: Array<[string, (request: string) => Promise<unknown>]> = [
+  ["requests", async (r) => await publicTender(r)],
+  ["pack_documents", async (r) => await publicPackDocuments(r)],
+  ["pack_versions", async (r) => await publicPackVersions(r)],
+  ["addenda", async (r) => await publicAddenda(r)],
+  ["clarifications", async (r) => await publicClarifications(r)],
+];
+
+/** What each of those reads returns when the tender is not one a stranger may read. */
+const NOTHING: Record<string, unknown> = {
+  requests: null,
+  pack_documents: [],
+  pack_versions: [],
+  addenda: [],
+  clarifications: [],
 };
 
 withDb("what a reader with no account sees of an openly advertised, published tender", () => {
@@ -317,7 +355,7 @@ withDb("an invite-only tender is invisible to a reader with no account", () => {
    * defaults to true, so this fixture is every tender in this database: a gate on publication alone
    * would make all of them world-readable the moment they were published.
    */
-  it("returns nothing from any of the five tables", async () => {
+  it("has rows in all five tables to be invisible about", async () => {
     expect(await seeded(SHUT)).toEqual({
       requests: 1,
       documents: 1,
@@ -325,12 +363,13 @@ withDb("an invite-only tender is invisible to a reader with no account", () => {
       addenda: 1,
       disclosed: 1,
     });
-    expect(await publicTender(SHUT)).toBeNull();
-    expect(await publicPackDocuments(SHUT)).toEqual([]);
-    expect(await publicPackVersions(SHUT)).toEqual([]);
-    expect(await publicAddenda(SHUT)).toEqual([]);
-    expect(await publicClarifications(SHUT)).toEqual([]);
   });
+
+  for (const [table, read] of PUBLIC_READS) {
+    it(`returns nothing from ${table}`, async () => {
+      expect(await read(SHUT)).toEqual(NOTHING[table]);
+    });
+  }
 
   it("refuses the bytes of its documents", async () => {
     await expect(publicPackDocumentBytes(SHUT, DOC_SHUT)).rejects.toThrow(PackError);
@@ -352,7 +391,7 @@ withDb("an unpublished tender is invisible to a reader with no account", () => {
    * around the same line. The answer is the same null as a tender that does not exist, because a
    * stranger must not learn that a tender is being prepared.
    */
-  it("returns nothing from any of the five tables", async () => {
+  it("has rows to be invisible about, and no version", async () => {
     expect(await seeded(DRAFT)).toEqual({
       requests: 1,
       documents: 1,
@@ -360,12 +399,13 @@ withDb("an unpublished tender is invisible to a reader with no account", () => {
       addenda: 0,
       disclosed: 1,
     });
-    expect(await publicTender(DRAFT)).toBeNull();
-    expect(await publicPackDocuments(DRAFT)).toEqual([]);
-    expect(await publicPackVersions(DRAFT)).toEqual([]);
-    expect(await publicAddenda(DRAFT)).toEqual([]);
-    expect(await publicClarifications(DRAFT)).toEqual([]);
   });
+
+  for (const [table, read] of PUBLIC_READS) {
+    it(`returns nothing from ${table}`, async () => {
+      expect(await read(DRAFT)).toEqual(NOTHING[table]);
+    });
+  }
 
   it("refuses the bytes of its documents", async () => {
     await expect(publicPackDocumentBytes(DRAFT, DOC_DRAFT)).rejects.toThrow(PackError);
@@ -460,6 +500,64 @@ withDb("the download of one document of one tender", () => {
 });
 
 /**
+ * The gate ignores `requests.status`, and that is a decision rather than an omission.
+ *
+ * A tender that is openly advertised, published and `cancelled` still serves its pack to a reader
+ * with no account. The pack is the record of what bidders were asked to price and what their bids
+ * answer, and a cancellation does not unmake that; withdrawing it would remove the basis on which
+ * every bid was priced, which is the durability 0022 protects on the deletion side.
+ *
+ * AND THERE IS A STRONGER REASON THAN DURABILITY, which is why this suite exists rather than a
+ * sentence in the migration: `status` IS BUYER-WRITABLE. `requests_owner_write` is `FOR ALL`,
+ * `sealedrfq_app` holds `UPDATE` on every column of `requests`, and no trigger constrains the
+ * transition at the database level. A `status` term in `app.pack_is_public` would therefore hand
+ * the buying organisation a ONE-UPDATE SOFT-DELETE of a published public record — precisely the
+ * move 0022 refuses for `DELETE`, re-admitted through a column nobody would think to guard. A gate
+ * term is not the place to express a lifecycle that the writer of the row controls.
+ *
+ * So: no status term, and these tests are what somebody has to argue with before adding one. A
+ * deliberate decision with no test is indistinguishable from an oversight six months from now.
+ *
+ * (The symmetric hole — `invite_only` is buyer-writable too, so a published public pack is
+ * retractable by one UPDATE with no record — is real, is not this task's to close, and has been
+ * sent to the whole-branch review. Nothing here guards it, deliberately.)
+ */
+withDb("a cancelled tender's published pack is still served", () => {
+  it("serves the tender, and says it is cancelled rather than hiding it", async () => {
+    expect(await publicTender(CANCELLED)).toEqual({
+      id: CANCELLED,
+      title: "Chilled storage",
+      type: "RFQ",
+      status: "cancelled",
+    });
+  });
+
+  it("serves its documents and its version", async () => {
+    expect((await publicPackDocuments(CANCELLED)).map((d) => d.filename)).toEqual(["chilled.pdf"]);
+    expect((await publicPackVersions(CANCELLED)).map((v) => v.ordinal)).toEqual([1]);
+  });
+
+  /**
+   * And the same holds for a `draft` status with a published pack, which is the other direction of
+   * the same point: the pack's publication is what `app.pack_is_public` reads, and the request's
+   * lifecycle column is not a second gate. `DRAFT` here is unpublished *and* `status = 'draft'`,
+   * so this asserts which of the two is doing the refusing — the version, not the status.
+   */
+  it("refuses an unpublished tender for want of a version, not for its status", async () => {
+    expect(await publicTender(DRAFT)).toBeNull();
+    const { rows } = await admin.query("SELECT status FROM requests WHERE id = $1", [DRAFT]);
+    expect(rows[0].status).toBe("draft");
+    // The cancelled one has a version and is served; the draft one has none and is not. Same
+    // status column in play, opposite outcomes, so the version is the discriminator.
+    const versions = await admin.query(
+      "SELECT request_id FROM pack_versions WHERE request_id = ANY($1) GROUP BY request_id",
+      [[CANCELLED, DRAFT]],
+    );
+    expect(versions.rows.map((r) => r.request_id)).toEqual([CANCELLED]);
+  });
+});
+
+/**
  * The rules 0026 states that no accessor can observe.
  *
  * Each is a claim about a policy term or a privilege rather than about a function, so these go
@@ -468,23 +566,37 @@ withDb("the download of one document of one tender", () => {
  */
 withDb("the policies and the grants, not the accessors", () => {
   /**
-   * The public term as a statement, with no accessor's column list in front of it. `SELECT *` here
-   * is deliberate: it asks for every column the role holds, so it fails if a future column is
-   * granted table-wide on a table the public term admits.
+   * WHICH ROWS the public term admits, as a statement with no accessor's column list in front of it.
+   *
+   * ROWS AND NOT COLUMNS, and the distinction is a review finding rather than a nicety. This used
+   * `SELECT *` and claimed in its docstring to fail "if a future column is granted on a table the
+   * public term admits". It did the exact opposite, and it was proved on the live database: a
+   * column added **and granted** leaves `SELECT *` working and the row counts unchanged, so the
+   * test passed on the one change that widens the disclosure surface; a column added and **not**
+   * granted makes `SELECT *` a `42501`, so it failed on the change that is safe. `SELECT *`
+   * expands to every column and therefore needs the privilege on all of them — the same fact this
+   * test already relied on for `clarifications`.
+   *
+   * So it names its columns, which makes it stable under both of those changes and leaves it
+   * asserting one thing: the policy decides rows. The column surface is the next test, which is
+   * written against the catalog because that is where a grant lives.
    */
   it("admits every pack table's rows for the open tender and none for the invite-only one", async () => {
     const counts = async (request: string) =>
       withTenant(null, null, async (q) => {
         const n = async (sql: string) => Number((await q.query(sql, [request])).rowCount);
         return {
-          documents: await n("SELECT * FROM pack_documents WHERE request_id = $1"),
-          versions: await n("SELECT * FROM pack_versions WHERE request_id = $1"),
+          documents: await n(
+            `SELECT id, request_id, org_id, kind, filename, content_sha256, byte_size, media_type,
+                    supersedes, created_at FROM pack_documents WHERE request_id = $1`,
+          ),
+          versions: await n(
+            `SELECT id, request_id, org_id, ordinal, manifest_root, deadline_at, rubric_hash,
+                    published_at, addendum_id FROM pack_versions WHERE request_id = $1`,
+          ),
           addenda: await n(
             "SELECT id, request_id, org_id, number, summary, issued_at FROM addenda WHERE request_id = $1",
           ),
-          // Every column this role holds on `clarifications`, which is not `*`: `asked_by_org` is
-          // granted to nobody (0024), so `SELECT *` here is a `42501` rather than a row count —
-          // which is its own small proof, asserted properly two tests below.
           clarifications: await n(
             `SELECT id, request_id, question, asked_at, answer, answered_at, published_at,
                     addendum_id FROM clarifications WHERE request_id = $1`,
@@ -512,6 +624,98 @@ withDb("the policies and the grants, not the accessors", () => {
   });
 
   /**
+   * THE TRIPWIRE ON THE DISCLOSURE SURFACE ITSELF, and the one to read before any other test here.
+   *
+   * A policy admits a row and a row admits every column the role holds, so what a stranger can
+   * reach is not what the accessors select — it is the `SELECT` grants on the four tables the public
+   * terms admit. That is a fact about the catalog, so it is asserted against the catalog: the lists
+   * below are the whole stranger-reachable column surface of this system, and the day somebody adds
+   * a column to one of these tables **and grants it**, this test fails and names the table.
+   *
+   * Written this way round because the previous attempt was inverted. A `SELECT *` probe alarms
+   * when a new column is *not* granted — the safe case — and passes when it is, which is the leak.
+   * This one does the reverse, and the report's §4.9 mutates it both ways to show it.
+   *
+   * `requests` is deliberately absent: no public term admits a row of it (see the next test), so its
+   * table-wide grant from 0002 is not part of this surface, and that is the whole reason
+   * `app.public_tender` exists.
+   *
+   * Two absences are asserted by name rather than left to the list comparison, because they are the
+   * two columns whose withholding is an argument somebody might undo on purpose:
+   * `clarifications.asked_by_org` (0024, the asker's anonymity) and `addenda.issued_by` (0026, the
+   * person who signed the instrument).
+   */
+  it("reaches exactly these columns, on exactly these tables, and no others", async () => {
+    const granted = async (table: string) => {
+      const { rows } = await admin.query<{ column_name: string }>(
+        `SELECT column_name FROM information_schema.column_privileges
+          WHERE grantee = 'sealedrfq_app' AND table_name = $1 AND privilege_type = 'SELECT'
+          ORDER BY column_name`,
+        [table],
+      );
+      return rows.map((r) => r.column_name);
+    };
+
+    expect(await granted("pack_documents")).toEqual([
+      "byte_size",
+      "content_sha256",
+      "created_at",
+      "filename",
+      "id",
+      "kind",
+      "media_type",
+      "org_id",
+      "request_id",
+      "supersedes",
+    ]);
+    expect(await granted("pack_versions")).toEqual([
+      "addendum_id",
+      "deadline_at",
+      "id",
+      "manifest_root",
+      "ordinal",
+      "org_id",
+      "published_at",
+      "request_id",
+      "rubric_hash",
+    ]);
+    expect(await granted("addenda")).toEqual([
+      "id",
+      "issued_at",
+      "number",
+      "org_id",
+      "request_id",
+      "summary",
+    ]);
+    expect(await granted("clarifications")).toEqual([
+      "addendum_id",
+      "answer",
+      "answered_at",
+      "asked_at",
+      "id",
+      "published_at",
+      "question",
+      "request_id",
+    ]);
+
+    expect(await granted("addenda")).not.toContain("issued_by");
+    expect(await granted("clarifications")).not.toContain("asked_by_org");
+
+    /*
+     * And none of the four may be granted table-wide, which is the rule 0008, 0017, 0021, 0023,
+     * 0024 and 0025 establish. A table-level `SELECT` would satisfy every list above today — it
+     * expands to exactly the current columns — and would then enrol every future column
+     * automatically, which is the failure this test exists to catch one step earlier.
+     */
+    const { rows: tableWide } = await admin.query<{ table_name: string }>(
+      `SELECT table_name FROM information_schema.table_privileges
+        WHERE grantee = 'sealedrfq_app' AND privilege_type = 'SELECT'
+          AND table_name IN ('pack_documents', 'pack_versions', 'addenda', 'clarifications')`,
+    );
+    expect(tableWide.map((r) => r.table_name)).toEqual([]);
+  });
+
+  /**
    * A TRIPWIRE, and the one a reviewer should read twice.
    *
    * 0026 deliberately gives `requests` **no** public policy, and reaches the tender's public facts
@@ -536,12 +740,51 @@ withDb("the policies and the grants, not the accessors", () => {
     expect(viaFunction.rows).toEqual([{ title: "Cold chain haulage" }]);
   });
 
+  /**
+   * THE OTHER HALF OF THE `requests` ARGUMENT: `app.public_tender`'s column list.
+   *
+   * The safety of reaching `requests` through a definer function instead of a policy rests entirely
+   * on that function naming four columns. Nothing asserted the list: the accessor selects
+   * `id, title, type, status` by name and the test above selects only `title`, so widening the
+   * function to `r.*`, or adding `org_id`, `created_at` or `parent_rfi_id` to its `RETURNS TABLE`,
+   * would publish those columns with no test failing. A `DROP FUNCTION` being needed for a
+   * signature change is friction, not a guard.
+   *
+   * Asserted twice, because the two assertions fail at different times. The served row's keys fail
+   * for a function that returns a wider row *and has a row to return*; the catalog's declared
+   * result fails for the widened declaration whether or not any tender satisfies the gate, which is
+   * the state this database was in for most of its life.
+   *
+   * If a fifth column is ever to be served, the question to answer first is the one in 0026's
+   * column list: may a stranger see it? `org_id` is the interesting case and it is answered there.
+   */
+  it("serves exactly four columns of a tender, and declares exactly those four", async () => {
+    // The declaration first, because it is the assertion that holds in a database where no tender
+    // satisfies the gate — which is the state this one was in for most of its life, and the state
+    // any fresh database starts in.
+    const { rows } = await admin.query<{ result: string }>(
+      `SELECT pg_get_function_result(p.oid) AS result
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'app' AND p.proname = 'public_tender'`,
+    );
+    expect(rows.map((r) => r.result)).toEqual([
+      "TABLE(id uuid, title text, type request_type, status request_status)",
+    ]);
+
+    // And the row as a stranger receives it, which is what the declaration is a claim about.
+    const served = await withTenant(null, null, (q) =>
+      q.query("SELECT * FROM app.public_tender($1)", [OPEN]),
+    );
+    expect(served.rows).toHaveLength(1);
+    expect(Object.keys(served.rows[0]).sort()).toEqual(["id", "status", "title", "type"]);
+  });
+
   /** The other half of that tripwire, as the feature it protects rather than as a policy. */
   it("keeps an openly advertised tender out of an unrelated organisation's inbox", async () => {
     const theirs = await visibleRequests(STRANGER, STRANGER_ORG);
     expect(theirs.map((r) => r.id)).toEqual([]);
     const buyers = await visibleRequests(BUYER, ORG);
-    expect(buyers.map((r) => r.id).sort()).toEqual([OPEN, SHUT, DRAFT, OPEN_TWO].sort());
+    expect(buyers.map((r) => r.id).sort()).toEqual([OPEN, SHUT, DRAFT, OPEN_TWO, CANCELLED].sort());
   });
 
   /**

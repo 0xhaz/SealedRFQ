@@ -68,6 +68,38 @@ $$ SELECT EXISTS (SELECT 1 FROM public.requests r WHERE r.id = req AND r.invite_
 
 GRANT EXECUTE ON FUNCTION app.pack_is_public(uuid) TO sealedrfq_app;
 
+-- TWO MECHANISMS, ONE RULE — read this before either of the two decisions below, because they look
+-- inconsistent and are not.
+--
+-- A policy admits a row, and a row admits every column the role holds. So wherever this file opens
+-- a table to a stranger, it has to answer the same question of every granted column: may a stranger
+-- see this? Two tables answer "no" for one of their columns, and they get different treatments:
+--
+--   * `requests`  — reached through a definer function with a column list; NO policy, NO revoke.
+--   * `addenda`   — reached through a policy, with `SELECT (issued_by)` revoked from the role.
+--
+-- The difference is not taste, it is what each table makes available:
+--
+--   `requests` holds a TABLE-WIDE `SELECT` grant from 0002, so there is no column-level grant to
+--   revoke — the privilege is not expressed per column at all — and re-granting it column by column
+--   would change what every authenticated reader of that table may select, with `createRequest`
+--   running `RETURNING *` and `loadOwned` running `SELECT r.*` over it. It also has a consumer with
+--   no WHERE clause, `workspace.visibleRequests`, so a permissive policy would widen every signed-in
+--   organisation's inbox and not only the public path. No revoke is available and no policy is safe,
+--   so the only remaining form that can name columns is a function.
+--
+--   `addenda` holds COLUMN-LEVEL grants (0023) and, when 0026 was written, had no reader anywhere in
+--   `packages/db` — so revoking one column cost nothing and the policy stays the ordinary mechanism
+--   that every other table here uses. Revoke-plus-policy is both available and sufficient.
+--
+-- WHAT A LATER READER SHOULD NOT DO: do not "make these consistent" by converting one into the
+-- other. Turning `requests` into a policy re-admits every column it has and every column it gains;
+-- turning `addenda` into a definer function replaces a working column-level grant with a second
+-- RLS-bypassing function to pin and audit. Each table has the narrowest mechanism it can carry. If
+-- `addenda.issued_by` is ever needed again, the shape to reach for is neither of these two — it is
+-- an owner-rights VIEW with a column list, which gives per-audience control with no search_path
+-- surface to pin and leaves both 0023's grant and the base policy where they are.
+
 -- The tender's own public facts, and the one table here that does NOT get a policy.
 --
 -- TWO REASONS, EITHER OF WHICH WOULD BE ENOUGH, because a permissive SELECT policy on `requests`
@@ -189,6 +221,21 @@ CREATE POLICY clarifications_public_pack ON clarifications FOR SELECT
 -- `issueAddendum`'s own `INSERT … SELECT max(number)`, and `test/packs.test.ts` asserts the stored
 -- value through the privileged pool), and `addendaFor` — the reader this migration's task adds —
 -- deliberately does not return it either.
+--
+-- AND WHY A REVOKE HERE WHERE `requests` GOT A FUNCTION: see "TWO MECHANISMS, ONE RULE" above. The
+-- short form is that this table's privileges are expressed per column and had no reader, so a
+-- revoke is available and costs nothing; `requests` has a table-wide grant and a WHERE-less
+-- consumer, so neither a revoke nor a policy was open to it.
+--
+-- `clarifications.asked_at` and `clarifications.addendum_id` are the same problem answered the other
+-- way, and it is worth saying so here rather than leaving the asymmetry to be discovered. Both are
+-- granted, both are admitted for a disclosed row by the term above, and neither is served: the
+-- accessors' shared `selectRegister` names its columns and leaves them out, because 0024 argues that
+-- a bidder's question time correlates with its invitation and its downloads and the buyer holds all
+-- three. They are not revoked because the buyer's own register page has a real use for `asked_at`
+-- and because an answer that became an addendum needs `addendum_id` to say so. So the guarantee on
+-- those two is "no accessor selects them", which is weaker than the guarantee on `asked_by_org` and
+-- on `issued_by`, and a future query that reaches for either should be read with that in mind.
 --
 -- The INSERT privilege is untouched: `issueAddendum` still records who issued every addendum, and
 -- the column is still there, still NOT NULL, still a foreign key to `users`, and still readable to
