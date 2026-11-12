@@ -101,7 +101,7 @@ export default async function Page({ params }: { params: Promise<{ org: string }
             <div className="head">
               Check a decision publicly<span className="hint">no account needed</span>
             </div>
-            <div style={{ padding: "0 20px 18px" }}>
+            <div className="panel-body">
               <PublicCheckForm org={orgSegment} />
             </div>
           </div>

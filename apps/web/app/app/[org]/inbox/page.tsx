@@ -117,7 +117,7 @@ export default async function Inbox({ params }: { params: Promise<{ org: string 
         <div className="right">
           <div className="panel">
             <div className="head">Actions</div>
-            <div style={{ padding: "0 20px 18px" }}>
+            <div className="panel-body">
               {active?.can_buy && (
                 <>
                   <Link className="btn-primary" href={`/app/${orgSegment}/requests/new`}>

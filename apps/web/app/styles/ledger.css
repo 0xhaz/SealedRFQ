@@ -1568,6 +1568,32 @@ td:first-child {
 .panel > .note:last-child {
   padding-bottom: 16px;
 }
+
+/*
+ * The same job as the rules above, for a panel's non-prose content: a form, a button, a list.
+ *
+ * This was twenty copies of `style={{ padding: "0 20px 18px" }}` across a dozen files. A magic
+ * value repeated that many times is a class that was never written, and the zero top was the part
+ * that cost something: prose below a heading gets its 13px from `.panel > .note`, but a button is
+ * not prose, so in the inbox's Actions panel it sat flat against the rule under "Actions".
+ *
+ * The top padding is dropped again directly after a note, which already ends in 13px of its own —
+ * the same idiom as `.note + .note` above, and for the same reason: the gap belongs between the
+ * two blocks, not to either one of them.
+ *
+ * The base rule deliberately does not require a `.panel` ancestor, unlike its neighbours. Several
+ * of these are the root element a component returns, so whether they are a direct child depends on
+ * where that component is used — and a `>` here would mean the padding silently disappears the
+ * first time one is placed a level deeper. The adjacency rules below keep the `>` because they are
+ * refinements: not matching them costs 13px, not the whole inset.
+ */
+.panel-body {
+  padding: 13px 20px 18px;
+}
+.panel > .note + .panel-body,
+.panel > .kv + .panel-body {
+  padding-top: 0;
+}
 .panel > .memo {
   margin: 16px 20px;
   padding: 14px 16px;

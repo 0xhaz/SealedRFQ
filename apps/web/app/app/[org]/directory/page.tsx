@@ -45,7 +45,7 @@ export default async function Page({
         <div className="col">
           <form className="panel" method="get">
             <div className="head">Search</div>
-            <div className="form" style={{ padding: "0 20px 18px" }}>
+            <div className="form panel-body">
               <div className="field">
                 <label htmlFor="q">Name</label>
                 <input id="q" name="q" defaultValue={filter.text} maxLength={80} />

@@ -250,7 +250,7 @@ function Analysis({ analysis }: { analysis: VerifiedAnalysis }) {
             could not be found in these answers, so none of it is shown.
           </div>
         ) : (
-          <div style={{ padding: "0 20px 18px" }}>
+          <div className="panel-body">
             {analysis.findings.map((f) => (
               <div key={f.topic} className="qa">
                 <div className="stack-label">
@@ -270,7 +270,7 @@ function Analysis({ analysis }: { analysis: VerifiedAnalysis }) {
           Draft RFQ
           <span className="hint">yours to edit; nothing is published</span>
         </div>
-        <div style={{ padding: "0 20px 18px" }}>
+        <div className="panel-body">
           <div className="kv">
             <span className="k">Title</span>
             <span>{draft.title || "\u2014 none proposed \u2014"}</span>

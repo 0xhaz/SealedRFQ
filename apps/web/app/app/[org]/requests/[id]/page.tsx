@@ -127,7 +127,7 @@ export default async function RequestPage({
               {cannotPublishBecause ? (
                 <div className="note">{cannotPublishBecause}</div>
               ) : (
-                <div style={{ padding: "0 20px 18px" }}>
+                <div className="panel-body">
                   <Link className="btn-primary" href={`/app/${orgSegment}/requests/${request.id}/publish`}>
                     Publish this request
                   </Link>
@@ -144,7 +144,7 @@ export default async function RequestPage({
               <div className="head">
                 Analyse the responses<span className="hint">advisory</span>
               </div>
-              <div style={{ padding: "0 20px 18px" }}>
+              <div className="panel-body">
                 <Link
                   className="btn"
                   href={`/app/${orgSegment}/requests/${request.id}/analysis`}

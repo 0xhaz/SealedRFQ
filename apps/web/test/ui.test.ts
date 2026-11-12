@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -72,4 +72,44 @@ describe("button classes that may be used on a link", () => {
       expect(body).toMatch(/text-decoration:\s*none/);
     });
   }
+});
+
+/**
+ * Panel insets come from a class, not from a repeated inline style.
+ *
+ * `style={{ padding: "0 20px 18px" }}` appeared twenty times across a dozen files. A magic value
+ * repeated that often is a class nobody wrote, and its zero top was the part that cost something:
+ * prose gets its 13px from `.panel > .note`, a button is not prose, so in the inbox's Actions
+ * panel the button sat flat against the rule beneath "Actions". `.panel-body` carries it now, and
+ * drops the top again after a note so the gap is not counted twice.
+ *
+ * Checked against the source rather than the stylesheet, because the failure is a copy reappearing
+ * in a component where nobody will see it next to the rule it duplicates.
+ */
+describe("panel insets", () => {
+  function tsx(dir: string): string[] {
+    const out: string[] = [];
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === "node_modules" || e.name.startsWith(".")) continue;
+      const p = join(dir, e.name);
+      if (e.isDirectory()) out.push(...tsx(p));
+      else if (p.endsWith(".tsx")) out.push(p);
+    }
+    return out;
+  }
+
+  it("defines the inset once, with a top gap", () => {
+    expect(css).toMatch(/(?:^|\n)\.panel-body\s*\{[^}]*padding:\s*13px\s+20px\s+18px/);
+  });
+
+  it("does not count the gap twice straight after a note", () => {
+    expect(css).toMatch(/\.panel > \.note \+ \.panel-body[^{]*\{[^}]*padding-top:\s*0/);
+  });
+
+  it("has no component re-declaring the inset inline", () => {
+    const offenders = [...tsx("app"), ...tsx("components")].filter((f) =>
+      /padding:\s*"0 20px 18px"/.test(readFileSync(f, "utf8")),
+    );
+    expect(offenders).toEqual([]);
+  });
 });

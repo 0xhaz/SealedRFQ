@@ -228,7 +228,7 @@ function AgentCard({ agent, isAdmin, now }: { agent: AgentWithDelegations; isAdm
       )}
 
       {isAdmin && (
-        <div style={{ padding: "0 20px 18px" }}>
+        <div className="panel-body">
           <div className="button-row">
             <ReverifyButton agentId={agent.id} />
             <RevokeAllButton agentId={agent.id} live={live.length} />

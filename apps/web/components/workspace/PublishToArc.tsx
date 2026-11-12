@@ -369,7 +369,7 @@ export function PublishToArc({
             Keep that id. Until it is recorded, the audit surface cannot name this tender, and
             nothing here will guess it.
           </div>
-          <div style={{ padding: "0 20px 18px" }}>
+          <div className="panel-body">
             <button
               className="btn-primary"
               type="button"
@@ -385,7 +385,7 @@ export function PublishToArc({
         </>
       ) : (
         <>
-          <div className="form" style={{ padding: "0 20px 18px" }}>
+          <div className="form panel-body">
             <div className="field full">
               <label htmlFor="budget">Budget (USDC)</label>
               <input
@@ -535,7 +535,7 @@ export function PublishToArc({
             </>
           )}
 
-          <div style={{ padding: "0 20px 18px" }}>
+          <div className="panel-body">
             {!isConnected ? (
               <div className="button-row">
                 {connectors.map((c) => (

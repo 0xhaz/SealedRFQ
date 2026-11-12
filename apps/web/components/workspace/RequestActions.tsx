@@ -56,7 +56,7 @@ export function RequestActions(props: {
           Yours to run
           <span className="hint">{props.invitedCount} invited</span>
         </div>
-        <div style={{ padding: "0 20px 18px" }}>
+        <div className="panel-body">
           {props.status === "draft" && (
             <>
               <button type="button" className="btn-primary" disabled={busy}
@@ -162,7 +162,7 @@ export function RequestActions(props: {
   return (
     <div className="panel">
       <div className="head">You were invited</div>
-      <div style={{ padding: "0 20px 18px" }}>
+      <div className="panel-body">
         {props.status !== "open" ? (
           <div className="note">This request is {props.status} and takes no responses.</div>
         ) : props.hasResponded ? (

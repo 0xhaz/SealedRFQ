@@ -22,7 +22,7 @@ export function ListingEditor({
     if (r.ok) router.refresh();
   }
   return (
-    <div style={{ padding: "0 20px 18px" }}>
+    <div className="panel-body">
       <div className="button-row">
         {values.map((v) => (
           <form key={v} action={run}>
@@ -97,7 +97,7 @@ export function ProfileEditor({
   }
 
   return (
-    <form action={run} className="form" style={{ padding: "0 20px 18px" }}>
+    <form action={run} className="form panel-body">
       <div className="field">
         <label htmlFor="summary">Summary</label>
         <textarea

@@ -68,7 +68,7 @@ export function LinkWalletForm() {
   return (
     <div className="panel">
       <div className="head">Link a wallet</div>
-      <div className="form" style={{ padding: "0 20px 18px" }}>
+      <div className="form panel-body">
         <div className="note full">
           The server issues a single-use challenge naming this address, this chain, you and this
           organisation. The wallet signs it, and the server checks the signature before anything is
@@ -131,7 +131,7 @@ export function NominateForm({
   return (
     <form className="panel" action={(f) => run(() => nominateSignerAction(f))}>
       <div className="head">Nominate a signer for a value band</div>
-      <div className="form" style={{ padding: "0 20px 18px" }}>
+      <div className="form panel-body">
         <div className="field full">
           <label htmlFor="walletLinkId">Wallet</label>
           <select id="walletLinkId" name="walletLinkId" required defaultValue="">

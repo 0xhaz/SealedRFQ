@@ -131,7 +131,7 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
                 from elsewhere can still be checked.
               </div>
             )}
-            <div style={{ padding: "0 20px 18px" }}>
+            <div className="panel-body">
               <PublicCheckForm org={orgSegment} />
             </div>
           </div>

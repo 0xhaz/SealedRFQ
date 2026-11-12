@@ -29,7 +29,7 @@ export function NewRequestForm({
   return (
     <form className="panel" action={submit}>
       <div className="head">Details</div>
-      <div className="form" style={{ padding: "0 20px 18px" }}>
+      <div className="form panel-body">
         <div className="field">
           <label htmlFor="orgId">Posting as</label>
           <select id="orgId" name="orgId" required>

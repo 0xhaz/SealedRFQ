@@ -51,7 +51,7 @@ export function RegisterAgentForm() {
   return (
     <form className="panel" action={(f) => run(() => registerAgentAction(f))}>
       <div className="head">Register or link an agent</div>
-      <div className="form" style={{ padding: "0 20px 18px" }}>
+      <div className="form panel-body">
         <div className="field">
           <label htmlFor="name">Name</label>
           <input id="name" name="name" required maxLength={120} placeholder="Quoting assistant" />
