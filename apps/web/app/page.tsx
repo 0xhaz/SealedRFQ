@@ -1,7 +1,7 @@
-import { Header } from "@/components/Header";
-import { HeroRFQ } from "@/components/landing/HeroRFQ";
-import { TrustBoundary } from "@/components/landing/TrustBoundary";
-import { WhereThisFits } from "@/components/landing/WhereThisFits";
+import { Header } from "@/components/site/Header";
+import { HeroRFQ } from "@/components/site/landing/HeroRFQ";
+import { TrustBoundary } from "@/components/site/landing/TrustBoundary";
+import { WhereThisFits } from "@/components/site/landing/WhereThisFits";
 import { chain, contracts, explorerAddress } from "@/lib/chain";
 import { evidence, evidenceChainName, evidenceIsLive, evidenceTx } from "@/lib/evidence";
 import { PAUSE_REASON, isPaused } from "@/lib/siteStatus";

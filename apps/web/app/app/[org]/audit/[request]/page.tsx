@@ -1,4 +1,4 @@
-import { ChainTenderLinks } from "@/components/v2/ChainTenderLinks";
+import { ChainTenderLinks } from "@/components/workspace/ChainTenderLinks";
 import { auditTender } from "@/lib/v2/auditRecords";
 import { requireOrg } from "@/lib/v2/tenant";
 import { chainTendersForRequest } from "@sealedrfq/db/chainTenders";

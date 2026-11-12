@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { Header } from "@/components/Header";
-import { ProveQualification } from "@/components/v2/ProveQualification";
+import { Header } from "@/components/site/Header";
+import { ProveQualification } from "@/components/site/ProveQualification";
 import { QUALIFICATION_DESCRIPTION } from "@/lib/v2/qualification";
 
 export const dynamic = "force-dynamic";

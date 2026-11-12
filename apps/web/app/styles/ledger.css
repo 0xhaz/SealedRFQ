@@ -2,9 +2,15 @@
    SEALEDRFQ on ARC — "the ledger" theme
    Warm paper, ink typography, wax-seal red accents, stamped states.
 
-   Ported from an earlier site (see docs/workplan.md §4): the class vocabulary is kept
-   (.hero, .story-act, .stamp, .panel, .lj-*) so markup and styles stay in step. Chain-specific
-   rules were renamed; anything still unused by SealedRFQ is pruned as each section is ported.
+   One file, and deliberately so. Two tests read it by path and assert on its text — the
+   weak `button { cursor: pointer }` floor, and the card layout listing pages fall back to
+   on a phone — and the order of the rules is load-bearing in places, so splitting it by
+   concern would mean reordering and reordering here has already caused one silent bug.
+
+   The sections run roughly in the order the app grew: tokens and reset, masthead, hero,
+   the animated document, tables and badges, buttons and forms, the homepage's narrative
+   sections, then the workspace frame. A class belongs to whichever surface renders it;
+   nothing in here styles anything the app no longer has.
    ============================================================ */
 :root {
   --paper: #f6f3ec;

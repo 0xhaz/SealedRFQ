@@ -14,8 +14,9 @@ export type Tenant = { userId: string; orgId: string; orgSegment: string; role: 
  * stays collision-free because an id cannot equal another organization's slug.
  *
  * Called a segment rather than a slug because it is sometimes not one. Anything building an
- * `/app/…` link has to apply this same rule: `components/v2/OrgSwitcher.tsx` was written against
- * Clerk's `:slug` placeholder and dead-ended on `/app//inbox` for a slugless organization.
+ * `/app/…` link has to apply this same rule: `components/workspace/OrgSwitcher.tsx` was
+ * written against Clerk's `:slug` placeholder and dead-ended on `/app//inbox` for a
+ * slugless organization.
  */
 const segment = (orgSlug: string | null | undefined, orgId: string) => orgSlug || orgId;
 

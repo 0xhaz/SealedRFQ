@@ -1,5 +1,5 @@
-import { ChainTenderLinks } from "@/components/v2/ChainTenderLinks";
-import { PublishToArc } from "@/components/v2/PublishToArc";
+import { ChainTenderLinks } from "@/components/workspace/ChainTenderLinks";
+import { PublishToArc } from "@/components/workspace/PublishToArc";
 import { CHAIN_ID } from "@/lib/chain";
 import { v2Contracts } from "@/lib/v2/arcEvidence";
 import { publishedOnRegistry } from "@/lib/v2/publishLinks";

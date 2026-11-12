@@ -1,6 +1,6 @@
 import Link from "next/link";
-import { Header } from "@/components/Header";
-import { MemoVerifier } from "@/components/MemoVerifier";
+import { Header } from "@/components/site/Header";
+import { MemoVerifier } from "@/components/site/MemoVerifier";
 import { agent } from "@/lib/agent";
 import { getRfq } from "@/lib/rfq";
 import { explorerAddress, explorerTx } from "@/lib/chain";

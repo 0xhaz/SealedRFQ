@@ -1,4 +1,4 @@
-import { AppFrame } from "@/components/v2/AppFrame";
+import { AppFrame } from "@/components/workspace/AppFrame";
 import { ADMIN_ROLE, visibleGroups } from "@/lib/v2/nav";
 import { requireOrg } from "@/lib/v2/tenant";
 import { auth } from "@clerk/nextjs/server";

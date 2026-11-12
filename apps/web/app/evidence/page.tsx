@@ -1,6 +1,6 @@
 import { keyMatchesArcAddress } from "@sealedrfq/concordium";
 import Link from "next/link";
-import { Header } from "@/components/Header";
+import { Header } from "@/components/site/Header";
 import { explorerAddress, explorerTx } from "@/lib/chain";
 import { readBadgeEvidence } from "@/lib/v2/badgeEvidence";
 import {

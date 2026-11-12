@@ -1,5 +1,5 @@
-import { ChainTenderLinks } from "@/components/v2/ChainTenderLinks";
-import { RequestActions } from "@/components/v2/RequestActions";
+import { ChainTenderLinks } from "@/components/workspace/ChainTenderLinks";
+import { RequestActions } from "@/components/workspace/RequestActions";
 import { publishable } from "@/lib/v2/publishParams";
 import { requireOrg } from "@/lib/v2/tenant";
 import { auth } from "@clerk/nextjs/server";

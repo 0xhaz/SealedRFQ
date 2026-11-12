@@ -1,4 +1,4 @@
-import { StandingBadge } from "@/components/v2/Standing";
+import { StandingBadge } from "@/components/workspace/Standing";
 import { requireOrg } from "@/lib/v2/tenant";
 import { UNREPRESENTED_TIERS } from "@/lib/v2/trustTiers";
 import { invitableRequests, supplierDirectory } from "@sealedrfq/db/workspace";

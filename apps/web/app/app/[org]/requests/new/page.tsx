@@ -1,4 +1,4 @@
-import { NewRequestForm } from "@/components/v2/NewRequestForm";
+import { NewRequestForm } from "@/components/workspace/NewRequestForm";
 import { requireOrg } from "@/lib/v2/tenant";
 import { myOrganizations } from "@sealedrfq/db/workspace";
 import Link from "next/link";
