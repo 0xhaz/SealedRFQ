@@ -11,12 +11,18 @@ import { db, schema } from "../../db/index.js";
  * hands one supplier something the others do not have, which is precisely the advantage sealing
  * bids exists to remove — so questions may be asked anonymously here and answers never are.
  *
- * Nothing is trusted to this service. Each entry is stored with the signature that produced it, so
- * a reader recovers the author themselves rather than believing the server. What that proves is
- * bounded and worth stating: a signature binds an address to those exact words, so nobody can be
- * shown saying something they did not sign — but anyone can sign as a fresh address, so a question
- * from an unknown wallet is only as meaningful as any anonymous one. Anonymity hides the asker from
- * readers, never from the signature.
+ * An attributed entry trusts this service for nothing. It is stored and published with the
+ * signature that produced it, so a reader recovers the author themselves rather than believing the
+ * server. What that proves is bounded and worth stating: a signature binds an address to those
+ * exact words, so nobody can be shown saying something they did not sign — but anyone can sign as
+ * a fresh address, so a question from an unknown wallet is only as meaningful as any anonymous one.
+ *
+ * An anonymous entry cannot have both. This comment used to end "anonymity hides the asker from
+ * readers, never from the signature", which was true of the stored row and false of what was
+ * served: the signature went out beside every field of its own preimage, so a reader recovered the
+ * address in one call. Anonymity now means the signature is withheld from readers too, and the
+ * reader takes the server's word that a real wallet asked. That is the cost of the property, paid
+ * openly, rather than an anonymity claim that did not survive contact with a `recoverAddress`.
  *
  * Asking closes when bidding closes. A question answered after bids are sealed could only inform
  * the answer's timing, and an answer arriving mid-reveal would reach bidders who can no longer act
@@ -26,12 +32,30 @@ export type Entry = {
   id: number;
   rfqId: number;
   parentId: number | null;
-  /** Null when the asker chose anonymity: hidden from readers, still bound by the signature. */
+  /** Null when the asker chose anonymity. The signature is withheld with it; see below. */
   author: string | null;
   role: "supplier" | "buyer";
   body: string;
   bodyHash: string;
-  signature: string;
+  /**
+   * Null exactly when `author` is null, and the two must stay tied together.
+   *
+   * Returning the signature beside a nulled author did not hide anybody: `clarificationMessage`
+   * is built from `rfqId`, `parentId`, `body` and `ts`, every one of which is in this object, so
+   * one `recoverAddress` call gives the asker. The endpoint is unauthenticated and the recovery
+   * helper already ships to the browser, so the reader could be anyone.
+   *
+   * What withholding it costs is real and is not hidden from the reader: for an anonymous entry
+   * they can no longer satisfy themselves that a genuine wallet asked, and take the server's word
+   * for it. That is the honest price of anonymity rather than a weakening — a message that can be
+   * attributed is not anonymous, and this service claimed both. `role` is still published, so a
+   * reader can still tell a supplier's question from the buyer's answer.
+   *
+   * The signature is still *stored*, so the operator can attribute an abusive entry. Keeping both
+   * properties for readers needs something this does not have — a ring signature, a server
+   * attestation that some bound wallet asked, or a commitment opened only to the buyer.
+   */
+  signature: string | null;
   ts: number;
 };
 
@@ -204,11 +228,14 @@ export class ClarificationsService {
       id: r.id ?? 0,
       rfqId: r.rfqId,
       parentId: r.parentId,
+      // Both or neither. Nulling the author while publishing the signature over a preimage made
+      // entirely of the other fields in this object is not redaction, it is a longer way of
+      // printing the address.
       author: r.anonymous ? null : r.author,
       role: r.role === "buyer" ? "buyer" : "supplier",
       body: r.body,
       bodyHash: r.bodyHash,
-      signature: r.signature,
+      signature: r.anonymous ? null : r.signature,
       ts: r.ts,
     };
   }

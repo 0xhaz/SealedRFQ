@@ -1,10 +1,9 @@
 /**
- * An anonymous clarification is not anonymous. This test proves it.
+ * An anonymous clarification is anonymous. This test holds the line.
  *
- * **Read this before "fixing" a red test here.** The assertions below describe the behaviour of
- * the code as it stands, not the behaviour anyone wants. They exist so that the leak written up as
- * PII-1 in `docs/pii-sweep-report.md` cannot be forgotten, and so that whoever closes it finds out
- * from a failing test rather than from a supplier.
+ * PII-1 in `docs/pii-sweep-report.md` recorded this as an open leak; it is closed, and these
+ * assertions are what keep it closed. A red test here means an anonymous asker is recoverable
+ * again, which a supplier would find out before we did.
  *
  * The mechanism. `ClarificationsService.present()` nulls `author` when the asker chose anonymity,
  * and returns `signature` regardless — along with `rfqId`, `parentId`, `body` and `ts`, which are
@@ -20,15 +19,15 @@
  * market, revealing where a losing bidder is established can identify them". A tender's question
  * list that names everyone who looked at it gives away more than the country would.
  *
- * Why this is a test and not a patch. Dropping the signature for anonymous entries costs the
- * property the existing suite asserts in "hides an anonymous asker from readers but still records
- * the signature" — that a reader can satisfy themselves a real wallet asked. Keeping both
- * properties needs something neither branch has today (a ring signature, a server attestation that
- * some bound wallet asked, or a commitment opened only to the buyer). Choosing between them is a
- * design decision, so the sweep reports it instead of picking.
+ * What the fix costs, kept here because it is the reason this was not obvious. For an anonymous
+ * entry a reader can no longer satisfy themselves that a real wallet asked, and takes the server's
+ * word for it. That is the price of anonymity rather than a weakening: a message that can be
+ * attributed is not anonymous, and the service previously claimed both. Recovering the verifiable
+ * half needs something this does not have — a ring signature, a server attestation that some bound
+ * wallet asked, or a commitment opened only to the buyer.
  *
- * **When PII-1 is closed, invert this file**: assert that an anonymous entry carries no material
- * from which its author can be recovered, and delete the characterisation assertions.
+ * The signature is still stored, so an operator can attribute an abusive entry; withholding is a
+ * publication rule, not amnesia.
  */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -68,10 +67,22 @@ beforeAll(async () => {
   ({ recoverMessageAddress } = await import("viem"));
 });
 
+/**
+ * A tender id of this file's own.
+ *
+ * `clarifications.test.ts` seeds rfq 1 with the same two accounts, and these files can end up on
+ * one SQLite database: each sets DATABASE_URL at module scope, so whichever imports the db module
+ * first decides it for both. With `onConflictDoNothing`, the second file's seed is then silently
+ * discarded and its rfq keeps the other file's buyer — which flips `isBuyer` and forces
+ * `anonymous` to false, so the assertions here failed for a reason that had nothing to do with
+ * anonymity. A distinct id makes this file independent of what else ran.
+ */
+const RFQ = 4201;
+
 function seedRfq() {
   db.insert(schema.rfqs)
     .values({
-      id: 1,
+      id: RFQ,
       buyer: buyer.address,
       category: "SOFTWARE",
       budget: "3000000",
@@ -107,41 +118,74 @@ async function unmaskFromPublicThread(entry: {
   });
 }
 
-describe("an anonymous clarification is not anonymous (PII-1)", () => {
-  it("hands a reader everything needed to recover the asker's address", async () => {
+describe("an anonymous clarification is anonymous (PII-1, closed)", () => {
+  it("withholds the signature, so there is nothing to recover an address from", async () => {
     seedRfq();
     const ts = now();
     const body = "Does the warranty cover parts?";
     const signature = await supplier.signMessage({
-      message: clarificationMessage({ rfqId: 1, parentId: null, body, ts }),
+      message: clarificationMessage({ rfqId: RFQ, parentId: null, body, ts }),
     });
 
-    const entry = await svc.add({ rfqId: 1, parentId: null, body, ts, signature, anonymous: true });
+    const entry = await svc.add({
+      rfqId: RFQ,
+      parentId: null,
+      body,
+      ts,
+      signature,
+      anonymous: true,
+    });
 
-    // What the service intends to withhold.
     expect(entry.author).toBeNull();
+    // The whole fix: author and signature are withheld together. Either one alone is cosmetic,
+    // because the preimage is built from the fields that remain.
+    expect(entry.signature).toBeNull();
 
-    // What it hands over anyway: the signature, beside every field of its own preimage.
-    expect(entry.signature).toBe(signature);
+    // The question itself is still published — hiding it would defeat the point of the thread.
     expect(entry.body).toBe(body);
     expect(entry.ts).toBe(ts);
-    expect(entry.rfqId).toBe(1);
-    expect(entry.parentId).toBeNull();
+    // And the role survives, so a reader still tells a supplier's question from the buyer's answer.
+    expect(entry.role).toBe("supplier");
+  });
 
-    // So the withholding achieves nothing.
+  it("keeps the signature for an attributed entry, which loses nothing by publishing it", async () => {
+    const ts = now();
+    const body = "Is the delivery window negotiable?";
+    const signature = await supplier.signMessage({
+      message: clarificationMessage({ rfqId: RFQ, parentId: null, body, ts }),
+    });
+
+    const entry = await svc.add({
+      rfqId: RFQ,
+      parentId: null,
+      body,
+      ts,
+      signature,
+      anonymous: false,
+    });
+
+    expect(entry.author?.toLowerCase()).toBe(supplier.address.toLowerCase());
+    expect(entry.signature).toBe(signature);
+    // Still independently verifiable: a reader recovers the author rather than believing us.
     const recovered = await unmaskFromPublicThread(entry);
     expect(recovered.toLowerCase()).toBe(supplier.address.toLowerCase());
   });
 
-  it("leaks through the public thread read, not just the write's return value", async () => {
-    // `GET /rfqs/:id/clarifications` is the ungated route a stranger calls, and it goes through
-    // the same `present()`. Asserted separately so a fix applied to only one path still fails.
-    const anonymous = svc.thread(1).filter((e: { author: string | null }) => e.author === null);
+  it("holds on the public thread read, not just the write's return value", async () => {
+    // `GET /rfqs/:id/clarifications` is the ungated route a stranger calls, and it goes through the
+    // same `present()`. Asserted separately so a fix applied to only one path still fails.
+    const anonymous = svc.thread(RFQ).filter((e: { author: string | null }) => e.author === null);
     expect(anonymous.length).toBeGreaterThan(0);
-
     for (const entry of anonymous) {
-      const recovered = await unmaskFromPublicThread(entry);
-      expect(recovered.toLowerCase()).toBe(supplier.address.toLowerCase());
+      expect(entry.signature).toBeNull();
     }
+  });
+
+  it("still stores the signature, so an abusive entry can be attributed by the operator", async () => {
+    // Withholding is a publication rule, not amnesia. The row keeps what it always kept.
+    const rows = db.select().from(schema.clarifications).all();
+    const anon = rows.filter((r: { anonymous: boolean }) => r.anonymous);
+    expect(anon.length).toBeGreaterThan(0);
+    for (const r of anon) expect(r.signature).toMatch(/^0x/);
   });
 });

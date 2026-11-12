@@ -77,17 +77,28 @@ describe("asking", () => {
     expect(e.author?.toLowerCase()).toBe(supplier.address.toLowerCase());
   });
 
-  it("hides an anonymous asker from readers but still records the signature", async () => {
+  it("hides an anonymous asker from readers while still recording the signature", async () => {
     seedRfq();
     const e = await svc.add({
       rfqId: 1,
       ...(await sign(supplier, "Does the warranty cover parts?")),
       anonymous: true,
     });
-    // Asking can reveal strategy, so anonymity is allowed — but the signature stays, so the buyer
-    // can satisfy themselves a real wallet asked.
+    /*
+     * This assertion used to read `expect(e.signature).toMatch(/^0x/)`, on the reasoning that the
+     * signature stays so a reader can satisfy themselves a real wallet asked. It did stay, and it
+     * also handed back the asker: the preimage is built from rfqId, parentId, body and ts, all of
+     * which are returned beside it, so one recoverAddress call undid the anonymity. The service now
+     * withholds both together, and `clarificationAnonymity.test.ts` holds that line.
+     *
+     * "Records" is still true and is what this checks: the row keeps the signature so an operator
+     * can attribute an abusive entry. It is publication that stops, not storage.
+     */
     expect(e.author).toBeNull();
-    expect(e.signature).toMatch(/^0x/);
+    expect(e.signature).toBeNull();
+
+    const stored = db.select().from(schema.clarifications).all().at(-1);
+    expect(stored.signature).toMatch(/^0x/);
   });
 
   it("refuses a question once bidding has closed", async () => {
