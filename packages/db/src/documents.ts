@@ -1,7 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { blobStore } from "./blobStore.js";
 import { withTenant } from "./index.js";
 
 /**
@@ -33,10 +32,6 @@ function key(): Buffer {
   return k;
 }
 
-function root(): string {
-  return resolve(process.env.DOCUMENT_DIR ?? "./data/documents");
-}
-
 export class DocumentError extends Error {}
 
 export type StoredDocument = { id: string; sha256: string; filename: string };
@@ -60,10 +55,8 @@ export async function putDocument(
   const ciphertext = Buffer.concat([cipher.update(input.bytes), cipher.final()]);
   const tag = cipher.getAuthTag();
 
-  const path = pathFor(storageKey);
-  await mkdir(dirname(path), { recursive: true });
-  // iv | tag | ciphertext, so one file is self-contained and nothing else has to be kept in step.
-  await writeFile(path, Buffer.concat([iv, tag, ciphertext]), { mode: 0o600 });
+  // iv | tag | ciphertext, so one blob is self-contained and nothing else has to be kept in step.
+  await blobStore().put(storageKey, Buffer.concat([iv, tag, ciphertext]));
 
   try {
     return await withTenant(userId, input.orgId, async (q) => {
@@ -79,7 +72,9 @@ export async function putDocument(
   } catch (e) {
     // The row is the thing that makes a file reachable. If it did not land, the bytes are garbage
     // nobody can find, so they are removed rather than left to accumulate unreferenced.
-    await unlink(path).catch(() => {});
+    await blobStore()
+      .delete(storageKey)
+      .catch(() => {});
     throw e;
   }
 }
@@ -105,7 +100,7 @@ export async function getDocument(
   });
   if (!row) throw new DocumentError("no such document, or it is not yours to read");
 
-  const blob = await readFile(pathFor(row.storage_key));
+  const blob = await blobStore().get(row.storage_key);
   const iv = blob.subarray(0, 12);
   const tag = blob.subarray(12, 28);
   const decipher = createDecipheriv(ALGO, key(), iv);
@@ -161,9 +156,4 @@ export async function documentsForRequest(
     );
     return rows;
   });
-}
-
-/** Two levels of fan-out, so a directory listing never becomes the index of everything stored. */
-function pathFor(storageKey: string): string {
-  return join(root(), storageKey.slice(0, 2), storageKey.slice(2, 4), storageKey);
 }
