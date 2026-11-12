@@ -1,5 +1,30 @@
 # Roleplay: one tender, start to finish
 
+> ## Two scenes below do not work yet. Read this first.
+>
+> Found by auditing the architecture against the code after this was written, and verified by hand
+> through every link.
+>
+> **Scene 5 cannot award.** `publishParams.ts:271` commits
+> `rubricHash: hashText(absentRubric(request.id))` — a hash of a placeholder string. The evaluator
+> compares it against `hashCanonical({ schema: "sealedrfq.rubric.v1", criteria })`, which that
+> placeholder can never equal, so `verified` is false, no winner is recommended, and
+> `RFQRegistry.award` reverts with `EvaluationNotAttested`. **A tender published from the
+> application can be bid on and revealed, but not awarded.** Its only exit is `closeNoAward`.
+>
+> The root cause is that three rubric notions exist and none are joined: the `v2` model in
+> `packages/shared/src/rubric.ts` (used only by its own test and the copilot), the `v1` weights the
+> evaluator actually scores with, and this placeholder. `requests` has no rubric column, so the
+> publish flow has nothing real to commit to.
+>
+> **Run 2 cannot qualify.** `app/qualify/page.tsx:29` hard-codes `<ProveQualification tenderId={1} />`
+> and it is the only qualification surface, so a supplier can qualify for RFQ 1 and nothing else.
+> Meanwhile `PublishToArc` defaults `concordiumGate: true` and `requireConcordium` is irreversible —
+> so publishing with the default leaves a tender nobody can ever bid on.
+>
+> **Until both are fixed:** Run 1 is good up to and including Scene 4, with the gate switched
+> **off** — which the form will not do for you. Run 2 is blocked entirely.
+
 A script for driving the whole system by hand on Arc testnet, with four wallets and two people's
 worth of roles played by one. Read it once before starting — there is a decision in the casting
 that changes what you can prove.
