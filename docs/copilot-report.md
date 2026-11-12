@@ -195,15 +195,15 @@ no template, no canned text and no empty result that could render as "the market
 | `apps/agent` | 88 tests / 10 files | **116 tests / 11 files** (+28) |
 | `apps/web` | 285 tests / 39 files | **304 tests / 40 files** (+19) |
 | `apps/web` `tsc --noEmit` | clean | clean (for my files — see below) |
-| root `pnpm test` | 7/8 | 7/8 |
+| root `pnpm test` | 7/8 (db contention) | **8/8** |
 | `packages/db` | 262 (alone) | 262 |
 
-The root suite was **not 8/8 at baseline either**, and both failures were someone else's. On the
-first run `@sealedrfq/db` failed 63 tests inside the turbo run and passed 262/262 when run alone —
-contention on the shared Postgres with a concurrently running task. On the final run db passes inside
-turbo and `@sealedrfq/web` fails instead, on `components/v2/PublishToArc.tsx`, an untracked file
-belonging to another task that currently imports a non-existent `explain` from `@/lib/txError`. I
-verified that this is the *only* file in `apps/web` with a type error. I did not touch it.
+The root suite was **not 8/8 at baseline**, and the failure was not mine: `@sealedrfq/db` failed 63
+tests inside the turbo run and passed 262/262 when run alone — contention on the shared Postgres
+with a concurrently running task. Mid-session it failed again on `@sealedrfq/web`, on
+`components/v2/PublishToArc.tsx`, an untracked file belonging to another task that imported a
+non-existent `explain` from `@/lib/txError`; I verified that was the only file in `apps/web` with a
+type error and did not touch it. After both tasks settled, the final run is **8/8**.
 
 ### Commands, with their real output
 
@@ -254,13 +254,13 @@ $ cd apps/web && npx tsc --noEmit        # run before the other task's file appe
 $ cd apps/web && npx tsc --noEmit | sed 's/(.*//' | sort -u    # run after it appeared
 components/v2/PublishToArc.tsx
 
-$ pnpm test
+$ pnpm test                              # final run, after both concurrent tasks settled
 @sealedrfq/concordium:test:  Tests  107 passed | 17 skipped (124)
-@sealedrfq/shared:test:      Tests  71 passed | 1 skipped (72)
-@sealedrfq/db:test:          Tests  262 passed (262)
+@sealedrfq/shared:test:      Tests   71 passed |  1 skipped (72)
 @sealedrfq/agent:test:       Tests  116 passed (116)
- Tasks:    7 successful, 8 total
-Failed:    @sealedrfq/web#test
+@sealedrfq/db:test:          Tests  262 passed (262)
+@sealedrfq/web:test:         Tests  330 passed (330)    # 304 mine + another task's
+ Tasks:    8 successful, 8 total
 ```
 
 `biome check apps/web` processes zero files, so **no biome pass is claimed for the web app.** For
