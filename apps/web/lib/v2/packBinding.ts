@@ -66,6 +66,9 @@ export function describeBinding(
       (v) =>
         v !== null &&
         typeof v === "object" &&
+        // Load-bearing, not redundant with the regex below: RegExp.test coerces, so an array
+        // holding a valid root (or a String object) passes it, and an array then throws inside
+        // matchManifest (r.root.toLowerCase is not a function). Only a primitive string gets through.
         typeof v.manifestRoot === "string" &&
         VERSION_ROOT.test(v.manifestRoot) &&
         Number.isFinite(v.ordinal),

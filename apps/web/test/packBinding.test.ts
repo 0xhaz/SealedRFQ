@@ -91,6 +91,21 @@ describe("describeBinding", () => {
     // Bid-side: the same wrong shape on the presented root is an honest unknown.
     expect(describeBinding(`0x${"b".repeat(63)}` as Hex, versions).match).toBe("unknown");
   });
+  it("treats a coercible object as a stored root as unreadable, without throwing", () => {
+    // [root] and new String(root) both pass the hex regex by coercion; only the typeof check stops
+    // them. The array would otherwise throw inside matchManifest. The String object is pinned too:
+    // it would merely work, but "only a primitive string is a root" is the rule, not an accident.
+    for (const coercible of [[V2_ROOT], new String(V2_ROOT)]) {
+      const rows = [
+        { ordinal: 1, manifestRoot: V1_ROOT },
+        { ordinal: 2, manifestRoot: coercible as unknown as Hex },
+      ];
+      for (const root of [V2_ROOT, V1_ROOT, OTHER_TENDER_ROOT]) {
+        expect(() => describeBinding(root, rows)).not.toThrow();
+        expect(describeBinding(root, rows).match).toBe("unreadable");
+      }
+    }
+  });
   it("does not throw on a malformed presented root", () => {
     expect(describeBinding("0xabc" as Hex, versions).match).toBe("unknown");
     expect(describeBinding(123 as unknown as Hex, versions).match).toBe("unknown");
