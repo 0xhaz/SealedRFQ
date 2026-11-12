@@ -425,14 +425,6 @@ body::before {
   }
 }
 
-/* ---------- stat tiles ---------- */
-.stats {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 14px;
-  margin: 10px 0 22px;
-}
-
 /* ---------- layout ---------- */
 .grid {
   display: grid;
@@ -837,29 +829,8 @@ td:first-child {
   .doc-wrap .doc-caption {
     font-size: 10.5px;
   }
-  .stats {
-    grid-template-columns: repeat(3, 1fr);
-  }
   .grid {
     grid-template-columns: 1fr;
-  }
-}
-
-/* ---------- judge demo ---------- */
-.judge {
-  position: fixed;
-  inset: 5% 8%;
-  z-index: 60;
-  overflow: auto;
-  background: var(--paper);
-  border: 2px solid var(--ink);
-  border-radius: 6px;
-  box-shadow: 10px 10px 0 rgba(23, 19, 13, 0.25);
-  padding: 26px 30px;
-}
-@media (max-width: 900px) {
-  .judge {
-    inset: 3%;
   }
 }
 
@@ -1218,11 +1189,6 @@ td:first-child {
   color: rgba(23, 19, 13, 0.6);
   font-style: italic;
   text-align: center;
-}
-
-/* ---------- collapsed desk ---------- */
-.stats.compact {
-  grid-template-columns: repeat(3, 1fr);
 }
 
 /* ---------- gates story ---------- */
@@ -1830,14 +1796,9 @@ td:first-child {
    rows sat flush against each other and read as one run-on box.
    ============================================================ */
 .shell > .grid,
-.shell > .panel,
-.shell > .stats {
+.shell > .panel {
   margin-bottom: 18px;
 }
-.shell > .desk-head + .stats {
-  margin-top: 4px;
-}
-
 /* A column stack inside .grid — same rhythm as .right, for the wider side. */
 .grid > .col {
   display: flex;
