@@ -10,13 +10,22 @@
   --paper: #f6f3ec;
   --card: #fffdf7;
   --ink: #17130d;
-  --muted: #7c7362;
+  --muted: #776e5e;
   --line: #ddd5c5;
-  --red: #d92d2d;
+  --red: #d22c2c;
   --red-deep: #b31f1f;
   --green: #0f8a5f;
   --amber: #c98a1b;
   --blue: #2456b8;
+  /*
+   * The ink versions of the two accents, for text small enough to need the
+   * contrast. Measured against the paper, `--green` reaches 3.9:1 and `--amber`
+   * 2.7:1 — a phase badge set in 10px mono is unreadable in bright sun at
+   * either. The bright accents stay for dots, bars, fills and rules, where
+   * nothing has to be read off them, so the page keeps its colour.
+   */
+  --green-ink: #0b6847;
+  --amber-ink: #8a5f0b;
   --mono: var(--font-mono), "IBM Plex Mono", ui-monospace, monospace;
   --serif: var(--font-serif), "Fraunces", Georgia, serif;
   --shadow: 4px 4px 0 rgba(23, 19, 13, 0.14);
@@ -43,6 +52,22 @@ button {
 button:disabled {
   cursor: not-allowed;
 }
+
+/*
+ * Where the keyboard is.
+ *
+ * Only two rules in the file said anything about focus, so everything else was
+ * left with whichever ring the browser draws — which on these cream cards is a
+ * thin blue line that disappears, and on a `.btn` with its own hard shadow is
+ * hard to find at all. One red ring, offset so it clears the shadow, reads the
+ * same on paper and on card. `:focus-visible` rather than `:focus`, so a mouse
+ * click does not leave it behind.
+ */
+:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 2px;
+}
+
 html,
 body,
 #root {
@@ -115,6 +140,7 @@ body::before {
   font-size: 10.5px;
   letter-spacing: 1.6px;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 .spacer {
   flex: 1;
@@ -173,7 +199,7 @@ body::before {
   font-size: clamp(34px, 4.6vw, 68px);
   line-height: 1.06;
   letter-spacing: -0.5px;
-  margin: 26px 0 26px;
+  margin: 10px 0 26px;
 }
 .hero h1 .h1-line {
   display: block;
@@ -433,9 +459,6 @@ body::before {
   font-weight: 400;
   font-size: 12.5px;
 }
-.right {
-  margin-left: auto;
-}
 
 /* ---------- table ---------- */
 table {
@@ -531,11 +554,11 @@ td:first-child {
 }
 .badge.p-reveal,
 .badge.p-award {
-  color: var(--amber);
+  color: var(--amber-ink);
   background: rgba(201, 138, 27, 0.09);
 }
 .badge.p-awarded {
-  color: var(--green);
+  color: var(--green-ink);
   background: rgba(15, 138, 95, 0.07);
 }
 .badge.p-noaward {
@@ -958,7 +981,7 @@ td:first-child {
 }
 .ds-pill.live {
   background: rgba(15, 138, 95, 0.12);
-  color: var(--green);
+  color: var(--green-ink);
 }
 .ds-pill.live i {
   width: 7px;
@@ -971,14 +994,6 @@ td:first-child {
   font-size: 13px;
   line-height: 1.5;
   color: var(--ink);
-}
-
-/* keep the masthead tagline on one line */
-.tagline {
-  white-space: nowrap;
-}
-.hero h1 {
-  margin-top: 10px;
 }
 
 /* ==== narrative homepage sections ======================================== */
@@ -1146,7 +1161,7 @@ td:first-child {
   animation: dsPulse 1.1s ease-in-out infinite;
 }
 .doc-status.good {
-  color: var(--green);
+  color: var(--green-ink);
   border-color: var(--green);
 }
 .doc-status.good .doc-status-dot {
@@ -1221,17 +1236,12 @@ td:first-child {
   border: 1.5px solid;
 }
 .gv.ok {
-  color: var(--green);
+  color: var(--green-ink);
   border-color: var(--green);
 }
 .gv.no {
   color: var(--red);
   border-color: var(--red);
-}
-
-/* invoice drawer close button */
-.drawer {
-  position: fixed; /* re-assert for stacking context of .drawer-x */
 }
 
 /* mobile header: logo + wallet only */
@@ -1558,7 +1568,6 @@ td:first-child {
   display: flex;
   flex-direction: column;
   gap: 18px;
-  margin-left: 0;
   min-width: 0;
 }
 .right > .panel {
@@ -2011,7 +2020,15 @@ nav {
   gap: 6px;
   align-items: center;
 }
-.chip {
+/*
+ * Scoped to the row, because a bare `.chip` here silently restyled the
+ * masthead. `.chip` is the header's navigation chip — square, inked border,
+ * hard offset shadow — and this block, written 1800 lines later for a filter
+ * pill, matched the same elements at the same specificity and won on order
+ * alone. Every public page was drawing its navigation as a muted rounded pill
+ * with the top bar's shadow still under it.
+ */
+.filter-row .chip {
   display: inline-block;
   padding: 4px 10px;
   border: 1px solid var(--line);
@@ -2021,12 +2038,15 @@ nav {
   color: var(--muted);
   background: var(--paper);
   white-space: nowrap;
+  box-shadow: none;
 }
-.chip:hover {
+.filter-row .chip:hover {
   color: var(--ink);
   border-color: var(--ink);
+  transform: none;
+  box-shadow: none;
 }
-.chip.is-active {
+.filter-row .chip.is-active {
   background: var(--ink);
   border-color: var(--ink);
   color: var(--paper);
@@ -2351,10 +2371,10 @@ nav {
 }
 .ds-pill.paused {
   background: var(--amber);
-  color: var(--paper);
+  color: var(--ink);
 }
 .ds-pill.paused i {
-  background: var(--paper);
+  background: var(--ink);
 }
 
 /*
