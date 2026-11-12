@@ -8,6 +8,8 @@
  * uses for its client.
  */
 import { describe, expect, it } from "vitest";
+import { STANDARD_RUBRIC, hashScoringRubric } from "@sealedrfq/shared";
+import { hashText } from "@/lib/docHash";
 import { parseEther } from "viem";
 import { toLocalInput } from "../lib/deadlines";
 import {
@@ -300,5 +302,50 @@ describe("what the on-chain record is made to commit to", () => {
     if (!built.ok) return;
     expect(built.plan.params.bidMode).toBe(0);
     expect(built.plan.params.milestoneBps.reduce((a, b) => a + b, 0)).toBe(10_000);
+  });
+});
+
+/**
+ * The hash a tender commits to has to be the one the evaluator checks against.
+ *
+ * This is the whole award path in one assertion. The evaluator hashes the criteria it scored with
+ * and compares against the tender's `rubricHash`; when they differ it reports `verified: false`,
+ * recommends nobody, and `RFQRegistry.award` then reverts on the missing attestation. The publish
+ * flow used to commit `hashText("sealedrfq.rubric.absent.v1\n" + requestId)`, which nothing could
+ * ever reproduce, so every tender this application published was unawardable from the moment it
+ * was created — bid on, revealed, and then stuck with no exit but `closeNoAward`.
+ */
+describe("the rubric a published tender commits to", () => {
+  it("is the hash of the criteria the scorer actually applies", () => {
+    const r = build({ budget: "3" });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.plan.params.rubricHash).toBe(hashScoringRubric(STANDARD_RUBRIC));
+  });
+
+  it("is not a placeholder nothing can reproduce", () => {
+    const r = build({ budget: "3" });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    // The old value, named by its shape: any hash of a per-request string is unreproducible by a
+    // scorer that holds only the criteria.
+    expect(r.plan.params.rubricHash).not.toBe(hashText(`sealedrfq.rubric.absent.v1\n${request.id}`));
+  });
+
+  it("does not depend on which request it came from", () => {
+    // Two tenders scored against the same criteria must carry the same commitment; a hash that
+    // varied per request is exactly what made verification impossible.
+    const a = build({ budget: "3" });
+    const b = build({ budget: "3" }, {
+      request: { ...request, id: "99999999-9999-4999-8999-999999999999" },
+    });
+    expect(a.ok && b.ok).toBe(true);
+    if (!a.ok || !b.ok) return;
+    expect(b.plan.params.rubricHash).toBe(a.plan.params.rubricHash);
+  });
+
+  it("totals 100, or the weights do not mean what they say", () => {
+    const { price, delivery, quality } = STANDARD_RUBRIC;
+    expect(price + delivery + quality).toBe(100);
   });
 });

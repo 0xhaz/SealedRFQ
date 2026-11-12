@@ -3,9 +3,12 @@ import {
   AttestationKinds,
   type DecisionMemo,
   MEMO_SCHEMA,
+  STANDARD_RUBRIC,
+  type ScoringRubric,
   checkRequirements,
   describeWindow,
   hashCanonical,
+  hashScoringRubric,
 } from "@sealedrfq/shared";
 import { eq, sql } from "drizzle-orm";
 import { type Hex, stringToHex } from "viem";
@@ -13,9 +16,15 @@ import { db, schema } from "../../db/index.js";
 import { ChainService } from "../chain/chain.service.js";
 import { loadMetadata } from "./metadata.js";
 
-export type Rubric = { price: number; delivery: number; quality: number };
+/** Re-exported so existing importers keep working; the definition now lives in @sealedrfq/shared. */
+export type Rubric = ScoringRubric;
 
-const DEFAULT_RUBRIC: Rubric = { price: 50, delivery: 30, quality: 20 };
+/*
+ * The same constant the publish flow commits a hash of. It has to be the same object, not the same
+ * three numbers written twice: `verified` is literally the comparison of this hash against the
+ * tender's, so a second copy that drifted would make every tender unawardable again.
+ */
+const DEFAULT_RUBRIC: Rubric = STANDARD_RUBRIC;
 /**
  * What the memo records as the thing that made the decision.
  *
@@ -97,7 +106,7 @@ export class EvaluatorService {
       published = await loadMetadata(metadataURI);
       const parsed = published as { rubric?: Rubric } | null;
       if (parsed?.rubric) {
-        const hash = hashCanonical({ schema: "sealedrfq.rubric.v1", criteria: parsed.rubric });
+        const hash = hashScoringRubric(parsed.rubric);
         return {
           rubric: parsed.rubric,
           verified: hash.toLowerCase() === rubricHash.toLowerCase(),
@@ -107,7 +116,7 @@ export class EvaluatorService {
     } catch (e) {
       this.log.warn(`could not load metadata for scoring: ${e instanceof Error ? e.message : e}`);
     }
-    const hash = hashCanonical({ schema: "sealedrfq.rubric.v1", criteria: DEFAULT_RUBRIC });
+    const hash = hashScoringRubric(DEFAULT_RUBRIC);
     return {
       rubric: DEFAULT_RUBRIC,
       verified: hash.toLowerCase() === rubricHash.toLowerCase(),

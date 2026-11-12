@@ -2,6 +2,7 @@ export * from "./usdc.js";
 export * from "./chains.js";
 export * from "./memo.js";
 export * from "./rubric.js";
+export * from "./scoringRubric.js";
 export * from "./roles.js";
 export * from "./abis/index.js";
 export * from "./requirements.js";

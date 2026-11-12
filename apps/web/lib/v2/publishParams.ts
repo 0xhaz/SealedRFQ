@@ -17,6 +17,7 @@
  *     buyer. So an empty on-chain list means a public tender, and publishing a workspace-private
  *     request as a public tender is made an explicit act rather than a default.
  */
+import { STANDARD_RUBRIC, hashScoringRubric } from "@sealedrfq/shared";
 import { type Address, type Hex, parseUnits, toHex } from "viem";
 import { type Deadlines, checkDeadlines, toUnix } from "../deadlines";
 import { hashText } from "../docHash";
@@ -168,8 +169,24 @@ export const requestCommitment = (requestId: string, title: string) =>
  * placeholder does not weaken anything; what it must not do is read as a published scoring rubric,
  * which is why it names itself as absent and the page says so in words.
  */
-export const absentRubric = (requestId: string) =>
-  `sealedrfq.rubric.absent.v1\n${requestId}`;
+/**
+ * The rubric a published tender commits to.
+ *
+ * This used to be `hashText("sealedrfq.rubric.absent.v1\n" + requestId)` — a hash of a placeholder,
+ * on the reasoning that a request carries no rubric so there is nothing honest to commit to. The
+ * reasoning was right and the consequence was not: the evaluator verifies by hashing what it
+ * scored with and comparing, a placeholder matches nothing, so `verified` came back false, no
+ * winner was recommended, and `award` reverted on the missing attestation. Every tender the
+ * application published could be bid on and revealed and then had no exit but `closeNoAward`.
+ *
+ * A tender now commits to the standard weights the scorer actually applies, imported from the one
+ * place they are defined. That is a real commitment: anyone can recompute the hash from the
+ * published criteria and check the tender was scored against what it said it would be.
+ *
+ * It is still not per-tender criteria. `requests` has no rubric to carry, so every tender commits
+ * to the same weights, and the publish page says so rather than implying the buyer chose them.
+ */
+export const publishedRubric = () => STANDARD_RUBRIC;
 
 /** bytes32 label, as `lib/rfq.ts`'s `decodeLabel` reads them back. */
 const label = (text: string) => toHex(text.slice(0, 31), { size: 32 });
@@ -268,7 +285,7 @@ export function buildCreateParams(input: PublishInput): PublishBuild {
       inviteeCount: invited.addresses.length,
       isPublic,
       params: {
-        rubricHash: hashText(absentRubric(request.id)),
+        rubricHash: hashScoringRubric(STANDARD_RUBRIC),
         metadataHash: hashText(requestCommitment(request.id, request.title)),
         category: label(request.type.toLowerCase()),
         region: label("global"),
