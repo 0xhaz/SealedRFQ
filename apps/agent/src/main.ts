@@ -11,6 +11,8 @@ import { ApiController } from "./modules/api/api.controller.js";
 import { AwarderService } from "./modules/awarder/awarder.service.js";
 import { ChainService } from "./modules/chain/chain.service.js";
 import { ClarificationsService } from "./modules/clarifications/clarifications.service.js";
+import { CopilotController } from "./modules/copilot/copilot.controller.js";
+import { CopilotService } from "./modules/copilot/copilot.service.js";
 import { DocumentsService } from "./modules/documents/documents.service.js";
 import { DocumentsSweeper } from "./modules/documents/documents.sweeper.js";
 import { EvaluatorScheduler } from "./modules/evaluator/evaluator.scheduler.js";
@@ -23,7 +25,7 @@ import { StatsService } from "./modules/reputation/stats.service.js";
 import { X402Middleware } from "./modules/x402/x402.middleware.js";
 
 @Module({
-  controllers: [ApiController],
+  controllers: [ApiController, CopilotController],
   providers: [
     ChainService,
     IndexerService,
@@ -38,6 +40,7 @@ import { X402Middleware } from "./modules/x402/x402.middleware.js";
     DirectoryService,
     StatsService,
     ClarificationsService,
+    CopilotService,
   ],
 })
 export class AppModule implements NestModule {

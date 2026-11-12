@@ -1,0 +1,163 @@
+/**
+ * Citations that can be checked, and what happens to the ones that cannot.
+ *
+ * A citation nobody can follow is worse than none at all: it manufactures confidence. So a citation
+ * here is not a sentence like "as several suppliers noted" — it is a reference to a source that
+ * exists, carrying the words that were read, and it is resolved against the real text before the
+ * analysis is shown to anybody. A quote the model composed itself does not resolve, and a statement
+ * left with no resolved citation is dropped rather than shown unsourced.
+ *
+ * Matching is on normalised text, not bytes. A model that re-wraps a line, straightens a curly
+ * apostrophe or changes case still resolves; a model that paraphrases does not. That is the line
+ * this file is drawing: tolerant of typesetting, intolerant of invention.
+ */
+
+/** A source the copilot may read. Only `text` is ever sent to a model; `id` and `label` are not. */
+export type CopilotSource = {
+  /** The real identifier: a `documents.id` or a `request_responses.id`. */
+  id: string;
+  kind: "document" | "response";
+  /** What a buyer should see next to a citation: a filename, or the responding organisation. */
+  label: string;
+  /** Extracted plain text. Commercially sensitive: never logged, never written to disk. */
+  text: string;
+};
+
+/**
+ * A source as the model sees it: a positional alias and the text, and nothing else.
+ *
+ * The alias is the privacy boundary and the third no-ranking gate at once. The model is never told
+ * whose response it is reading, so it cannot prefer a name it does not have, and the most it can do
+ * in prose is write "S2" — which `copilot.analysis.ts` drops, and which would be visible nonsense
+ * if it ever reached a page rather than a quiet recommendation.
+ */
+export type AliasedSource = { alias: string; source: CopilotSource };
+
+/** A citation exactly as the model emits one: an alias and words it claims to have read. */
+export type RawCitation = { sourceId: string; quote: string };
+
+/** A citation that was found in the source it names. `offset` is into the normalised text. */
+export type ResolvedCitation = {
+  /** The real source id, substituted for the alias once the quote checked out. */
+  sourceId: string;
+  kind: "document" | "response";
+  label: string;
+  quote: string;
+  offset: number;
+};
+
+export type DropReason =
+  /** The alias names no source that was supplied. The citation was invented. */
+  | "unknown-source"
+  /** Too short to identify anything: a four-word quote matches half the corpus. */
+  | "quote-too-short"
+  /** The source exists, but those words are not in it. The quote was composed. */
+  | "quote-not-found";
+
+export type DroppedCitation = {
+  reason: DropReason;
+  /** The alias the model used. Never the real id: there may not be one. */
+  claimedSourceId: string;
+  /**
+   * How long the unverifiable quote was, not the quote itself.
+   *
+   * A fabricated quote is still a sentence the model wrote about somebody's confidential response,
+   * and the drop record is the one part of this that gets logged and rendered. The length is enough
+   * to tell a stray fragment from a paragraph of invention.
+   */
+  quoteLength: number;
+};
+
+/**
+ * Shorter than this and the citation is decorative.
+ *
+ * "we can deliver" appears in nearly every response to nearly every RFI, so matching it proves the
+ * model read something without showing what. Sixteen normalised characters is roughly three words,
+ * which is the point at which a match starts being evidence.
+ */
+export const MIN_QUOTE_LENGTH = 16;
+
+/**
+ * Fold away everything that is typesetting rather than content.
+ *
+ * Case, runs of whitespace, the three dash shapes and the curly quote forms all differ between what
+ * a model emits and what a PDF extractor produced, and none of those differences change what was
+ * said. Anything beyond this — stemming, punctuation removal — would start letting paraphrase
+ * through, which is the one thing the match exists to catch.
+ */
+export function normaliseText(text: string): string {
+  return text
+    .replace(/[‘’ʼ]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[‐-―]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/** Positional aliases, assigned in the order given so the same corpus always aliases the same way. */
+export function aliasSources(sources: CopilotSource[]): AliasedSource[] {
+  return sources.map((source, i) => ({ alias: `S${i + 1}`, source }));
+}
+
+/**
+ * Resolve one citation, or say why it could not be.
+ *
+ * Never throws and never guesses a source: an alias that was not supplied is a fabrication, not a
+ * near miss to be matched against the corpus by content. Searching every source for the quote would
+ * "rescue" the citation and hide the fact that the model cited something that does not exist.
+ */
+export function resolveCitation(
+  citation: RawCitation,
+  aliased: AliasedSource[],
+): { resolved: ResolvedCitation } | { dropped: DroppedCitation } {
+  const quote = normaliseText(citation.quote ?? "");
+  const claimedSourceId = String(citation.sourceId ?? "");
+  const drop = (reason: DropReason) => ({
+    dropped: { reason, claimedSourceId, quoteLength: quote.length },
+  });
+
+  const match = aliased.find((a) => a.alias === claimedSourceId);
+  if (!match) return drop("unknown-source");
+  if (quote.length < MIN_QUOTE_LENGTH) return drop("quote-too-short");
+
+  const offset = normaliseText(match.source.text).indexOf(quote);
+  if (offset < 0) return drop("quote-not-found");
+
+  return {
+    resolved: {
+      sourceId: match.source.id,
+      kind: match.source.kind,
+      label: match.source.label,
+      quote: citation.quote.trim(),
+      offset,
+    },
+  };
+}
+
+/** Resolve a list, keeping the survivors and the reasons the rest did not survive. */
+export function resolveCitations(
+  citations: RawCitation[],
+  aliased: AliasedSource[],
+): { resolved: ResolvedCitation[]; dropped: DroppedCitation[] } {
+  const resolved: ResolvedCitation[] = [];
+  const dropped: DroppedCitation[] = [];
+  for (const citation of citations) {
+    const outcome = resolveCitation(citation, aliased);
+    if ("resolved" in outcome) resolved.push(outcome.resolved);
+    else dropped.push(outcome.dropped);
+  }
+  return { resolved, dropped };
+}
+
+/** What to tell a buyer about a citation that did not survive. */
+export function describeDrop(drop: DroppedCitation): string {
+  switch (drop.reason) {
+    case "unknown-source":
+      return `cited "${drop.claimedSourceId}", which is not one of the sources it was given`;
+    case "quote-too-short":
+      return `cited ${drop.claimedSourceId} with a quote too short to identify anything`;
+    case "quote-not-found":
+      return `cited ${drop.claimedSourceId} with ${drop.quoteLength} characters that do not appear in it`;
+  }
+}
