@@ -22,8 +22,26 @@
 > Meanwhile `PublishToArc` defaults `concordiumGate: true` and `requireConcordium` is irreversible —
 > so publishing with the default leaves a tender nobody can ever bid on.
 >
-> **Until both are fixed:** Run 1 is good up to and including Scene 4, with the gate switched
-> **off** — which the form will not do for you. Run 2 is blocked entirely.
+> **Your next tender lands on an occupied id.** V1 and V2 share one `SealedRFQAdapter`
+> (`0xD63Be85613D24701678978AF208d72E38025d34c`), keyed by RFQ id alone. V1 awarded ids **1, 2 and
+> 6**; V2 holds one tender, so the next one it creates is **id 2** — and `award` reverts with
+> `AlreadyStarted` from inside the adapter. Verified against the live chain: ids 1, 2 and 6 are
+> occupied, 3, 4, 5 and 7 are free.
+>
+> Step past it before spending anything real. Publish a throwaway tender with the smallest budget
+> you like — it becomes id 2 — then cancel it while it has no bids, which returns the escrow:
+>
+> ```bash
+> arc-cast send 0x24cedDfcBd0E63829a561fb5c701a9Dc4430FF6c 'cancelRFQ(uint256)' 2 \
+>   --private-key "$BUYER_PK" --rpc-url https://rpc.testnet.arc.io
+> ```
+>
+> The real tender is then id 3 and awardable. The lasting fix is a separate adapter for V2, which
+> is a redeploy.
+>
+> **Until these are fixed:** Run 1 is good up to and including Scene 4, with the gate switched
+> **off** — which the form will not do for you — and only on an id past the collision. Run 2 is
+> blocked entirely.
 
 A script for driving the whole system by hand on Arc testnet, with four wallets and two people's
 worth of roles played by one. Read it once before starting — there is a decision in the casting
