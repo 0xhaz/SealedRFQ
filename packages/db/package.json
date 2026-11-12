@@ -32,6 +32,10 @@
     "./signers": {
       "types": "./dist/signers.d.ts",
       "import": "./dist/signers.js"
+    },
+    "./chainTenders": {
+      "types": "./dist/chainTenders.d.ts",
+      "import": "./dist/chainTenders.js"
     }
   },
   "scripts": {
