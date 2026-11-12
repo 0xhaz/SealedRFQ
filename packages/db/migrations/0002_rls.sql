@@ -14,7 +14,19 @@
 --    needs to ask are answered by SECURITY DEFINER functions instead, which run as the owner and so
 --    see the underlying rows without re-entering the policy that called them.
 
-CREATE ROLE sealedrfq_app NOLOGIN;
+-- A role is cluster-wide, not per-database, so an unconditional CREATE made this migration
+-- runnable exactly once per PostgreSQL cluster. A second database in the same cluster — the test
+-- suite's own, so that it stops truncating a developer's workspace — failed here on a statement
+-- that had nothing to do with that database. Editing an applied migration is normally forbidden,
+-- and is safe in this one case: every database that has run this already records it as applied and
+-- will not run it again, and the state this produces is identical to what it produced before.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'sealedrfq_app') THEN
+    CREATE ROLE sealedrfq_app NOLOGIN;
+  END IF;
+END
+$$;
 GRANT USAGE ON SCHEMA public, app TO sealedrfq_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO sealedrfq_app;
 

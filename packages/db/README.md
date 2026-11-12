@@ -6,13 +6,22 @@ requests, responses, documents, wallet links and organization signers.
 ## Running it locally
 
 ```bash
-pnpm --filter @sealedrfq/db db:up        # Postgres 17 on :5433
-pnpm --filter @sealedrfq/db db:migrate   # schema, policies, app role
+pnpm --filter @sealedrfq/db db:up          # Postgres 17 on :5433
+pnpm --filter @sealedrfq/db db:migrate     # schema, policies, app role
+pnpm --filter @sealedrfq/db db:test:setup  # the separate database the suites use
 pnpm --filter @sealedrfq/db test
 ```
 
 Port 5433 rather than 5432, so a Postgres you already run locally does not have to be stopped and
 cannot be connected to by mistake.
+
+**The tests run against `sealedrfq_test`, never against the database you develop on.** Every suite
+truncates `users`, `organizations` and `memberships` to make itself independent of whatever ran
+before — and those are exactly the tables the Clerk webhook fills in. Sharing one database means a
+single `pnpm test` deletes the membership row that says who you are, after which the workspace
+reports that your membership "has not arrived yet" and the webhook looks guilty. `vitest.config.ts`
+points the three connection variables at the test database; an explicit value in your environment
+still wins.
 
 ## How isolation is enforced
 

@@ -42,6 +42,7 @@
     "db:up": "docker compose -f ../../compose.yaml up -d",
     "db:migrate": "./scripts/migrate.sh",
     "db:reset": "./scripts/migrate.sh --reset",
+    "db:test:setup": "docker exec -i sealedrfq-pg psql -U sealedrfq -d postgres -c 'CREATE DATABASE sealedrfq_test' || true; DB=sealedrfq_test ./scripts/migrate.sh",
     "test": "vitest run",
     "build": "tsc -p tsconfig.build.json"
   },
