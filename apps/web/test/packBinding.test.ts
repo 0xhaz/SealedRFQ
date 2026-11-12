@@ -45,10 +45,16 @@ describe("describeBinding", () => {
       ]).match,
     ).toBe("stale");
   });
-  it("does not call a bid stale when there is nothing published to compare with", () => {
-    const r = describeBinding(V1_ROOT, []);
-    expect(r.match).toBe("unknown");
-    expect(r.detail).toMatch(/No version .* has been published/);
+  it("reports a tender with no published pack as no-pack, not as an unknown root", () => {
+    // The anomaly is the buyer's, so the words must not accuse the bidder.
+    for (const none of [[], [{ ordinal: 1, manifestRoot: undefined as unknown as Hex }]]) {
+      const r = describeBinding(V1_ROOT, none);
+      expect(r.match).toBe("no-pack");
+      expect(r.detail).not.toMatch(/different|damaged|fraud|rejected|mismatch/i);
+      expect(r.detail).toMatch(/not done anything wrong/);
+    }
+    // Presenting nothing is still absent, even against a tender with no pack.
+    expect(describeBinding(null, []).match).toBe("absent");
   });
   it("does not throw on malformed input", () => {
     expect(describeBinding("0xabc" as Hex, versions).match).toBe("unknown");
@@ -60,7 +66,7 @@ describe("describeBinding", () => {
     expect(describeBinding(V1_ROOT, bad).match).toBe("stale");
     const badOrdinal = [{ ordinal: Number.NaN, manifestRoot: V1_ROOT }, ...versions];
     expect(describeBinding(V2_ROOT, badOrdinal).match).toBe("current");
-    expect(describeBinding(V2_ROOT, undefined as unknown as []).match).toBe("unknown");
+    expect(describeBinding(V2_ROOT, undefined as unknown as []).match).toBe("no-pack");
   });
   it("gives the same answer for duplicate roots whatever the list order", () => {
     const dup = [

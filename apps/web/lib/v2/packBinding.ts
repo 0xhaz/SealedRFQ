@@ -13,7 +13,7 @@ export type BindingVersion = { ordinal: number; manifestRoot: Hex };
 
 export type Binding = {
   /** "absent" is a bid that presented nothing, which is not the same as one presenting a foreign root. */
-  match: ManifestMatch | "absent";
+  match: ManifestMatch | "absent" | "no-pack";
   heading: string;
   detail: string;
 };
@@ -27,8 +27,10 @@ export type Binding = {
  * - Case is matchManifest's job (it lowercases both sides); not repeated here.
  * - Versions with a non-string root or non-finite ordinal are dropped before matching, so one bad
  *   row cannot hide the rest. If that leaves none, the answer is the empty-list answer.
- * - No usable versions: "unknown", worded as "nothing published to compare with", since a pack
- *   with no published version cannot be bid against and the bidder's root cannot be called old.
+ * - No usable versions: "no-pack", not "unknown". "unknown" says the bid answers something else,
+ *   which accuses the bidder; here the anomaly is the tender's (nothing published to bind to), and
+ *   the bid may be honest. An empty list and a list whose every row was dropped as malformed are
+ *   treated the same: either way there is nothing to compare against, so no binding to describe.
  * - Duplicate ordinals or the same root under two ordinals: the highest ordinal wins, so the
  *   verdict does not depend on the order the caller listed versions in.
  */
@@ -59,11 +61,11 @@ export function describeBinding(
 
   if (usable.length === 0) {
     return {
-      match: "unknown",
-      heading: "No published documents to compare against",
+      match: "no-pack",
+      heading: "This tender has no published documents",
       detail:
-        "No version of the tender documents has been published, so there is nothing this bid's document reference can be checked against. " +
-        "Do not read this as the bidder having priced the wrong documents.",
+        "No version of the tender documents has been published, so there is nothing this bid can be checked against. " +
+        "That is about the tender, not the bid: the bidder has not done anything wrong, and the bid may be perfectly sound.",
     };
   }
 
