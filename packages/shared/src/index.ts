@@ -11,3 +11,4 @@ export * from "./shipment.js";
 export * from "./invoice.js";
 export * from "./walletSignature.js";
 export * from "./packManifest.js";
+export * from "./tenderPolicy.js";
