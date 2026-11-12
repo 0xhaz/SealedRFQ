@@ -1,35 +1,16 @@
 # Roleplay: one tender, start to finish
 
-> ## Two scenes below do not work yet. Read this first.
->
-> Found by auditing the architecture against the code after this was written, and verified by hand
-> through every link.
->
-> **Scene 5 cannot award.** `publishParams.ts:271` commits
-> `rubricHash: hashText(absentRubric(request.id))` — a hash of a placeholder string. The evaluator
-> compares it against `hashCanonical({ schema: "sealedrfq.rubric.v1", criteria })`, which that
-> placeholder can never equal, so `verified` is false, no winner is recommended, and
-> `RFQRegistry.award` reverts with `EvaluationNotAttested`. **A tender published from the
-> application can be bid on and revealed, but not awarded.** Its only exit is `closeNoAward`.
->
-> The root cause is that three rubric notions exist and none are joined: the `v2` model in
-> `packages/shared/src/rubric.ts` (used only by its own test and the copilot), the `v1` weights the
-> evaluator actually scores with, and this placeholder. `requests` has no rubric column, so the
-> publish flow has nothing real to commit to.
->
-> **Run 2 cannot qualify.** `app/qualify/page.tsx:29` hard-codes `<ProveQualification tenderId={1} />`
-> and it is the only qualification surface, so a supplier can qualify for RFQ 1 and nothing else.
-> Meanwhile `PublishToArc` defaults `concordiumGate: true` and `requireConcordium` is irreversible —
-> so publishing with the default leaves a tender nobody can ever bid on.
+> ## One thing to do before you spend anything. Read this first.
 >
 > **Your next tender lands on an occupied id.** V1 and V2 share one `SealedRFQAdapter`
 > (`0xD63Be85613D24701678978AF208d72E38025d34c`), keyed by RFQ id alone. V1 awarded ids **1, 2 and
 > 6**; V2 holds one tender, so the next one it creates is **id 2** — and `award` reverts with
 > `AlreadyStarted` from inside the adapter. Verified against the live chain: ids 1, 2 and 6 are
-> occupied, 3, 4, 5 and 7 are free.
+> occupied, 3, 4, 5 and 7 are free. Both the lifecycle script and its wrapper refuse before any
+> money moves, so you cannot hit this by accident.
 >
-> Step past it before spending anything real. Publish a throwaway tender with the smallest budget
-> you like — it becomes id 2 — then cancel it while it has no bids, which returns the escrow:
+> Step past it first. Publish a throwaway tender with a small budget — it becomes id 2 — then
+> cancel it while it has no bids, which returns the escrow:
 >
 > ```bash
 > arc-cast send 0x24cedDfcBd0E63829a561fb5c701a9Dc4430FF6c 'cancelRFQ(uint256)' 2 \
@@ -37,17 +18,14 @@
 > ```
 >
 > The real tender is then id 3 and awardable. The lasting fix is a separate adapter for V2, which
-> is a redeploy.
+> means a redeploy — and a redeploy of `ConcordiumQualifier` would destroy every qualification
+> record, so the throwaway id costs less.
 >
-> **Until these are fixed:** Run 1 is good up to and including Scene 4, with the gate switched
-> **off** — which the form will not do for you — and only on an id past the collision. Run 2 is
-> blocked entirely.
-
-A script for driving the whole system by hand on Arc testnet, with four wallets and two people's
-worth of roles played by one. Read it once before starting — there is a decision in the casting
-that changes what you can prove.
-
-Everything numeric here was read off the live deployment while writing this, not remembered.
+> **Two earlier blockers are fixed** and the scenes below now hold. A published tender used to
+> commit a rubric hash the evaluator could never reproduce, so it could be bid on and revealed and
+> never awarded; it now commits the hash of the criteria the scorer actually applies. And
+> `/qualify` used to hard-code tender 1, so nobody could qualify for anything else; it takes the
+> tender from the query string now — `/qualify?tender=3`.
 
 ## The decision you have to make first
 
@@ -212,7 +190,8 @@ The part the project is named for. A second tender, published **with the Concord
 
 *Supplier A, in the browser, with the Concordium Wallet for Web on Testnet.*
 
-Go to `/qualify`, enter Supplier A's **Arc address**, and prove. The wallet shows exactly what is
+Go to **`/qualify?tender=<the RFQ id>`** — the id matters, because the proof is bound to that one
+tender and the server refuses it for any other. Enter Supplier A's **Arc address** and prove. The wallet shows exactly what is
 being asked. The server issues the challenge — a proof whose challenge the holder chose would show
 only that they once held a credential, not that they are answering this tender now.
 

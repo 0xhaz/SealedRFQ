@@ -117,6 +117,12 @@ export default async function Page({
               application: the contract holds the money and the contract returns it.
             </div>
             <div className="note">
+              <b>Bids are scored against the standard rubric</b> — price 50, delivery 30, quality
+              20 — and the tender commits to its hash on chain, so anyone can check afterwards that
+              it was scored against what it said it would be. You cannot set criteria per tender
+              yet; every tender published here carries these weights.
+            </div>
+            <div className="note">
               You can cancel a tender nobody has bid on and the contract credits the escrow back to
               you. Once a bid is committed, you cannot.
             </div>
