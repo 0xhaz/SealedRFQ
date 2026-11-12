@@ -69,6 +69,28 @@ describe("describeBinding", () => {
     }
     expect(describeBinding(null, [badRoot]).match).toBe("absent");
   });
+  it("treats a hole in a sparse array as an unreadable row, not a skipped one", () => {
+    // A real hole (index 0 never assigned), not an explicit undefined.
+    const sparse: Array<{ ordinal: number; manifestRoot: Hex }> = new Array(2);
+    sparse[1] = { ordinal: 2, manifestRoot: V2_ROOT };
+    expect(0 in sparse).toBe(false);
+    for (const root of [V2_ROOT, V1_ROOT, OTHER_TENDER_ROOT]) {
+      expect(describeBinding(root, sparse).match).toBe("unreadable");
+    }
+  });
+  it("judges a malformed stored root unreadable, though a malformed presented root is only unknown", () => {
+    // Tender-side corruption must not make a bid for the real newest version read stale or unknown.
+    const corrupt = [
+      { ordinal: 1, manifestRoot: V1_ROOT },
+      { ordinal: 2, manifestRoot: `0x${"b".repeat(63)}` as Hex },
+    ];
+    expect(describeBinding(V2_ROOT, corrupt).match).toBe("unreadable");
+    expect(describeBinding(V1_ROOT, [{ ordinal: 1, manifestRoot: "nonsense" as Hex }]).match).toBe(
+      "unreadable",
+    );
+    // Bid-side: the same wrong shape on the presented root is an honest unknown.
+    expect(describeBinding(`0x${"b".repeat(63)}` as Hex, versions).match).toBe("unknown");
+  });
   it("does not throw on a malformed presented root", () => {
     expect(describeBinding("0xabc" as Hex, versions).match).toBe("unknown");
     expect(describeBinding(123 as unknown as Hex, versions).match).toBe("unknown");
@@ -89,7 +111,9 @@ describe("describeBinding", () => {
   });
 
   describe("wording, checked as properties of what the buyer reads", () => {
-    const results = {
+    // A function, not a value: built eagerly, a throw in describeBinding would error the whole file
+    // with no test named. Each test builds its own verdicts, so a failure is attributed to a rule.
+    const results = () => ({
       current: describeBinding(V2_ROOT, versions),
       stale: describeBinding(V1_ROOT, versions),
       unknown: describeBinding(OTHER_TENDER_ROOT, versions),
@@ -98,7 +122,7 @@ describe("describeBinding", () => {
       unreadable: describeBinding(V1_ROOT, [
         { ordinal: 1, manifestRoot: undefined as unknown as Hex },
       ]),
-    } as const;
+    });
     // Words that refuse or accuse. Staleness and the rest are the buyer's call, not an automatic refusal.
     const ACCUSES =
       /reject|disqualif|fraud|forg|tamper|cheat|dishonest|misconduct|invalid|improper|blame|at fault/i;
@@ -106,51 +130,70 @@ describe("describeBinding", () => {
     const JARGON = /ordinal|manifest|root|hash|sha-?256|0x/i;
 
     it("each verdict returns its own verdict, with a substantive heading and detail", () => {
-      for (const [verdict, r] of Object.entries(results)) {
+      for (const [verdict, r] of Object.entries(results())) {
         expect(r.match).toBe(verdict);
         expect(r.heading.trim().length).toBeGreaterThanOrEqual(15);
         expect(r.detail.trim().split(/\s+/).length).toBeGreaterThanOrEqual(12);
       }
     });
     it("no two verdicts share a heading or a detail", () => {
-      const all = Object.values(results);
+      const all = Object.values(results());
       expect(new Set(all.map((r) => r.heading)).size).toBe(all.length);
       expect(new Set(all.map((r) => r.detail)).size).toBe(all.length);
     });
     it("no verdict refuses or accuses, and none uses schema jargon", () => {
-      for (const r of Object.values(results)) {
+      for (const r of Object.values(results())) {
         expect(`${r.heading} ${r.detail}`).not.toMatch(ACCUSES);
         expect(`${r.heading} ${r.detail}`).not.toMatch(JARGON);
       }
     });
+    it("no-pack, unreadable, current and stale never call a document different, damaged or mismatched", () => {
+      // Those words are fair for unknown (a root answering something else) and absent ("not evidence of
+      // different documents"), so only the verdicts that say nothing about the bid's documents are held to it.
+      const r = results();
+      for (const v of [r.current, r.stale, r["no-pack"], r.unreadable]) {
+        expect(`${v.heading} ${v.detail}`).not.toMatch(/different|damaged|mismatch/i);
+      }
+    });
+    it("each heading belongs to its verdict", () => {
+      const r = results();
+      expect(r.current.heading).toMatch(/current/i);
+      expect(r.stale.heading).toMatch(/earlier/i);
+      expect(r.unknown.heading).toMatch(/does not match/i);
+      expect(r.absent.heading).toMatch(/no document reference/i);
+      expect(r["no-pack"].heading).toMatch(/no published/i);
+      expect(r.unreadable.heading).toMatch(/could not be read/i);
+    });
     it("current and stale name the version the bid answered; stale also names the current one", () => {
-      expect(results.current.detail).toMatch(/version 2\b/);
-      expect(results.stale.detail).toMatch(/version 1\b/);
-      expect(results.stale.detail).toMatch(/version 2\b/);
+      expect(results().current.detail).toMatch(/version 2\b/);
+      expect(results().stale.detail).toMatch(/version 1\b/);
+      expect(results().stale.detail).toMatch(/version 2\b/);
     });
     it("stale leaves the choice with the buyer by offering several courses", () => {
       // The options are named by their verbs; a rewording that keeps three courses needs these updated.
       const options = [/accept/i, /re-?confirm/i, /set (it )?aside|disregard/i].filter((o) =>
-        o.test(results.stale.detail),
+        o.test(results().stale.detail),
       );
       expect(options.length).toBeGreaterThanOrEqual(2);
+      // Carried over from the original brief test: accepting the bid must stay on the table.
+      expect(results().stale.detail).toMatch(/accept/i);
     });
     it("unknown and absent point the buyer at the bidder; absent says it is not evidence of a different document", () => {
-      expect(results.unknown.detail).toMatch(/bidder/i);
-      expect(results.absent.detail).toMatch(/bidder/i);
+      expect(results().unknown.detail).toMatch(/bidder/i);
+      expect(results().absent.detail).toMatch(/bidder/i);
       // Pinned phrase, deliberately: this is the whole point of absent versus unknown.
-      expect(results.absent.detail).toMatch(/not evidence/i);
+      expect(results().absent.detail).toMatch(/not evidence/i);
     });
     it("no-pack and unreadable are about the tender, and tell the buyer nothing to do to the bid", () => {
-      for (const r of [results["no-pack"], results.unreadable]) {
+      for (const r of [results()["no-pack"], results().unreadable]) {
         expect(r.detail).toMatch(/tender|record/i);
         expect(r.detail).not.toMatch(/check with|ask the|before relying/i);
         expect(r.detail).toMatch(/not a finding about the bid/i);
       }
-      expect(results["no-pack"].detail).toMatch(/no published version/i);
-      expect(results.unreadable.detail).toMatch(/could not be read/i);
-      expect(results.unreadable.detail).toMatch(/does not mean no documents were published/i);
-      expect(results["no-pack"].detail).not.toMatch(/could not be read/i);
+      expect(results()["no-pack"].detail).toMatch(/no published version/i);
+      expect(results().unreadable.detail).toMatch(/could not be read/i);
+      expect(results().unreadable.detail).toMatch(/does not mean no documents were published/i);
+      expect(results()["no-pack"].detail).not.toMatch(/could not be read/i);
     });
   });
 });

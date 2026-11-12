@@ -25,8 +25,8 @@ export type Binding = {
  * - null, undefined or "" presented: "absent". Any other non-string or malformed root (wrong
  *   length, no 0x) is something presented that answers nothing: "unknown".
  * - Case is matchManifest's job (it lowercases both sides); not repeated here.
- * - An unreadable version list: "unreadable". A row that is not an object, has a non-string root or
- *   a non-finite ordinal, or a `versions` that is not an array, makes the whole answer
+ * - An unreadable version list: "unreadable". A row (a hole in a sparse array included) that is not
+ *   an object, has a root that is not 0x plus 64 hex digits, or a non-finite ordinal, or a `versions` that is not an array, makes the whole answer
  *   "unreadable" (it does not throw, and it does not drop the row). Ordinal decides which version is
  *   newest, so a dropped row could be the newest one: a bid for it would then read stale or unknown.
  *   A partially-read list cannot yield a trustworthy verdict, only an honest refusal to give one.
@@ -37,6 +37,8 @@ export type Binding = {
  * - Duplicate ordinals or the same root under two ordinals: the highest ordinal wins, so the
  *   verdict does not depend on the order the caller listed versions in.
  */
+const VERSION_ROOT = /^0x[0-9a-f]{64}$/i;
+
 export function describeBinding(
   presented: Hex | null | undefined,
   versions: ReadonlyArray<BindingVersion>,
@@ -52,18 +54,25 @@ export function describeBinding(
     };
   }
 
+  // The two sides are judged differently on purpose. The presented root is bid-side data: a
+  // wrong-shaped one is an honest finding about the bid, so it reads "unknown". A version row is
+  // tender-side data, so its root must be a well-formed hash: a corrupted stored root on the newest
+  // row would make a bid carrying the real newest root read stale or unknown, an accusation caused
+  // by our own record. Array.from turns a hole in a sparse array into an undefined row (which fails
+  // the check) instead of being skipped, as Array.prototype.every would.
+  const rows = Array.isArray(versions) ? Array.from(versions) : null;
   const readable =
-    Array.isArray(versions) &&
-    versions.every(
+    rows?.every(
       (v) =>
         v !== null &&
         typeof v === "object" &&
         typeof v.manifestRoot === "string" &&
+        VERSION_ROOT.test(v.manifestRoot) &&
         Number.isFinite(v.ordinal),
-    );
-  if (!readable) return unreadable();
+    ) === true;
+  if (!readable || rows === null) return unreadable();
 
-  if (versions.length === 0) {
+  if (rows.length === 0) {
     return {
       match: "no-pack",
       heading: "This tender has no published documents",
@@ -75,7 +84,7 @@ export function describeBinding(
 
   // Descending by ordinal, so matchManifest's first-hit rule resolves a root listed under two
   // ordinals to the highest one whatever order the caller listed them in.
-  const usable = [...versions].sort((a, b) => b.ordinal - a.ordinal);
+  const usable = [...rows].sort((a, b) => b.ordinal - a.ordinal);
 
   // matchManifest lowercases its input, so a non-string would throw there: it answers nothing.
   const match: ManifestMatch =
@@ -103,8 +112,9 @@ export function describeBinding(
         matchManifest(presented as Hex, [{ ordinal: v.ordinal, root: v.manifestRoot }]) !==
         "unknown",
     );
-    // Cannot happen while matchManifest agrees with itself; if it ever does, refuse rather than
-    // print "version undefined" in front of a buyer.
+    // Unreachable: the match came from this same list through this same function, so some row
+    // matches. Kept (not thrown, not tested) because this function never throws, and a defect
+    // here must not become "version undefined" in front of a buyer.
     if (!hit) return unreadable();
     return {
       match,
