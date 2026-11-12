@@ -308,6 +308,30 @@ body::before {
   text-transform: uppercase;
 }
 
+/*
+ * Three columns do not fit a phone, and this strip had no breakpoint at all.
+ *
+ * Each cell carried 26px of padding and 26px of margin beside tracked-out uppercase text, so the
+ * row was wider than the viewport at 390px — and one element wider than the viewport scrolls the
+ * whole page sideways, which made every other block on the landing page look clipped as well. The
+ * rule is stacked rather than wrapped so the dividers stay honest: a hairline between each claim,
+ * horizontal when they sit in a row and vertical when they sit in a column.
+ */
+@media (max-width: 720px) {
+  .hero-metrics {
+    flex-direction: column;
+  }
+  .hero-metrics > div {
+    padding: 10px 0;
+    margin-right: 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .hero-metrics > div:last-child {
+    border-bottom: 0;
+  }
+}
+
 /* ---------- invoice-document ornament ---------- */
 .doc-wrap {
   position: relative;
@@ -1223,6 +1247,15 @@ td:first-child {
     padding: 10px 12px;
   }
   .header a.chip {
+    display: none;
+  }
+  /*
+   * The tagline is `white-space: nowrap`, so it cannot shrink: at 390px it ran 245px wide from
+   * x=220 to x=465 and was the single reason the whole page scrolled sideways. It goes the same
+   * way as the chips above rather than being allowed to wrap, because the wordmark and the
+   * headline immediately under it already say what this is.
+   */
+  .header .tagline {
     display: none;
   }
 }
