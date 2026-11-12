@@ -44,6 +44,10 @@
     "./packClarifications": {
       "types": "./dist/packClarifications.d.ts",
       "import": "./dist/packClarifications.js"
+    },
+    "./packAccess": {
+      "types": "./dist/packAccess.d.ts",
+      "import": "./dist/packAccess.js"
     }
   },
   "scripts": {
