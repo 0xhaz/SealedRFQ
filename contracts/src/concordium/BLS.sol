@@ -43,7 +43,9 @@ library BLS {
         bytes memory dst,
         bytes memory negG2
     ) internal view returns (bool) {
-        if (pk.length != 256 || sig.length != 128 || negG2.length != 256) revert BadLength();
+        if (pk.length != 256 || sig.length != 128 || negG2.length != 256) {
+            revert BadLength();
+        }
         bytes memory h = hashToG1(message, dst);
         // Two pairs, each a 128-byte G1 point followed by a 256-byte G2 point.
         bytes memory input = abi.encodePacked(sig, negG2, h, pk);
@@ -78,9 +80,7 @@ library BLS {
         // exponent and takes the rest of the word as the start of the modulus. It returns a
         // plausible 48 bytes either way, which is why this surfaced as a wrong curve point rather
         // than as an error.
-        bytes memory input = abi.encodePacked(
-            uint256(64), uint256(1), uint256(48), wide, uint8(1), P
-        );
+        bytes memory input = abi.encodePacked(uint256(64), uint256(1), uint256(48), wide, uint8(1), P);
         (bool ok, bytes memory out) = MODEXP.staticcall(input);
         if (!ok || out.length != 48) revert PrecompileFailed(MODEXP);
         // EIP-2537 wants 64 bytes per field element: 16 zero bytes, then 48 big-endian.
@@ -97,9 +97,7 @@ library BLS {
         // The DST length is appended as a single byte, so a tag over 255 bytes cannot be encoded.
         bytes memory dstPrime = abi.encodePacked(dst, uint8(dst.length));
         // b_0 = H(Z_pad || msg || l_i_b_str || 0 || dst_prime), Z_pad being one SHA-256 block.
-        bytes32 b0 = sha(
-            abi.encodePacked(new bytes(64), message, uint16(lenInBytes), uint8(0), dstPrime)
-        );
+        bytes32 b0 = sha(abi.encodePacked(new bytes(64), message, uint16(lenInBytes), uint8(0), dstPrime));
         bytes32 b1 = sha(abi.encodePacked(b0, uint8(1), dstPrime));
 
         bytes memory out = new bytes(lenInBytes);
@@ -121,15 +119,15 @@ library BLS {
 
     function writeAt(bytes memory dest, uint256 offset, bytes32 word, uint256 cap) private pure {
         uint256 n = cap - offset < 32 ? cap - offset : 32;
-        for (uint256 j = 0; j < n; ++j) dest[offset + j] = word[j];
+        for (uint256 j = 0; j < n; ++j) {
+            dest[offset + j] = word[j];
+        }
     }
 
-    function slice(bytes memory data, uint256 start, uint256 len)
-        private
-        pure
-        returns (bytes memory out)
-    {
+    function slice(bytes memory data, uint256 start, uint256 len) private pure returns (bytes memory out) {
         out = new bytes(len);
-        for (uint256 i = 0; i < len; ++i) out[i] = data[start + i];
+        for (uint256 i = 0; i < len; ++i) {
+            out[i] = data[start + i];
+        }
     }
 }

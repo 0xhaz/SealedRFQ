@@ -358,8 +358,7 @@ contract SealedRFQAdapter is ISealedRFQAdapter, IACPHook, PullPayments, AccessCo
         // window — plus the same window again as grace for someone to call autoRelease before a
         // refund becomes possible. Without the transit term the job would expire while the buyer
         // was still entitled to be inspecting.
-        uint256 expiredAt =
-            uint256(deadline) + uint256(e.transitWindow) + 2 * uint256(e.acceptanceWindow);
+        uint256 expiredAt = uint256(deadline) + uint256(e.transitWindow) + 2 * uint256(e.acceptanceWindow);
         uint256 jobId =
             acp.createJob(e.supplier, address(this), expiredAt, _description(rfqId, i), address(this));
         jobToRfq[jobId] = rfqId;

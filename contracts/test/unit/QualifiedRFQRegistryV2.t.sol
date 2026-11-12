@@ -40,9 +40,14 @@ contract QualifiedRFQRegistryV2Test is SealedRFQFixture {
         uint64 eraMs = uint64(vm.parseJsonUint(qc, ".eraGenesisMs"));
 
         finality = new ConcordiumEpochRegistry(
-            vm.parseJsonBytes32(qc, ".genesis"), eraMs, 3_600_000, 24, 2,
+            vm.parseJsonBytes32(qc, ".genesis"),
+            eraMs,
+            3_600_000,
+            24,
+            2,
             vm.parseJsonBytes(vm.readFile("test/fixtures/bls-concordium.json"), ".negG2Generator"),
-            1, admin
+            1,
+            admin
         );
         // The chain clock has to sit inside the certificate's own epoch for it to be current.
         vm.warp((uint256(eraMs) + uint256(ccdEpoch) * 3_600_000) / 1000 + 60);
@@ -105,9 +110,7 @@ contract QualifiedRFQRegistryV2Test is SealedRFQFixture {
         uint256 id = openGatedTender();
         bytes32 h = v2.computeCommitment(id, s2, 2 * USDC, 7 days, bytes32(0), salt(s2));
         vm.prank(s2);
-        vm.expectRevert(
-            abi.encodeWithSelector(ConcordiumQualifier.NotQualified.selector, s2, id)
-        );
+        vm.expectRevert(abi.encodeWithSelector(ConcordiumQualifier.NotQualified.selector, s2, id));
         v2.commitBid(id, h);
     }
 
@@ -120,9 +123,7 @@ contract QualifiedRFQRegistryV2Test is SealedRFQFixture {
 
         bytes32 h = v2.computeCommitment(second, s1, 2 * USDC, 7 days, bytes32(0), salt(s1));
         vm.prank(s1);
-        vm.expectRevert(
-            abi.encodeWithSelector(ConcordiumQualifier.NotQualified.selector, s1, second)
-        );
+        vm.expectRevert(abi.encodeWithSelector(ConcordiumQualifier.NotQualified.selector, s1, second));
         v2.commitBid(second, h);
     }
 
@@ -216,9 +217,14 @@ contract AwardTimeQualificationTest is SealedRFQFixture {
         eraMs = uint64(vm.parseJsonUint(qc, ".eraGenesisMs"));
 
         finality = new ConcordiumEpochRegistry(
-            vm.parseJsonBytes32(qc, ".genesis"), eraMs, 3_600_000, 24, 2,
+            vm.parseJsonBytes32(qc, ".genesis"),
+            eraMs,
+            3_600_000,
+            24,
+            2,
             vm.parseJsonBytes(vm.readFile("test/fixtures/bls-concordium.json"), ".negG2Generator"),
-            1, admin
+            1,
+            admin
         );
         vm.warp((uint256(eraMs) + uint256(ccdEpoch) * 3_600_000) / 1000 + 60);
         vm.prank(admin);
@@ -308,12 +314,9 @@ contract AwardTimeQualificationTest is SealedRFQFixture {
         vm.prank(evaluator);
         attestations.attest(AttestationKinds.AWARD_RECOMMENDATION, subject, memo, MODEL);
         vm.prank(awarder);
-        vm.expectRevert(
-            abi.encodeWithSelector(ConcordiumQualifier.NotQualified.selector, s1, id)
-        );
+        vm.expectRevert(abi.encodeWithSelector(ConcordiumQualifier.NotQualified.selector, s1, id));
         v2.award(id, s1, memo, RUBRIC);
     }
-
 
     /// A qualification that simply lapsed, rather than being withdrawn, is also refused.
     function test_refusesAWinnerWhoseQualificationLapsed() public {

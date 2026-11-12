@@ -120,11 +120,7 @@ contract ConcordiumQualifier is AccessControl {
         emit Revoked(bidder, tenderId, reason);
     }
 
-    function qualificationOf(address bidder, uint256 tenderId)
-        external
-        view
-        returns (Qualification memory)
-    {
+    function qualificationOf(address bidder, uint256 tenderId) external view returns (Qualification memory) {
         return _qualifications[bidder][tenderId];
     }
 

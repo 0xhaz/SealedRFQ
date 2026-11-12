@@ -218,8 +218,13 @@ interface IRFQRegistry {
         bytes32 s
     ) external;
     /// @param proposalHash sha256 of the proposal document; must be non-zero when the RFQ is in RFP mode.
-    function revealBid(uint256 rfqId, uint128 price, uint32 deliverySeconds, bytes32 proposalHash, bytes32 salt)
-        external;
+    function revealBid(
+        uint256 rfqId,
+        uint128 price,
+        uint32 deliverySeconds,
+        bytes32 proposalHash,
+        bytes32 salt
+    ) external;
 
     // ---- award (buyer or AWARDER, always through ProcurementPolicy) ----
     /// @notice Award to a revealed bidder. `evaluationHash` must be an AWARD_RECOMMENDATION attested

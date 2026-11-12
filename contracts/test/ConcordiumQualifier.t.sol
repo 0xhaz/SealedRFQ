@@ -40,15 +40,18 @@ contract ConcordiumQualifierTest is Test {
         eraMs = uint64(vm.parseJsonUint(qc, ".eraGenesisMs"));
 
         reg = new ConcordiumEpochRegistry(
-            vm.parseJsonBytes32(qc, ".genesis"), eraMs, EPOCH_MS, RPE, 2,
+            vm.parseJsonBytes32(qc, ".genesis"),
+            eraMs,
+            EPOCH_MS,
+            RPE,
+            2,
             vm.parseJsonBytes(vm.readFile("test/fixtures/bls-concordium.json"), ".negG2Generator"),
-            1, address(this)
+            1,
+            address(this)
         );
         vm.warp((uint256(eraMs) + uint256(epoch) * EPOCH_MS) / 1000 + 60);
         reg.proposeCommittee(
-            epoch / RPE,
-            vm.parseJsonBytes32(qc, ".membersHash"),
-            uint128(vm.parseJsonUint(qc, ".totalStake"))
+            epoch / RPE, vm.parseJsonBytes32(qc, ".membersHash"), uint128(vm.parseJsonUint(qc, ".totalStake"))
         );
         qual = new ConcordiumQualifier(reg, VALIDITY, address(this));
     }
@@ -69,8 +72,15 @@ contract ConcordiumQualifierTest is Test {
     function test_cannotQualifyWithoutAGenuineCertificate() public {
         vm.expectRevert();
         qual.recordQualification(
-            ALICE, TENDER, ALICE_PRINCIPAL, bytes32(uint256(blockHash) ^ 1), round, epoch,
-            members, signerBits, signature
+            ALICE,
+            TENDER,
+            ALICE_PRINCIPAL,
+            bytes32(uint256(blockHash) ^ 1),
+            round,
+            epoch,
+            members,
+            signerBits,
+            signature
         );
         assertFalse(qual.isQualified(ALICE, TENDER));
     }
@@ -119,7 +129,9 @@ contract ConcordiumQualifierTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(
                 ConcordiumQualifier.QualificationExpired.selector,
-                ALICE, TENDER, qual.qualificationOf(ALICE, TENDER).expiresAt
+                ALICE,
+                TENDER,
+                qual.qualificationOf(ALICE, TENDER).expiresAt
             )
         );
         qual.requireQualified(ALICE, TENDER);
@@ -128,9 +140,7 @@ contract ConcordiumQualifierTest is Test {
     function test_saysWhichOfTheTwoRefusalsApplied() public {
         // Never qualified reads differently from qualified and lapsed, which are different
         // problems for whoever is being refused.
-        vm.expectRevert(
-            abi.encodeWithSelector(ConcordiumQualifier.NotQualified.selector, BOB, TENDER)
-        );
+        vm.expectRevert(abi.encodeWithSelector(ConcordiumQualifier.NotQualified.selector, BOB, TENDER));
         qual.requireQualified(BOB, TENDER);
     }
 

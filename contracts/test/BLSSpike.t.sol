@@ -61,13 +61,11 @@ contract BLSSpikeTest is Test {
         } catch {}
     }
 
-    function callVerify(
-        bytes memory pk,
-        bytes memory m,
-        bytes memory s,
-        bytes memory d,
-        bytes memory n
-    ) external view returns (bool) {
+    function callVerify(bytes memory pk, bytes memory m, bytes memory s, bytes memory d, bytes memory n)
+        external
+        view
+        returns (bool)
+    {
         return BLS.verify(pk, m, s, d, n);
     }
 

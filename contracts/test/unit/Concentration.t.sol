@@ -101,18 +101,22 @@ contract ConcentrationTest is Test {
     function test_100k_first_award_with_50k_floor() public {
         // Deploy first: vm.expectRevert binds to the very next call, and `new` is a call.
         ProcurementPolicy p = _policy(50_000e6, 6_000);
-        vm.expectRevert(abi.encodeWithSelector(
-            IProcurementPolicy.ConcentrationCapExceeded.selector, 10_000, 6_000));
+        vm.expectRevert(
+            abi.encodeWithSelector(IProcurementPolicy.ConcentrationCapExceeded.selector, 10_000, 6_000)
+        );
         _check(p, 100_000e6, 0, 0);
     }
+
     function test_100k_first_award_with_scaled_floor() public {
         _check(_policy(250_000e6, 6_000), 100_000e6, 0, 0); // no revert
     }
+
     function test_one_million_first_award_with_scaled_floor() public {
         // A floor below the award is a floor that does not exempt it: 1M >= 250k, share 100%.
         ProcurementPolicy p = _policy(250_000e6, 6_000);
-        vm.expectRevert(abi.encodeWithSelector(
-            IProcurementPolicy.ConcentrationCapExceeded.selector, 10_000, 6_000));
+        vm.expectRevert(
+            abi.encodeWithSelector(IProcurementPolicy.ConcentrationCapExceeded.selector, 10_000, 6_000)
+        );
         _check(p, 1_000_000e6, 0, 0);
     }
 }

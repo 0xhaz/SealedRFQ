@@ -107,8 +107,7 @@ contract BidModesTest is SealedRFQFixture {
         // Hashes first: `computeCommitment` is itself a call, and vm.prank applies to the next
         // one — inlining it would spend the prank and send commitBid from the test contract.
         bytes32 h1 = registry.computeCommitment(id, s1, PRICE, uint32(90 minutes), bytes32(0), salt(s1));
-        bytes32 h2 =
-            registry.computeCommitment(id, s2, 2_950_000, uint32(2 hours), bytes32(0), salt(s2));
+        bytes32 h2 = registry.computeCommitment(id, s2, 2_950_000, uint32(2 hours), bytes32(0), salt(s2));
         vm.prank(s1);
         registry.commitBid(id, h1);
         vm.prank(s2);
@@ -143,7 +142,9 @@ contract BidModesTest is SealedRFQFixture {
         bytes32 memo = recommend(id, s1);
         vm.prank(awarder);
         vm.expectRevert(
-            abi.encodeWithSelector(IRFQRegistry.DeliveryExceedsWindow.selector, uint32(21 days), uint32(7 days))
+            abi.encodeWithSelector(
+                IRFQRegistry.DeliveryExceedsWindow.selector, uint32(21 days), uint32(7 days)
+            )
         );
         registry.award(id, s1, memo, RUBRIC);
     }
@@ -183,7 +184,9 @@ contract BidModesTest is SealedRFQFixture {
         bytes32 memo = recommend(id, s1);
         vm.prank(awarder);
         vm.expectRevert(
-            abi.encodeWithSelector(IRFQRegistry.AgentAwardCapExceeded.selector, uint256(PRICE), uint128(1_000_000))
+            abi.encodeWithSelector(
+                IRFQRegistry.AgentAwardCapExceeded.selector, uint256(PRICE), uint128(1_000_000)
+            )
         );
         registry.award(id, s1, memo, RUBRIC);
     }

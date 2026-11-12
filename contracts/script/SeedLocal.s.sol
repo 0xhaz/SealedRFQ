@@ -43,10 +43,10 @@ contract SeedLocal is Script {
         return uint32((uint256(window) * deliveryFractionBps[i]) / 10_000);
     }
 
-
     function run() external {
-        string memory json =
-            vm.readFile(string.concat(vm.projectRoot(), "/deployments/", vm.toString(block.chainid), ".json"));
+        string memory json = vm.readFile(
+            string.concat(vm.projectRoot(), "/deployments/", vm.toString(block.chainid), ".json")
+        );
         registry = RFQRegistry(vm.parseJsonAddress(json, ".RFQRegistry"));
         attestationLog = AttestationLog(vm.parseJsonAddress(json, ".AttestationLog"));
         buyerPk = vm.envUint("BUYER_PK");
@@ -106,7 +106,11 @@ contract SeedLocal is Script {
         uint16[] memory ms = new uint16[](3);
         (ms[0], ms[1], ms[2]) = (3_000, 3_000, 4_000);
         string memory metadata = string.concat(
-            '{"scope":"', scope, '","rubric":{"price":50,"delivery":30,"quality":20},"mode":"', rfp ? "RFP" : "RFQ", '"}'
+            '{"scope":"',
+            scope,
+            '","rubric":{"price":50,"delivery":30,"quality":20},"mode":"',
+            rfp ? "RFP" : "RFQ",
+            '"}'
         );
 
         IRFQRegistry.RFQParams memory p;
@@ -139,7 +143,8 @@ contract SeedLocal is Script {
         for (uint256 i; i < 3; ++i) {
             address bidder = vm.addr(supplierPk[i]);
             bytes32 proposal = rfp ? _proposal(id, i) : bytes32(0);
-            bytes32 h = registry.computeCommitment(id, bidder, prices[i], _delivery(i, id), proposal, _salt(i, id));
+            bytes32 h =
+                registry.computeCommitment(id, bidder, prices[i], _delivery(i, id), proposal, _salt(i, id));
             vm.startBroadcast(supplierPk[i]);
             usdc.approve(address(registry), DEPOSIT);
             registry.commitBid(id, h);
@@ -153,7 +158,8 @@ contract SeedLocal is Script {
     }
 
     function _proposal(uint256 id, uint256 i) internal pure returns (bytes32) {
-        return sha256(abi.encodePacked("proposal for rfq ", vm.toString(id), " from supplier ", vm.toString(i)));
+        return
+            sha256(abi.encodePacked("proposal for rfq ", vm.toString(id), " from supplier ", vm.toString(i)));
     }
 
     function _salt(uint256 i, uint256 id) internal view returns (bytes32) {

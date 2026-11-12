@@ -33,7 +33,9 @@ contract MsmCostTest is Test {
             }
             // Scalars vary so the implementation cannot shortcut a repeated one.
             bytes32 scalar = bytes32(uint256(i + 1));
-            for (uint256 j = 0; j < 32; ++j) input[off + 128 + j] = scalar[j];
+            for (uint256 j = 0; j < 32; ++j) {
+                input[off + 128 + j] = scalar[j];
+            }
         }
         uint256 before = gasleft();
         (bool ok, bytes memory out) = G1MSM.staticcall(input);

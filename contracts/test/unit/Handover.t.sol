@@ -57,9 +57,7 @@ contract HandoverTest is Test {
         vm.startPrank(old_);
         acp.renounceRole(ADMIN_ROLE, old_);
         vm.expectRevert(
-            abi.encodeWithSelector(
-                IAccessControl.AccessControlUnauthorizedAccount.selector, old_, ADMIN_ROLE
-            )
+            abi.encodeWithSelector(IAccessControl.AccessControlUnauthorizedAccount.selector, old_, ADMIN_ROLE)
         );
         acp.setPlatformFee(0, hw);
         vm.stopPrank();

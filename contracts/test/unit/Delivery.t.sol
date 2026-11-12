@@ -19,7 +19,9 @@ contract DeliveryTest is SealedRFQFixture {
     uint128 internal constant PRICE = 2_800_000;
     uint32 internal constant TRANSIT = 10 days;
 
-    /** An RFQ whose goods are expected to spend time in freight. */
+    /**
+     * An RFQ whose goods are expected to spend time in freight.
+     */
     function goodsRfq() internal returns (uint256 id) {
         IRFQRegistry.RFQParams memory p = defaultParams();
         p.transitWindow = TRANSIT;

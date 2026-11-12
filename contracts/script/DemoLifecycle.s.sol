@@ -63,7 +63,6 @@ contract DemoLifecycle is Script {
         return uint32((uint256(window) * deliveryFractionBps[i]) / 10_000);
     }
 
-
     function run() external {
         _load();
         bytes32 stage = keccak256(bytes(vm.envString("STAGE")));
@@ -110,7 +109,8 @@ contract DemoLifecycle is Script {
 
         for (uint256 i; i < 3; ++i) {
             address bidder = vm.addr(supplierPk[i]);
-            bytes32 h = registry.computeCommitment(id, bidder, prices[i], _delivery(i, id), bytes32(0), _salt(i, id));
+            bytes32 h =
+                registry.computeCommitment(id, bidder, prices[i], _delivery(i, id), bytes32(0), _salt(i, id));
             (v, r, s) = _permit(supplierPk[i], address(registry), DEPOSIT);
             vm.startBroadcast(supplierPk[i]);
             registry.commitBidWithPermit(id, h, block.timestamp + 1 hours, v, r, s);
@@ -171,7 +171,9 @@ contract DemoLifecycle is Script {
         uint256 subject = registry.awardSubject(id, s1);
         bytes32 rubric = RUBRIC_HASH;
         vm.startBroadcast(vm.envUint("EVALUATOR_PK"));
-        attestationLog.attest(AttestationKinds.AWARD_RECOMMENDATION, subject, memoHash, "deterministic-rubric-v1");
+        attestationLog.attest(
+            AttestationKinds.AWARD_RECOMMENDATION, subject, memoHash, "deterministic-rubric-v1"
+        );
         vm.stopBroadcast();
         vm.startBroadcast(vm.envUint("AWARDER_PK"));
         registry.award(id, s1, memoHash, rubric);

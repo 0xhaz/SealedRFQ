@@ -37,9 +37,12 @@ contract ConcordiumEpochRegistryTest is Test {
         uint64 eraMs = uint64(vm.parseJsonUint(qc, ".eraGenesisMs"));
         bytes32 era = vm.parseJsonBytes32(qc, ".genesis");
 
-        bytes memory negG2 = vm.parseJsonBytes(vm.readFile("test/fixtures/bls-concordium.json"), ".negG2Generator");
+        bytes memory negG2 =
+            vm.parseJsonBytes(vm.readFile("test/fixtures/bls-concordium.json"), ".negG2Generator");
 
-        reg = new ConcordiumEpochRegistry(era, eraMs, EPOCH_MS, REWARD_PERIOD_EPOCHS, 2, negG2, 1, address(this));
+        reg = new ConcordiumEpochRegistry(
+            era, eraMs, EPOCH_MS, REWARD_PERIOD_EPOCHS, 2, negG2, 1, address(this)
+        );
 
         period = epoch / REWARD_PERIOD_EPOCHS;
         // The certificate's own epoch, not the start of its period.
@@ -66,9 +69,7 @@ contract ConcordiumEpochRegistryTest is Test {
     /// The property the whole policy choice turns on.
     function test_failsClosedWhenTheCommitteeIsNotRegistered() public {
         assertFalse(reg.isFresh());
-        vm.expectRevert(
-            abi.encodeWithSelector(ConcordiumEpochRegistry.StaleRegistry.selector, period, 0)
-        );
+        vm.expectRevert(abi.encodeWithSelector(ConcordiumEpochRegistry.StaleRegistry.selector, period, 0));
         reg.verifyCertificate(blockHash, round, epoch, members, signerBits, signature);
     }
 
@@ -108,7 +109,9 @@ contract ConcordiumEpochRegistryTest is Test {
         fewer[1] = 0x00;
         fewer[2] = 0x00;
         vm.expectRevert();
-        reg.verifyCertificate(blockHash, round, epoch, fewer, signerBits.length > 0 ? fewer : fewer, signature);
+        reg.verifyCertificate(
+            blockHash, round, epoch, fewer, signerBits.length > 0 ? fewer : fewer, signature
+        );
     }
 
     function test_rejectsACertificateForAnotherBlock() public {
@@ -134,14 +137,11 @@ contract ConcordiumEpochRegistryTest is Test {
         console2.log("verifyCertificate, 72-member committee, 51 signers:", before - gasleft());
     }
 
-    function callVerify(
-        bytes32 bh,
-        uint64 r,
-        uint64 e,
-        bytes calldata m,
-        bytes calldata b,
-        bytes calldata s
-    ) external view returns (bool) {
+    function callVerify(bytes32 bh, uint64 r, uint64 e, bytes calldata m, bytes calldata b, bytes calldata s)
+        external
+        view
+        returns (bool)
+    {
         return reg.verifyCertificate(bh, r, e, m, b, s);
     }
 }

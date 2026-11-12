@@ -35,9 +35,14 @@ contract RegistryEdgesTest is Test {
         eraMs = uint64(vm.parseJsonUint(qc, ".eraGenesisMs"));
 
         reg = new ConcordiumEpochRegistry(
-            vm.parseJsonBytes32(qc, ".genesis"), eraMs, EPOCH_MS, RPE, 2,
+            vm.parseJsonBytes32(qc, ".genesis"),
+            eraMs,
+            EPOCH_MS,
+            RPE,
+            2,
             vm.parseJsonBytes(vm.readFile("test/fixtures/bls-concordium.json"), ".negG2Generator"),
-            1, address(this)
+            1,
+            address(this)
         );
         period = epoch / RPE;
         vm.warp((uint256(eraMs) + uint256(period) * RPE * EPOCH_MS) / 1000 + 60);
@@ -60,8 +65,10 @@ contract RegistryEdgesTest is Test {
     /// the curve but outside the prime-order subgroup is rejected without the contract checking.
     function test_aPointOutsideTheSubgroupIsRejectedByThePrecompile() public {
         bytes memory dst = "CONCORDIUM-hashtoG1-with-BLS12381G1_XMD:SHA-256_SSWU_RO";
-        bytes memory negG2 = vm.parseJsonBytes(vm.readFile("test/fixtures/bls-concordium.json"), ".negG2Generator");
-        bytes memory pk = vm.parseJsonBytes(vm.readFile("test/fixtures/concordium-qc.json"), ".aggregatePublicKey");
+        bytes memory negG2 =
+            vm.parseJsonBytes(vm.readFile("test/fixtures/bls-concordium.json"), ".negG2Generator");
+        bytes memory pk =
+            vm.parseJsonBytes(vm.readFile("test/fixtures/concordium-qc.json"), ".aggregatePublicKey");
         // Not a valid encoding at all: every coordinate at one, which is on no curve.
         bytes memory bogus = new bytes(128);
         bogus[63] = 0x01;
@@ -70,9 +77,11 @@ contract RegistryEdgesTest is Test {
         this.verifyExternal(pk, "x", bogus, dst, negG2);
     }
 
-    function verifyExternal(
-        bytes memory pk, bytes memory m, bytes memory s, bytes memory d, bytes memory n
-    ) external view returns (bool) {
+    function verifyExternal(bytes memory pk, bytes memory m, bytes memory s, bytes memory d, bytes memory n)
+        external
+        view
+        returns (bool)
+    {
         return BLS.verify(pk, m, s, d, n);
     }
 
@@ -129,12 +138,19 @@ contract CertificateFreshnessTest is Test {
         eraMs = uint64(vm.parseJsonUint(qc, ".eraGenesisMs"));
 
         reg = new ConcordiumEpochRegistry(
-            vm.parseJsonBytes32(qc, ".genesis"), eraMs, EPOCH_MS, RPE, MAX_AGE,
+            vm.parseJsonBytes32(qc, ".genesis"),
+            eraMs,
+            EPOCH_MS,
+            RPE,
+            MAX_AGE,
             vm.parseJsonBytes(vm.readFile("test/fixtures/bls-concordium.json"), ".negG2Generator"),
-            1, address(this)
+            1,
+            address(this)
         );
         period = epoch / RPE;
-        reg.proposeCommittee(period, vm.parseJsonBytes32(qc, ".membersHash"), uint128(vm.parseJsonUint(qc, ".totalStake")));
+        reg.proposeCommittee(
+            period, vm.parseJsonBytes32(qc, ".membersHash"), uint128(vm.parseJsonUint(qc, ".totalStake"))
+        );
     }
 
     /// Put the chain clock `epochsAfter` epochs past the certificate's own epoch.

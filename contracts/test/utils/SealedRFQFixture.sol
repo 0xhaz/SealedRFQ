@@ -130,8 +130,7 @@ abstract contract SealedRFQFixture is Test {
 
     /// @dev `proposalHash` is zero for a price-only RFQ and the proposal document hash in RFP mode.
     function commit(uint256 id, address bidder, uint128 price, uint32 days_, bytes32 proposalHash) internal {
-        bytes32 h =
-            registry.computeCommitment(id, bidder, price, _days(days_), proposalHash, salt(bidder));
+        bytes32 h = registry.computeCommitment(id, bidder, price, _days(days_), proposalHash, salt(bidder));
         vm.prank(bidder);
         registry.commitBid(id, h);
     }
