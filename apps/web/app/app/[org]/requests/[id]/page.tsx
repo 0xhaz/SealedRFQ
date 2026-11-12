@@ -138,6 +138,25 @@ export default async function RequestPage({
               )}
             </div>
           )}
+          {isOwner && request.type === "RFI" && responses.length > 0 && (
+            <div className="panel">
+              <div className="head">
+                Analyse the responses<span className="hint">advisory</span>
+              </div>
+              <div style={{ padding: "0 20px 18px" }}>
+                <Link
+                  className="btn"
+                  href={`/app/${orgSegment}/requests/${request.id}/analysis`}
+                >
+                  Read what the market said
+                </Link>
+                <span className="under-button">
+                  A summary with citations you can follow back to the responses, and a draft tender
+                  you edit and approve. It produces no score and ranks nobody.
+                </span>
+              </div>
+            </div>
+          )}
           <RequestActions
             requestId={request.id}
             status={request.status}

@@ -74,3 +74,32 @@ export function byRequest(links: ChainTender[]): Map<string, ChainTender[]> {
   }
   return out;
 }
+
+/**
+ * The link that makes publishing to this registry pointless, if there is one.
+ *
+ * `chain_tenders` is unique on (request, chain_namespace, chain_id, registry), so a second publish
+ * to the same registry could never be recorded — while the transaction itself would succeed and
+ * escrow the budget and the buyer's stake for real. That leaves money committed to a tender the
+ * workspace cannot name, reported to the buyer as a recording failure, which reads like something
+ * worth retrying. The caller uses this to withhold the control rather than warn beside it.
+ *
+ * A link on a *different* registry is not a match: republishing elsewhere is how a mistaken tender
+ * is superseded, and the constraint allows it.
+ */
+export function publishedOnRegistry(
+  links: Pick<ChainTender, "chainNamespace" | "chainId" | "registry" | "rfqId">[],
+  chainId: number,
+  registry: string | undefined,
+): (typeof links)[number] | undefined {
+  if (!registry) return undefined;
+  const want = registry.toLowerCase();
+  return links.find(
+    (l) =>
+      // Namespace is part of the identity: eip155:5042002 and some other namespace reusing the
+      // number are different chains, and the uniqueness constraint treats them that way.
+      l.chainNamespace === "eip155" &&
+      l.chainId === chainId &&
+      l.registry.toLowerCase() === want,
+  );
+}

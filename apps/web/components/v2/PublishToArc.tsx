@@ -76,7 +76,10 @@ type ChainFacts = {
 
 const usdc = (v: bigint) => `${formatUnits(v, 6)} USDC`;
 
-export function PublishToArc({ request }: { request: PublishRequest }) {
+export function PublishToArc({
+  request,
+  refusal,
+}: { request: PublishRequest; refusal?: string }) {
   const registry = v2Contracts?.QualifiedRFQRegistryV2;
   const config = useConfig();
   const router = useRouter();
@@ -174,7 +177,13 @@ export function PublishToArc({ request }: { request: PublishRequest }) {
     );
   }
 
-  const blocked = publishable(request);
+  /**
+   * `refusal` carries a reason the server knows and this component cannot work out for itself —
+   * today, that the request already has a recorded tender on this registry. It is checked before
+   * `publishable` because it is the stronger statement: the request may be perfectly publishable
+   * and still have nowhere for its link to go.
+   */
+  const blocked = refusal ?? publishable(request);
   if (blocked) {
     return (
       <div className="panel">

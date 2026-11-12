@@ -9,7 +9,13 @@
  */
 import type { ChainTender } from "@sealedrfq/db/chainTenders";
 import { describe, expect, it } from "vitest";
-import { byRequest, chainLabel, describeGate, tenderExplorer } from "../lib/v2/publishLinks";
+import {
+  byRequest,
+  chainLabel,
+  describeGate,
+  publishedOnRegistry,
+  tenderExplorer,
+} from "../lib/v2/publishLinks";
 
 const link = (over: Partial<ChainTender> = {}): ChainTender => ({
   id: "row-1",
@@ -82,5 +88,58 @@ describe("grouping links for an index", () => {
     const grouped = byRequest([link({ id: "a", rfqId: a }), link({ id: "b", rfqId: b })]);
     const ids = grouped.get("11111111-1111-1111-1111-111111111111")?.map((l) => l.rfqId.toString());
     expect(new Set(ids).size).toBe(2);
+  });
+});
+
+/**
+ * Publishing twice to one registry escrows a second budget against a tender nothing can record,
+ * because chain_tenders is unique on (request, chain_namespace, chain_id, registry). The control is
+ * withheld on this predicate, so its false negatives cost real money.
+ */
+describe("publishedOnRegistry", () => {
+  const REGISTRY = "0x1234567890abcdef1234567890abcdef12345678";
+  const link = (over: Record<string, unknown> = {}) => ({
+    chainNamespace: "eip155",
+    chainId: 5042002,
+    registry: REGISTRY,
+    rfqId: 7n,
+    ...over,
+  });
+
+  it("finds the link that makes a second publish unrecordable", () => {
+    expect(publishedOnRegistry([link()], 5042002, REGISTRY)?.rfqId).toBe(7n);
+  });
+
+  it("matches whatever the casing, since the constraint compares lowercase", () => {
+    const upper = REGISTRY.toUpperCase().replace("0X", "0x");
+    expect(publishedOnRegistry([link({ registry: upper })], 5042002, REGISTRY)).toBeDefined();
+    expect(publishedOnRegistry([link()], 5042002, upper)).toBeDefined();
+  });
+
+  it("does not block publishing to a different registry, which is how a mistake is superseded", () => {
+    const other = `0x${"cd".repeat(20)}`;
+    expect(publishedOnRegistry([link()], 5042002, other)).toBeUndefined();
+  });
+
+  it("does not block when the existing link is on another chain", () => {
+    expect(publishedOnRegistry([link({ chainId: 5042 })], 5042002, REGISTRY)).toBeUndefined();
+  });
+
+  it("does not treat another namespace reusing the number as the same chain", () => {
+    expect(publishedOnRegistry([link({ chainNamespace: "ccd" })], 5042002, REGISTRY)).toBeUndefined();
+  });
+
+  it("blocks nothing when no registry is deployed for this build", () => {
+    // Without a registry there is no publish to refuse; PublishToArc says so for its own reasons.
+    expect(publishedOnRegistry([link()], 5042002, undefined)).toBeUndefined();
+  });
+
+  it("picks the matching link out of several on other registries", () => {
+    const links = [
+      link({ registry: `0x${"ab".repeat(20)}`, rfqId: 1n }),
+      link({ chainId: 5042, rfqId: 2n }),
+      link({ rfqId: 3n }),
+    ];
+    expect(publishedOnRegistry(links, 5042002, REGISTRY)?.rfqId).toBe(3n);
   });
 });

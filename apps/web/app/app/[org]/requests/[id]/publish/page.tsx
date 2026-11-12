@@ -1,5 +1,8 @@
 import { ChainTenderLinks } from "@/components/v2/ChainTenderLinks";
 import { PublishToArc } from "@/components/v2/PublishToArc";
+import { CHAIN_ID } from "@/lib/chain";
+import { v2Contracts } from "@/lib/v2/arcEvidence";
+import { publishedOnRegistry } from "@/lib/v2/publishLinks";
 import { publishable } from "@/lib/v2/publishParams";
 import { requireOrgAdmin } from "@/lib/v2/tenant";
 import { chainTendersForRequest } from "@sealedrfq/db/chainTenders";
@@ -37,13 +40,34 @@ export default async function Page({
   if (request.org_id !== orgId) notFound();
 
   const links = await chainTendersForRequest(userId, orgId, id);
-  const blocked = publishable({
-    id: request.id,
-    title: request.title,
-    type: request.type,
-    status: request.status,
-    inviteOnly: request.invite_only,
-  });
+
+  /**
+   * A second publish to *this* registry is refused rather than warned about.
+   *
+   * `chain_tenders` is unique on (request, chain_namespace, chain_id, registry), so the link could
+   * never be recorded — while the transaction itself would succeed and escrow the budget and the
+   * buyer's stake for real. The result is money committed to a tender the workspace cannot name,
+   * reported to the buyer as a recording failure, which reads like something they could retry. The
+   * control is therefore not offered at all: there is no outcome in which pressing it ends well.
+   *
+   * Publishing to a *different* registry stays available, because that is how a mistaken tender is
+   * superseded and the constraint permits it.
+   */
+  const republish = publishedOnRegistry(
+    links,
+    CHAIN_ID,
+    v2Contracts?.QualifiedRFQRegistryV2,
+  );
+
+  const blocked = republish
+    ? `This request is already published on this registry as RFQ ${republish.rfqId}. Publishing again would escrow a second budget against a tender nothing here could record, so it is not offered.`
+    : publishable({
+        id: request.id,
+        title: request.title,
+        type: request.type,
+        status: request.status,
+        inviteOnly: request.invite_only,
+      });
 
   return (
     <>
@@ -59,14 +83,13 @@ export default async function Page({
 
       <div className="grid">
         <div className="col">
-          {links.length > 0 && (
+          {links.length > 0 && !republish && (
             <div className="note warn">
-              <b>This request has already been published.</b> Publishing again creates a second,
-              separate tender with its own escrow; the contract knows nothing of the first. The link
-              below is the one already recorded.
+              <b>This request is already published on another registry.</b> Publishing here creates
+              a second, separate tender with its own escrow; neither contract knows of the other.
+              The links beside this are the ones already recorded.
             </div>
           )}
-          {blocked ? <div className="note warn">{blocked}</div> : null}
           <PublishToArc
             request={{
               id: request.id,
@@ -75,6 +98,7 @@ export default async function Page({
               status: request.status,
               inviteOnly: request.invite_only,
             }}
+            refusal={blocked ?? undefined}
           />
         </div>
         <div className="right">
