@@ -238,6 +238,18 @@ body::before {
   align-items: center;
   flex-wrap: wrap;
 }
+/*
+ * `display` and `text-decoration` are not optional on a class that lands on an `<a>`.
+ *
+ * A `<button>` is inline-block already, so this rule looked complete for years. An anchor is
+ * `display: inline`, where vertical padding does not contribute to line height: the 15px above and
+ * below spilled over whatever followed, and in the inbox's Actions panel the button sat on top of
+ * the caption under it. The anchor also kept its underline, so a solid black button came with a
+ * line through its label.
+ *
+ * `.btn-outline` has had both properties all along, which is why it never showed the fault and why
+ * the two rules disagreed about what a button is.
+ */
 .btn-primary {
   font-family: var(--mono);
   font-weight: 600;
@@ -249,6 +261,8 @@ body::before {
   border: 1.5px solid var(--ink);
   border-radius: 4px;
   box-shadow: 5px 5px 0 var(--red);
+  display: inline-block;
+  text-decoration: none;
   cursor: pointer;
   transition: transform 0.12s, box-shadow 0.12s;
 }
@@ -594,6 +608,9 @@ td:first-child {
 }
 
 /* ---------- buttons ---------- */
+/* Same omission as `.btn-primary` above, and the same reason it stayed hidden: this class sits on
+   buttons nearly everywhere, and a button is inline-block already. The copilot's analysis link is
+   an anchor. */
 .btn {
   font-family: var(--mono);
   font-weight: 600;
@@ -605,6 +622,8 @@ td:first-child {
   border: 1.5px solid var(--ink);
   border-radius: 4px;
   box-shadow: 4px 4px 0 var(--red);
+  display: inline-block;
+  text-decoration: none;
   cursor: pointer;
   text-transform: uppercase;
   transition: transform 0.12s, box-shadow 0.12s, opacity 0.12s;

@@ -44,3 +44,32 @@ describe("printing one document from a busy page", () => {
     expect(sheet).toMatch(/overflow:\s*visible/);
   });
 });
+
+/**
+ * A button class has to work on an anchor, because half of them land on one.
+ *
+ * `<button>` is `inline-block` by default and carries no underline, so a rule that forgets both
+ * properties looks complete until someone writes `<Link className="btn-primary">`. An anchor is
+ * `display: inline`, where vertical padding does not contribute to line height: the padding spills
+ * over whatever follows. In the inbox's Actions panel the button overlapped the caption beneath it
+ * and wore an underline through its own label.
+ *
+ * Asserted against every button class rather than the two that were wrong, so the next one added
+ * is covered without anyone remembering this.
+ */
+describe("button classes that may be used on a link", () => {
+  const CLASSES = ["btn", "btn-primary", "btn-outline"];
+
+  for (const name of CLASSES) {
+    const body = new RegExp(`(?:^|\\n)\\.${name}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+
+    it(`declares a display for .${name}, so its padding takes up space`, () => {
+      expect(body).not.toBe("");
+      expect(body).toMatch(/display:\s*(inline-block|block|inline-flex|flex)/);
+    });
+
+    it(`removes the underline for .${name}, so a link does not keep one`, () => {
+      expect(body).toMatch(/text-decoration:\s*none/);
+    });
+  }
+});
