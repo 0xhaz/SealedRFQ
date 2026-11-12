@@ -38,11 +38,24 @@ export async function createRequestAction(form: FormData): Promise<ActionResult>
     const { userId, orgId, orgSegment } = await requireTenant();
     const title = String(form.get("title") ?? "").trim();
     if (!title) return { ok: false, error: "a request needs a title" };
+
+    /*
+     * Refused rather than coerced. This read `=== "RFQ" ? "RFQ" : "RFI"`, which silently turned
+     * everything else into an RFI — including "RFP", a type the rest of the system supports and
+     * the form had simply never offered. Someone choosing RFP would have got an RFI with no error,
+     * and the difference is not cosmetic: `requiresProposal` is set from this field, so the tender
+     * would reach the chain not asking for the proposal document it exists to collect.
+     */
+    const type = form.get("type");
+    if (type !== "RFI" && type !== "RFQ" && type !== "RFP") {
+      return { ok: false, error: "choose RFI, RFQ or RFP" };
+    }
+
     const row = await createRequest(userId, {
       // Not the form's orgId: the organization acted as is the session's, so a request cannot be
       // created somewhere the user then cannot see or act on.
       orgId,
-      type: form.get("type") === "RFQ" ? "RFQ" : "RFI",
+      type,
       title,
     });
     revalidatePath(`/app/${orgSegment}/inbox`);

@@ -62,7 +62,7 @@ export default async function NewRequest({ params }: { params: Promise<{ org: st
 
         <div className="right">
           <div className="panel">
-            <div className="head">RFI or RFQ</div>
+            <div className="head">Which type to use</div>
             <div className="note">
               An <b>RFI</b> gathers information. It takes no deposit, starts no escrow, awards
               nothing and binds no supplier to a price, so suppliers can answer openly.
@@ -71,6 +71,12 @@ export default async function NewRequest({ params }: { params: Promise<{ org: st
               An <b>RFQ</b> is binding and enters the sealed-bid lifecycle. Converting an RFI
               produces a new request rather than rewriting the old one, because the people who
               answered did so knowing it committed them to nothing.
+            </div>
+            <div className="note">
+              An <b>RFP</b> is an RFQ that also demands a proposal document. The registry holds the
+              document's hash in the sealed bid and refuses a bid without one, so what a supplier
+              promised cannot be revised after the prices are open. Choose it when the work is
+              described rather than counted.
             </div>
           </div>
         </div>

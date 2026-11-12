@@ -48,7 +48,8 @@ export function NewRequestForm({
           <label htmlFor="type">Type</label>
           <select id="type" name="type" defaultValue="RFI">
             <option value="RFI">RFI, to find out what is possible</option>
-            <option value="RFQ">RFQ, binding</option>
+            <option value="RFQ">RFQ, binding, priced on the numbers</option>
+            <option value="RFP">RFP, binding, with a proposal document</option>
           </select>
         </div>
 
