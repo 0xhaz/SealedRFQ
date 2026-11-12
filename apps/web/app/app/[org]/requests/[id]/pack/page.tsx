@@ -1,9 +1,13 @@
 import { requireOrgAdmin } from "@/lib/v2/tenant";
+import { downloadersFor } from "@sealedrfq/db/packAccess";
+import { clarificationsFor } from "@sealedrfq/db/packClarifications";
 import { effectivePackDocuments, packVersions } from "@sealedrfq/db/packs";
 import { getRequest } from "@sealedrfq/db/workspace";
 import { STANDARD_RUBRIC, hashScoringRubric } from "@sealedrfq/shared";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { IssueAddendum } from "./AddendumControls";
+import { ClarificationRegister } from "./ClarificationControls";
 import { AddPackDocument, PublishPack } from "./PackControls";
 
 export const dynamic = "force-dynamic";
@@ -47,9 +51,17 @@ export default async function Page({
   // published pack is theirs; assembling one is the buyer's, and the write policy says so too.
   if (request.org_id !== orgId) notFound();
 
-  const [documents, versions] = await Promise.all([
+  /*
+   * Four reads, all under the same policies. `clarificationsFor` returns undisclosed answers to the
+   * buyer and only disclosed ones to anybody else — the row-level policy decides that, not this
+   * page — and `downloadersFor` is the buyer's alone, so a bidder's administrator who reached this
+   * page would see an empty list rather than which rivals are pricing the work.
+   */
+  const [documents, versions, register, downloaders] = await Promise.all([
     effectivePackDocuments(userId, orgId, id),
     packVersions(userId, orgId, id),
+    clarificationsFor(userId, orgId, id),
+    downloadersFor(userId, orgId, id),
   ]);
 
   /*
@@ -127,19 +139,21 @@ export default async function Page({
           {published ? (
             <div className="panel">
               <div className="head">
-                Changing a published pack<span className="hint">one instrument only</span>
+                Issue an addendum<span className="hint">one instrument only</span>
               </div>
               <div className="note">
-                <b>This pack is published, so nothing on this page can change it.</b> An addendum is
-                the only instrument that may: it carries the documents, may move the deadline, says
-                in prose what changed, and mints the version whose root covers the result — one
-                numbered record, so that "I priced the pack as amended by addenda 1 to 3" has a
-                referent. The write path enforces that rather than trusting anyone to follow it.
+                <b>This pack is published, so an addendum is the only thing that changes it.</b> It
+                carries the documents, may move the deadline, says in prose what changed, and mints
+                the version whose root covers the result — one numbered record, so that "I priced
+                the pack as amended by addenda 1 to 3" has a referent. The write path enforces that
+                rather than trusting anyone to follow it.
               </div>
-              <div className="note">
-                Issuing one is not part of this page yet. Until it is, a published pack stands as
-                published.
-              </div>
+              <IssueAddendum
+                requestId={request.id}
+                ordinal={latest.ordinal}
+                deadlineAt={instant(latest.deadlineAt)}
+                notifies={downloaders.length}
+              />
             </div>
           ) : (
             <div className="panel">
@@ -156,6 +170,32 @@ export default async function Page({
               />
             </div>
           )}
+
+          <div className="panel">
+            <div className="head">
+              The clarification register
+              <span className="hint">answered privately, disclosed to everyone at once</span>
+            </div>
+            <div className="note">
+              A question from a bidder, your answer, and the moment the answer went out — three
+              states and not two. You answer as questions arrive; the register goes out as a batch,
+              so every bidder gets every answer at the same instant or no bidder gets any of it. An
+              answer in one bidder's hands first is an unequal advantage, which is the whole reason
+              this is not a reply box. <b>You are not told who asked</b>, and that is a privilege
+              the database withholds rather than a field this page hides.
+            </div>
+            <ClarificationRegister
+              requestId={request.id}
+              rows={register.map((r) => ({
+                id: r.id,
+                question: r.question,
+                answer: r.answer,
+                // Formatted here, so the entry does not depend on the viewer's locale for a value
+                // that is evidence of when an answer went out.
+                publishedAt: r.publishedAt === null ? null : instant(r.publishedAt),
+              }))}
+            />
+          </div>
         </div>
 
         <div className="right">
