@@ -48,6 +48,10 @@
     "./packAccess": {
       "types": "./dist/packAccess.d.ts",
       "import": "./dist/packAccess.js"
+    },
+    "./publicPack": {
+      "types": "./dist/publicPack.d.ts",
+      "import": "./dist/publicPack.js"
     }
   },
   "scripts": {

@@ -281,23 +281,42 @@ export async function clarificationsFor(
   // caller asking cannot tell "no such tender" from "nothing disclosed yet", which is the answer an
   // uninvited organisation should get.
   if (typeof requestId !== "string" || !UUID.test(requestId)) return [];
+  return withTenant(userId, orgId, async (q) => selectRegister(q, requestId));
+}
 
-  const rows = await withTenant(userId, orgId, async (q) => {
-    const { rows } = await q.query<{
-      id: string;
-      question: string;
-      answer: string | null;
-      published_at: Date | null;
-    }>(
-      `SELECT id, question, answer, published_at
-         FROM clarifications
-        WHERE request_id = $1
-        ORDER BY asked_at, id`,
-      [requestId],
-    );
-    return rows;
-  });
-
+/**
+ * One statement for the register, shared with the sessionless reader in `publicPack.ts`.
+ *
+ * Shared and not copied because the column list here is a *withholding* and not a convenience.
+ * Three of the table's columns are deliberately absent — `asked_by_org`, which this role holds no
+ * privilege on at all, and `asked_at` and `addendum_id`, which it does — and the reasons are in the
+ * docstring above: a bidder's question time correlates with its invitation and its downloads, and
+ * the buyer holds all three. A second copy of this statement in the public reader is a second place
+ * for somebody to add `asked_at` back "because the page wants to show when it was asked", which is
+ * exactly how the leak this module was written against happened: a value withheld from its field
+ * while something computed from it was returned alongside.
+ *
+ * Note what is *not* here: no `published_at IS NOT NULL`. Disclosure is the policy's to decide —
+ * `clarifications_owner_or_disclosed` for the buyer and the invited bidder, `clarifications_public_pack`
+ * for a stranger — and this statement must return every row the session is entitled to so that the
+ * buyer can see its own undisclosed working answers. A term here would hide them from the one reader
+ * who needs them, and it would also put a second layer in front of the rule that keeps an
+ * undisclosed answer from the public, which sounds like prudence and is really a way to make the
+ * test that proves the rule pass when the rule is gone.
+ */
+export async function selectRegister(q: PoolClient, requestId: string): Promise<RegisterEntry[]> {
+  const { rows } = await q.query<{
+    id: string;
+    question: string;
+    answer: string | null;
+    published_at: Date | null;
+  }>(
+    `SELECT id, question, answer, published_at
+       FROM clarifications
+      WHERE request_id = $1
+      ORDER BY asked_at, id`,
+    [requestId],
+  );
   return rows.map((r) => ({
     id: r.id,
     question: r.question,

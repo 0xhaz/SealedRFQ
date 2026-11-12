@@ -304,8 +304,24 @@ export async function effectivePackDocuments(
   requestId: string,
 ): Promise<EffectivePackDocument[]> {
   if (!UUID.test(requestId)) return [];
-  const rows = await withTenant(userId, orgId, (q) => selectEffective(q, requestId));
-  return rows.map(toEffective);
+  return withTenant(userId, orgId, (q) => effectiveDocumentsOf(q, requestId));
+}
+
+/**
+ * The effective set inside a transaction somebody else opened, exported for `publicPack.ts`.
+ *
+ * The sessionless public reader must return *the same set* as this module's org-scoped one, and the
+ * reason is one line above: publication hashes this set, so two queries that could drift would
+ * leave the root committing to a set that is not the one somebody is shown. Sharing the statement
+ * is the only way that cannot happen. The transaction is the caller's because the only difference
+ * between the two readers is the session the transaction was opened with, which is exactly the
+ * thing that must differ and the only thing.
+ */
+export async function effectiveDocumentsOf(
+  q: PoolClient,
+  requestId: string,
+): Promise<EffectivePackDocument[]> {
+  return (await selectEffective(q, requestId)).map(toEffective);
 }
 
 /**
@@ -362,23 +378,32 @@ export async function packDocumentBytes(
     return rows[0] ?? null;
   });
   if (!row) throw new PackError("no such pack document, or it is not yours to read");
+  return { filename: row.filename, bytes: await readVerifiedBytes(row.content_sha256) };
+}
 
-  const key = assertBareSha256(row.content_sha256);
+/**
+ * The bytes behind one content hash, verified against it. Exported for `publicPack.ts`.
+ *
+ * Shared rather than copied because both halves of it are claims about evidence and neither is
+ * optional. A missing file is a *storage* fault and not a permission answer, so it does not say
+ * "not found" — the row is the thing that says the document exists. And the key is the hash, so
+ * the store verifies itself at the cost of one pass over the bytes: a pack document is evidence
+ * about what a supplier was asked to price, and handing back altered bytes under a hash that a
+ * manifest root commits to would make that evidence a lie. A second copy of this in the public
+ * reader is a second chance to lose the second half, which is the half nothing else would notice.
+ */
+export async function readVerifiedBytes(contentSha256: string): Promise<Buffer> {
+  const key = assertBareSha256(contentSha256);
   let bytes: Buffer;
   try {
     bytes = await blobStore().get(key);
   } catch {
-    // The row is the thing that says the document exists, so missing bytes are a storage fault
-    // rather than a permission answer, and saying "not found" would misdescribe it.
     throw new PackError("the stored file for that pack document could not be read");
   }
-  // The key is the hash, so the store is self-verifying at no cost beyond one pass over the bytes.
-  // A pack document is evidence about what a supplier was asked to price; handing back altered
-  // bytes under a hash that a manifest root commits to would make that evidence a lie.
   if (createHash("sha256").update(bytes).digest("hex") !== key) {
     throw new PackError("the stored file did not match its content hash and was not returned");
   }
-  return { filename: row.filename, bytes };
+  return bytes;
 }
 
 /**
@@ -712,32 +737,44 @@ export async function packVersions(
   userId: string,
   orgId: string,
   requestId: string,
-): Promise<
-  Array<{
-    ordinal: number;
-    manifestRoot: Hex;
-    deadlineAt: Date;
-    rubricHash: Hex;
-    publishedAt: Date;
-  }>
-> {
+): Promise<PackVersion[]> {
   if (!UUID.test(requestId)) return [];
-  const rows = await withTenant(userId, orgId, async (q) => {
-    const { rows } = await q.query<{
-      ordinal: number;
-      manifest_root: string;
-      deadline_at: Date;
-      rubric_hash: string;
-      published_at: Date;
-    }>(
-      `SELECT ordinal, manifest_root, deadline_at, rubric_hash, published_at
-         FROM pack_versions
-        WHERE request_id = $1
-        ORDER BY ordinal`,
-      [requestId],
-    );
-    return rows;
-  });
+  return withTenant(userId, orgId, async (q) => selectVersions(q, requestId));
+}
+
+/** One published version as a reader sees it: the root, and the two terms it is a root over. */
+export type PackVersion = {
+  ordinal: number;
+  manifestRoot: Hex;
+  deadlineAt: Date;
+  rubricHash: Hex;
+  publishedAt: Date;
+};
+
+/**
+ * One statement for the version list, shared with the sessionless reader in `publicPack.ts`.
+ *
+ * Shared because this is the list `matchManifest` takes, and a supplier presenting a root to the
+ * public page and to a signed-in page must be told the same thing by both — "current", "stale" or
+ * "unknown" differing between two pages over the same tender would make the word meaningless. The
+ * hash guards travel with it for the reason `assertPrefixedSha256` states: a root handed back
+ * upper-cased or unprefixed compares unequal to a correctly-cased one, and the answer would be
+ * "unknown" — the word for a forged root — about a pack the buyer really did publish.
+ */
+export async function selectVersions(q: PoolClient, requestId: string): Promise<PackVersion[]> {
+  const { rows } = await q.query<{
+    ordinal: number;
+    manifest_root: string;
+    deadline_at: Date;
+    rubric_hash: string;
+    published_at: Date;
+  }>(
+    `SELECT ordinal, manifest_root, deadline_at, rubric_hash, published_at
+       FROM pack_versions
+      WHERE request_id = $1
+      ORDER BY ordinal`,
+    [requestId],
+  );
   return rows.map((r) => ({
     ordinal: r.ordinal,
     manifestRoot: assertPrefixedSha256(r.manifest_root),
@@ -745,6 +782,67 @@ export async function packVersions(
     rubricHash: assertPrefixedSha256(r.rubric_hash),
     publishedAt: r.published_at,
   }));
+}
+
+/** One numbered instrument as a reader sees it. The issuer is not a field, by 0026. */
+export type Addendum = { number: number; summary: string; issuedAt: Date };
+
+/**
+ * The numbered instruments that have changed this tender since it was published, oldest first.
+ *
+ * Nothing in this package read `addenda` before this function existed, which is why it does now:
+ * `packVersions` returns ordinals, roots, deadlines and publication times, and **not the summary**
+ * — and the summary is the only part of an addendum that tells a bidder what moved. An addendum
+ * history drawn from the version list alone can say "the pack changed three times" and never what
+ * changed, which is the one thing the instrument exists to say. The buyer's pack page has shipped
+ * such a history with no data source behind it; this is that source, and the public page reads the
+ * same rows through `publicAddenda`.
+ *
+ * The buyer and the invited bidders, by `addenda_owner_or_invited` — and, since 0026, anybody at
+ * all for an openly-advertised published tender. No `org_id` in the WHERE clause and no join to
+ * `organizations`, for the reasons `effectivePackDocuments` records: entitlement belongs to the
+ * policy, and an inner join against an organisation row a session cannot see deletes the row that
+ * referenced it (0020).
+ *
+ * `issued_by` is not returned, and the reason is not shyness about the column list: 0026 withdraws
+ * SELECT on it from this role, so a query here that named it would fail closed with a 42501. The
+ * argument is in that migration. The short form: it is the natural person who signed the change,
+ * the public term on this table cannot admit a row column by column, and between the whole role
+ * losing the column and a stranger gaining it, 0026 takes the first. Nothing displayed the issuer
+ * before, so nothing loses a feature here.
+ */
+export async function addendaFor(
+  userId: string,
+  orgId: string,
+  requestId: string,
+): Promise<Addendum[]> {
+  // A list, so an unreadable or malformed tender is an empty history rather than a refusal: a
+  // reader cannot tell "no such tender" from "nothing has been amended", which is the answer an
+  // uninvited organisation should get for both.
+  if (typeof requestId !== "string" || !UUID.test(requestId)) return [];
+  const rows = await withTenant(userId, orgId, async (q) => selectAddenda(q, requestId));
+  return rows;
+}
+
+/**
+ * One statement for the addendum history, shared with the sessionless reader in `publicPack.ts`.
+ *
+ * Ordered by `number` and not by `issued_at`: the number is what a bidder acknowledges and what an
+ * instrument is cited by, it is consecutive from 1 by construction (`issueAddendum` computes it
+ * from `max(number) + 1` under `addenda_number_once`), and two addenda sharing a timestamp would
+ * otherwise come back in whatever order the plan produced.
+ */
+export async function selectAddenda(q: PoolClient, requestId: string): Promise<Addendum[]> {
+  const { rows } = await q.query<{ number: number; summary: string; issued_at: Date }>(
+    `SELECT number, summary, issued_at
+       FROM addenda
+      WHERE request_id = $1
+      ORDER BY number`,
+    [requestId],
+  );
+  // `number` is an integer column, so `pg` hands back a JavaScript number; said here because the
+  // `bigint` columns elsewhere in this schema come back as strings and the difference is silent.
+  return rows.map((r) => ({ number: r.number, summary: r.summary, issuedAt: r.issued_at }));
 }
 
 /** Checked here as well as in the column, so a mistyped name is a sentence, not a constraint name. */
