@@ -21,7 +21,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 const { askClarification, answerClarification, clarificationsFor, publishClarifications } =
   await import("../src/packClarifications.js");
 const { PackError } = await import("../src/packs.js");
-const { pool } = await import("../src/index.js");
+const { pool, withTenant } = await import("../src/index.js");
 
 const admin = new pg.Pool({
   connectionString:
@@ -409,7 +409,6 @@ withDb("a disclosed clarification outlives its tender's deletion", () => {
    * refuse the delete and this would prove nothing about the register.
    */
   it("refuses to delete a tender whose register has been disclosed", async () => {
-    const { withTenant } = await import("../src/index.js");
     const { id } = await askClarification(SUPPLIER, SUPPLIER_ORG, {
       requestId: REQUEST,
       question: "Is 4am negotiable?",
@@ -425,7 +424,6 @@ withDb("a disclosed clarification outlives its tender's deletion", () => {
 
   /** And the cost of drawing it there: an undisclosed register is still a draft, and goes. */
   it("lets a tender with an undisclosed register be deleted", async () => {
-    const { withTenant } = await import("../src/index.js");
     const { id } = await askClarification(SUPPLIER, SUPPLIER_ORG, {
       requestId: REQUEST,
       question: "Is 4am negotiable?",
@@ -433,5 +431,115 @@ withDb("a disclosed clarification outlives its tender's deletion", () => {
     await answerClarification(BUYER, ORG, { id, answer: "Fixed." });
     await withTenant(BUYER, ORG, (q) => q.query("DELETE FROM requests WHERE id = $1", [REQUEST]));
     expect(await rowCount()).toBe(0);
+  });
+});
+
+/**
+ * The three rules 0024 states in prose and nothing was holding.
+ *
+ * Each is a claim about a privilege or a policy term rather than about a function, so no call
+ * through an accessor can observe it: the accessor would have to be *trying* to break the rule. So
+ * these go through `withTenant` with raw SQL, which is the closest thing to the statement somebody
+ * writes next year without reading the migration — and the only shape of test that fails when the
+ * privilege or the term is removed.
+ */
+withDb("the rules the grants and the write policy make, not the accessors", () => {
+  /**
+   * A forged asker is the one failure in this table that is undetectable after the fact, by
+   * construction: `asked_by_org` cannot be read back by the application, so nothing downstream will
+   * ever contradict a question filed under a rival's name. Anonymity and attribution therefore have
+   * to be got right in the same statement — the INSERT policy's `asked_by_org = app.active_org()`
+   * is the only moment either can be checked, and this is the only test that observes it.
+   *
+   * The rejection is not the property. The absence of the row is, so the privileged count is
+   * asserted too: a refusal that still wrote would be a forged attribution nobody could find.
+   */
+  it("refuses a question filed under another organisation's name", async () => {
+    await expect(
+      withTenant(SUPPLIER, SUPPLIER_ORG, (q) =>
+        q.query(
+          `INSERT INTO clarifications (id, request_id, asked_by_org, question)
+           VALUES ($1, $2, $3, $4)`,
+          ["cccccccc-0000-0000-0000-0000000000a1", REQUEST, RIVAL_ORG, "Asked in a rival's name."],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "42501" });
+    expect(await rowCount()).toBe(0);
+  });
+
+  /**
+   * A question is not edited after it is asked. The buyer answers it; rewriting what was asked
+   * would let the buyer publish a register in which a bidder's question has become the question the
+   * buyer would rather have been asked, and the bidder could not prove otherwise — it cannot see
+   * its own row until the register is disclosed.
+   *
+   * Withheld as a privilege and not as a policy, so the buyer's own session is the right place to
+   * try it: this session satisfies `clarifications_owner_answers` in every respect and is still
+   * refused, because there is no `UPDATE (question)` grant.
+   */
+  it("refuses the application role any write of question", async () => {
+    const { id } = await askClarification(SUPPLIER, SUPPLIER_ORG, {
+      requestId: REQUEST,
+      question: "Is 4am negotiable?",
+    });
+    await expect(
+      withTenant(BUYER, ORG, (q) =>
+        q.query("UPDATE clarifications SET question = $2 WHERE id = $1", [
+          id,
+          "A question nobody asked.",
+        ]),
+      ),
+    ).rejects.toMatchObject({ code: "42501" });
+    const { rows } = await admin.query("SELECT question FROM clarifications WHERE id = $1", [id]);
+    expect(rows[0].question).toBe("Is 4am negotiable?");
+  });
+
+  /**
+   * `addendum_id` is granted in neither direction, which is the column-grant rule applied to
+   * writing: the instrument that links an answer to an addendum is not in this task's accessors, so
+   * the privilege to write it belongs to the migration that builds that instrument. Until then a
+   * statement that sets it is refused rather than quietly recording a link nothing maintains.
+   *
+   * Both directions, because the migration claims both. The addendum is seeded for real, with
+   * privilege, rather than fabricated: a column privilege is checked before the statement runs, so
+   * a made-up id would be refused by the composite foreign key the moment the grant was added, and
+   * the mutated run would then "fail" on a foreign key rather than on the write landing — a second
+   * layer standing in front of the rule under test, proving nothing about it.
+   */
+  it("refuses the application role any write of addendum_id", async () => {
+    const { id } = await askClarification(SUPPLIER, SUPPLIER_ORG, {
+      requestId: REQUEST,
+      question: "Is 4am negotiable?",
+    });
+    const ADDENDUM = "dddddddd-0000-0000-0000-0000000000a1";
+    await admin.query(
+      `INSERT INTO addenda (id, request_id, org_id, number, summary, issued_by)
+       VALUES ($1, $2, $3, 1, 'The collection window moved.', $4)`,
+      [ADDENDUM, REQUEST, ORG, BUYER],
+    );
+    await expect(
+      withTenant(BUYER, ORG, (q) =>
+        q.query("UPDATE clarifications SET addendum_id = $2 WHERE id = $1", [id, ADDENDUM]),
+      ),
+    ).rejects.toMatchObject({ code: "42501" });
+    await expect(
+      withTenant(SUPPLIER, SUPPLIER_ORG, (q) =>
+        q.query(
+          `INSERT INTO clarifications (id, request_id, asked_by_org, question, addendum_id)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [
+            "cccccccc-0000-0000-0000-0000000000a2",
+            REQUEST,
+            SUPPLIER_ORG,
+            "Asked with an addendum attached.",
+            ADDENDUM,
+          ],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "42501" });
+    const { rows } = await admin.query("SELECT addendum_id FROM clarifications WHERE id = $1", [
+      id,
+    ]);
+    expect(rows[0].addendum_id).toBeNull();
   });
 });
