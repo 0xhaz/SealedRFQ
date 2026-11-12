@@ -121,6 +121,48 @@ export async function getDocument(
   return { filename: row.filename, sha256: row.sha256, bytes };
 }
 
+/**
+ * A uuid, so a malformed request id matches nothing instead of becoming a cast error.
+ *
+ * The same stance `withTenant` takes on an organization the user does not belong to: asking about
+ * something that cannot exist is not an error, it is a question whose answer is "nothing".
+ */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** What a listing says about an attachment: enough to name it, and enough to verify its bytes. */
+export type RequestDocument = { id: string; filename: string; sha256: string };
+
+/**
+ * List the documents attached to one request, as far as this user is entitled to see them.
+ *
+ * Note what the WHERE clause does *not* say. There is no `org_id = $2` here, and adding one would
+ * look like tightening and would in fact break the feature: a supplier's attachment carries that
+ * supplier's `org_id`, so filtering on the caller's organization would hide from the buyer exactly
+ * the files they asked for. Entitlement is the policy's job —
+ * `org_id = app.active_org() OR app.owns_request(request_id)` — and this function must not
+ * second-guess it in either direction. A third organization therefore sees an empty list, the same
+ * answer it would get for a request that does not exist, and `test/documents.test.ts` proves it.
+ *
+ * Nothing here decrypts anything. A listing is a listing: the bytes still come through
+ * `getDocument`, one id at a time, through the same policy.
+ */
+export async function documentsForRequest(
+  userId: string,
+  orgId: string,
+  requestId: string,
+): Promise<RequestDocument[]> {
+  if (!UUID.test(requestId)) return [];
+  return withTenant(userId, orgId, async (q) => {
+    const { rows } = await q.query<RequestDocument>(
+      `SELECT id, filename, sha256 FROM documents
+        WHERE request_id = $1
+        ORDER BY created_at, id`,
+      [requestId],
+    );
+    return rows;
+  });
+}
+
 /** Two levels of fan-out, so a directory listing never becomes the index of everything stored. */
 function pathFor(storageKey: string): string {
   return join(root(), storageKey.slice(0, 2), storageKey.slice(2, 4), storageKey);
