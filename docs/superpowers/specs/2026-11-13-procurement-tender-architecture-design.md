@@ -43,7 +43,10 @@ These were settled before design and constrain everything below.
    evaluation and notices live in Postgres with hashes anchored on Arc. This follows the evidence:
    the best-supported blockchain-specific benefit in the record is tamper-evident timestamping, and
    the most criticised design choice in the literature is immutability blocking amendment.
-4. **Concordium extends to qualification credentials** — issuers attesting evidence a supplier
+4. **We own the middle and integrate at the seams.** Not a suite competitor: intake and approvals
+   stay upstream, contracts and invoices stay downstream, and the design only has to avoid
+   foreclosing those connectors. See *Scope* below for the test this implies.
+5. **Concordium extends to qualification credentials** — issuers attesting evidence a supplier
    discloses selectively — and that work comes fourth, after a tender completes end to end. Nothing
    needs qualifying until there is something to qualify for.
 
@@ -55,6 +58,36 @@ Each costs almost nothing now and is expensive to retrofit:
   dispatch, and conflating them is invisible until somebody challenges.
 - **A per-recipient notification ledger.** Needed for addenda regardless of regime.
 - **The deadline as a versioned attribute inside the pack manifest**, not a mutable column.
+
+## Scope, and the test for it
+
+The landing page already states the band: SealedRFQ owns **sourcing, sealed bids and award** and
+**escrow and milestone payment**. Intake and approvals belong to Coupa, Ariba and Tonkean upstream;
+contracts, invoices and spend analytics to Ironclad, ERP and P2P suites downstream.
+
+That band is a moat because it is narrow, and an architecture document is where it quietly stops
+being narrow. So one test governs what this design may contain:
+
+> **In band if the sealed bid or the escrow produces or enforces it. Out of band if it is
+> reporting layered on top afterwards.**
+
+Applied: a document pack is in, because a bid is non-compliant *with* it and the rubric it carries
+is what the evaluator is held to. Qualification is in, because it gates the bid. The record of
+whether escrow was funded and when milestones paid is in, because escrow emits it. Delivery
+quality KPIs, supplier scorecards, contract lifecycle and spend analytics are out — they are
+reporting about work the band does not do, and incumbents already do them better.
+
+### Integration posture
+
+We own the middle and integrate at the two seams, rather than competing with a suite end to end.
+Upstream, an approved requisition from Ariba or Coupa becomes a tender here. Downstream, an award
+and its settlement record hand off to a contract system and an ERP. Architecturally this means two
+things and no more: every object in this spec needs a **stable external identifier** so a suite can
+reference it, and the lifecycle needs **events at the seams** — tender published, award made,
+milestone paid — rather than an assumption that a human drives every transition from our UI.
+
+Nothing in this sub-project builds those connectors. It only avoids designs that would make them
+impossible later.
 
 ## The lifecycle
 
@@ -76,11 +109,20 @@ Five sub-projects. Each gets its own spec and implementation plan.
 | 1 | **Document pack, addenda and clarifications** — this spec | — |
 | 2 | Opening and evaluation — lock/unlock/unseal, two-envelope, scoring lock | 1 |
 | 3 | Award staging — internal decision vs legal act, debrief | 2 |
-| 4 | Qualification pool and Concordium credentials | 1 |
-| 5 | Performance records | 3 |
+| 4 | Qualification to bid — the pool, and Concordium credentials | 1 |
+| 5 | Settlement record — what escrow itself evidences | 3 |
 
 Sub-project 1 blocks everything. 4 can run in parallel with 2 and 3 once 1 exists. 5 needs
 completed cycles and is genuinely last.
+
+Two of these were narrowed by the scope test above. **4 is qualification to bid, not supplier
+lifecycle management** — admission to a pool that gates bidding, and credentials a supplier
+discloses for a tender. Onboarding, category management and periodic re-certification are Ariba
+SLP's job and stay there. **5 is the settlement record, not supplier performance management** —
+whether escrow was funded, whether each milestone was accepted or left to auto-release, and how
+long payment took. That is a byproduct of holding the money, and the research found no incumbent
+registry offers it, because none of them are in the payment path. Delivery quality, defect rates
+and KPI scorecards are not ours.
 
 ---
 
@@ -342,6 +384,10 @@ downloaded" implies in the regimes that require it.
 - **Chunked and resumable upload**, and what a deadline does to an upload still in flight. Deferred
   to sub-project 2, where submission timing becomes load-bearing.
 - **The opening state machine.** Sub-project 2, and it needs a contract change.
+- **Anything the scope test excludes**: supplier lifecycle management, delivery-quality KPIs,
+  contract lifecycle, spend analytics. Not deferred — not ours.
+- **The upstream and downstream connectors themselves.** This spec only keeps them possible, by
+  giving every object a stable external identifier and emitting events at the seams.
 
 ## Testing
 
