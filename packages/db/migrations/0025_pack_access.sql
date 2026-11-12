@@ -172,6 +172,19 @@ CREATE POLICY pack_downloads_buyer_reads ON pack_downloads FOR SELECT USING (
 -- tender whose pack has actually been published can accrue rows at all, so a draft tender's private
 -- log cannot be written into by a stranger who has guessed a document id.
 --
+-- AND THE OTHER HALF OF THAT ASYMMETRY, said in the same breath because the sentence above is the
+-- flattering half: the absence of an UPDATE and a DELETE path is also what makes a forged row
+-- PERMANENT. A padded downloader cannot be removed through this role by anybody, the buyer whose
+-- tender it is included — only by the migration role. So a rival's `org_id` written in through the
+-- anonymous route makes that rival appear, permanently and in the buyer's own view, to hold
+-- documents it never took; and because this list is the addendum notification scope, that is a false
+-- statement about a third party inside the record that decides who an amendment must reach. The
+-- padder needs a request uuid and one valid document id for the same tender, which is exactly what
+-- the public pack page hands out. One-way-ness is a good property against a dishonest buyer and a
+-- bad one against a padder, and both are the same missing policy. The remedy is upstream — rate
+-- limiting at the route, as above — and not an UPDATE path here, which would give the buyer the
+-- pruning this table exists to refuse.
+--
 -- Two alternatives were weighed and rejected. A SECURITY DEFINER function performing the insert
 -- would bypass row-level security altogether and would still have no session to check `org_id`
 -- against, so it buys nothing this policy does not have, while moving the rule out of the policies

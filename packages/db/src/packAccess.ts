@@ -31,6 +31,13 @@ import { PackError } from "./packs.js";
  * application's claim and not the database's finding, and the mitigation is that nothing on that
  * table can be read, altered or removed through this role — only added, and only against a pack
  * that has actually been published.
+ *
+ * Which is also the cost, because it is the same missing policy read the other way round: a forged
+ * downloader is **permanent**. Nobody can take it out through this role — not the buyer whose
+ * tender it is — so a rival padded into this list appears, in the buyer's own view and for good, to
+ * hold documents it never took, inside the record that decides who an addendum must reach. The
+ * answer to that is rate limiting the route, not an UPDATE path here: a buyer that could prune this
+ * log could shrink the set an addendum had to reach and then say it had reached everyone.
  */
 
 /** A uuid, so a malformed id asks about something that cannot exist rather than raising a cast error. */
@@ -348,7 +355,18 @@ function asAcknowledgementError(e: unknown): Error {
       "that version of the pack does not exist, so there is nothing to acknowledge",
     );
   }
-  // 23514 check_violation: an ordinal below 1 past the guard above. A caller bug, not a state.
+  /*
+   * 23514 check_violation: `pack_acknowledgements_ordinal_check`, which no call of this function can
+   * reach, and the arm is kept anyway.
+   *
+   * `assertOrdinal` refuses everything below 1 before the statement runs, and even past that guard
+   * the composite foreign key stands in front of the CHECK for every such value: `pack_versions`
+   * carries its own `ordinal >= 1` (0021), so no version exists at 0 or below for an acknowledgement
+   * to reference, and the refusal would be a 23503 rather than this. The column CHECK is therefore
+   * defence in depth behind two rules, reachable only by a statement written somewhere other than
+   * here. This arm exists so that the day the guard and the column stop mirroring each other — a
+   * looser guard, or a tighter column — the divergence is a sentence rather than a raw SQLSTATE.
+   */
   if (code === "23514") return new PackError("there is no such version of a pack");
   return e as Error;
 }
@@ -370,7 +388,14 @@ function asDownloadError(e: unknown): Error {
   // 23503 foreign_key_violation: `pack_downloads_document_same_request` — the document does not
   // exist, or it belongs to another tender.
   if (code === "23503") return new PackError("no such pack document on that tender");
-  // 23514 check_violation: `pack_downloads_one_downloader` or the token's shape, both guarded above.
+  /*
+   * 23514 check_violation: `pack_downloads_one_downloader` or `pack_downloads_token_opaque`, neither
+   * of which any call of this function can reach — the guards above hold the same two rules, and
+   * `ANON_TOKEN` is the column's pattern character for character. Kept for the reason the
+   * acknowledgement mapper keeps its own: an unreachable arm costs a line, and a guard that drifts
+   * from its column should surface as a refusal rather than as a constraint name. Both constraints
+   * are observed directly by raw-SQL tests, because no call through this function can observe them.
+   */
   if (code === "23514") return new PackError("that download is not recordable as given");
   return e as Error;
 }

@@ -577,6 +577,53 @@ withDb("the rules the grants and the write policies make, not the accessors", ()
     expect(await downloads()).toHaveLength(1);
   });
 
+  /**
+   * The token's shape as the COLUMN holds it, not as `ANON_TOKEN` holds it.
+   *
+   * "refuses a token that is not an opaque identifier" above proves the application guard and
+   * nothing else: all four of its tokens are refused before a statement is ever sent, so that test
+   * passes unchanged with `pack_downloads_token_opaque` dropped. This is the same shielding shape
+   * that was found in the download log's own append-only test, and it matters more here, because the
+   * guard protects only callers who come through `recordDownload` while the column protects the
+   * table. An IP address is the value chosen deliberately: it is the one a route author reaches for,
+   * and the buyer reads this column.
+   */
+  it("refuses a token the application guard would never send", async () => {
+    await expect(
+      withTenant(null, null, (q) =>
+        q.query(
+          "INSERT INTO pack_downloads (request_id, pack_document_id, anon_token) VALUES ($1, $2, $3)",
+          [REQUEST, DOC_A, "192.168.1.1"],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    expect(await downloads()).toEqual([]);
+  });
+
+  /**
+   * And the ordinal's floor as the column holds it, with the same reasoning: "refuses an ordinal that
+   * is not a whole number of at least one" drives `assertOrdinal` and would pass with
+   * `pack_acknowledgements_ordinal_check` dropped.
+   *
+   * The SQLSTATE is the whole assertion, and not incidental. `pack_acknowledgements_version_exists`
+   * stands behind this CHECK for every value below 1 — `pack_versions` carries its own `ordinal >= 1`
+   * from 0021, so no version can exist at 0 to be referenced — and a CHECK is evaluated as the row is
+   * formed while a foreign key fires in an AFTER trigger. So `23514` says the column refused this and
+   * `23503` would say the foreign key did; asserting the code is what makes this test about the
+   * constraint it names rather than about the one standing behind it.
+   */
+  it("refuses an ordinal below one, as the column and not as the guard", async () => {
+    await expect(
+      withTenant(SUPPLIER, SUPPLIER_ORG, (q) =>
+        q.query(
+          "INSERT INTO pack_acknowledgements (request_id, org_id, ordinal) VALUES ($1, $2, 0)",
+          [REQUEST, SUPPLIER_ORG],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    expect(await acks()).toEqual([]);
+  });
+
   /** `at` is the database's clock, not a value a caller supplies: there is no grant to set it. */
   it("refuses the application role any write of the download instant", async () => {
     await expect(
