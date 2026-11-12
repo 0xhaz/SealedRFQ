@@ -1,7 +1,7 @@
 /**
  * How much a change to a published tender matters, which decides what it costs to make.
  *
- * Only `material` mints a new pack version (Task 6): a clarification restates what the pack already
+ * Only `material` mints a new pack version: a clarification restates what the pack already
  * meant, so bids priced against the current root stay valid. `fundamental` is a different tender and
  * is not an addendum at all.
  */
@@ -36,12 +36,20 @@ export const PRIVATE_POLICY: TenderPolicy = {
   requiresExtensionOnLateAnswerDays: null,
 };
 
-// A day is 24 hours of UTC time, not a calendar day: local-time arithmetic would shift the result
-// across a DST change, and a statutory minimum must not depend on the server's timezone.
+// A day is 24 hours of UTC time: an approximation, chosen so the result never depends on the
+// server's timezone. It is not calendar-day arithmetic. Across a fall-back DST change, 30 calendar
+// days is 30x24+1 hours, so this lands an hour short of that, and a minimum is a floor, so short is
+// the unsafe direction. Harmless while `private` declares no minimum; revisit, against the actual
+// rule's definition of a day, when a regime with a real minimum is added.
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The soonest a tender dispatched at `dispatchedAt` may close, or `null` when the policy sets no minimum. */
 export function earliestLawfulDeadline(policy: TenderPolicy, dispatchedAt: Date): Date | null {
+  // Throws rather than returning an Invalid Date, which would compare false against every deadline
+  // and so look lawful. There is no refusal channel in this return type, and a garbage dispatch time
+  // is a caller bug; checkDeadlineMove refuses the same input in its own result type.
+  if (Number.isNaN(dispatchedAt.getTime()))
+    throw new RangeError("dispatchedAt is not a valid date");
   if (policy.minTenderDays === null) return null;
   return new Date(dispatchedAt.getTime() + policy.minTenderDays * DAY_MS);
 }
@@ -66,7 +74,9 @@ export function checkDeadlineMove(
   if (t === f) {
     return { ok: false, reason: "The new deadline is the same instant, so it is not a change." };
   }
-  if (t < f && !policy.allowsEarlierDeadline) {
+  // Unconditional, not gated on `policy.allowsEarlierDeadline`: policies may later be loaded as
+  // data, and a stray `true` there must not be able to shorten a window suppliers planned around.
+  if (t < f) {
     return {
       ok: false,
       reason: "A published deadline cannot move earlier; suppliers have planned around it.",

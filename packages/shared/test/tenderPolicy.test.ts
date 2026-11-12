@@ -55,6 +55,19 @@ describe("tenderPolicy", () => {
     if (!r.ok) expect(r.reason).toMatch(/same|unchanged|not a change/i);
   });
 
+  it("refuses an invalid starting deadline too", () => {
+    expect(checkDeadlineMove(PRIVATE_POLICY, new Date("nope"), LATER).ok).toBe(false);
+  });
+
+  it("refuses an earlier move even if a policy loaded as data claims to allow it", () => {
+    const loose = { ...PRIVATE_POLICY, allowsEarlierDeadline: true } as unknown as TenderPolicy;
+    expect(checkDeadlineMove(loose, LATER, EARLIER).ok).toBe(false);
+  });
+
+  it("throws on an invalid dispatch time rather than returning an Invalid Date", () => {
+    expect(() => earliestLawfulDeadline(example, new Date("nope"))).toThrow(RangeError);
+  });
+
   it("refuses an invalid date rather than letting NaN comparisons pass it", () => {
     expect(checkDeadlineMove(PRIVATE_POLICY, EARLIER, new Date("nope")).ok).toBe(false);
   });
