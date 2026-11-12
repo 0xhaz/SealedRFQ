@@ -24,10 +24,16 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 // Set before the module loads: blobStore() memoises its directory as process configuration.
 process.env.DOCUMENT_DIR = mkdtempSync(join(tmpdir(), "pack-"));
 
-const { PackError, addPackDocument, effectivePackDocuments, packDocumentBytes } = await import(
-  "../src/packs.js"
-);
+const {
+  PackError,
+  addPackDocument,
+  effectivePackDocuments,
+  packDocumentBytes,
+  packVersions,
+  publishPack,
+} = await import("../src/packs.js");
 const { pool, withTenant } = await import("../src/index.js");
+const { PRIVATE_POLICY, buildManifest, manifestRoot } = await import("@sealedrfq/shared");
 
 const admin = new pg.Pool({
   connectionString:
@@ -57,6 +63,39 @@ const spec = {
   bytes: Buffer.from("the specification, version 1"),
 };
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+
+/** Fixed, so a root asserted in one test means the same thing in the next. */
+const DEADLINE = new Date("2026-12-01T12:00:00.000Z");
+const RUBRIC = `0x${"ab".repeat(32)}` as const;
+const publication = { requestId: REQUEST, deadlineAt: DEADLINE, rubricHash: RUBRIC };
+
+/** `buildManifest` hashes every key it is given, so the row id must not travel with the file. */
+const asFiles = (docs: Array<{ filename: string; contentSha256: string; kind: string }>) =>
+  docs.map(({ filename, contentSha256, kind }) => ({
+    filename,
+    contentSha256,
+    kind: kind as "reference" | "returnable" | "process",
+  }));
+
+const rootOver = (
+  files: Array<{ filename: string; contentSha256: string; kind: string }>,
+  deadlineAt: Date = DEADLINE,
+  rubricHash: string = RUBRIC,
+) =>
+  manifestRoot(
+    buildManifest({
+      requestId: REQUEST,
+      ordinal: 1,
+      deadlineAt: deadlineAt.toISOString(),
+      rubricHash,
+      files: asFiles(files),
+    }),
+  );
+
+const versionCount = async () => {
+  const { rows } = await admin.query("SELECT count(*) AS n FROM pack_versions");
+  return Number(rows[0].n);
+};
 
 beforeEach(async () => {
   if (!reachable) return;
@@ -227,8 +266,10 @@ withDb("who may read and write a pack", () => {
   });
 
   it("gives even the owner no way to edit or delete a pack document in place", async () => {
-    // In place is the claim, and the only one. Deleting the whole request cascades these rows away,
-    // which is deleting the tender rather than revising what a bid answered.
+    // In place is the claim, and the only one. While the pack is unpublished, deleting the whole
+    // request cascades these rows away — that is deleting a draft rather than revising what a bid
+    // answered. Once it is published, 0022 refuses even that; the two tests at the end of this
+    // file are the pair.
     const added = await addPackDocument(BUYER, ORG, spec);
     await withTenant(BUYER, ORG, async (q) => {
       // No UPDATE or DELETE policy and no such grant, so either the statement is refused or it
@@ -292,5 +333,183 @@ withDb("the hash the manifest will be built from", () => {
     const store = localBlobStore(process.env.DOCUMENT_DIR as string);
     await store.put(added.contentSha256, Buffer.from("not the specification"));
     await expect(packDocumentBytes(BUYER, ORG, added.id)).rejects.toThrow(PackError);
+  });
+});
+
+/**
+ * Publishing a pack: the moment the documents, the deadline and the rubric stop being three
+ * editable things and become one committed thing with one identity.
+ *
+ * Every later comparison in this system is against that identity — "is this the version you
+ * priced?", what an addendum changed, what an award was decided on — so these tests are about the
+ * root being a function of exactly what was published, and about publication happening once.
+ */
+withDb("publishing a pack", () => {
+  it("mints ordinal 1 with a root over the effective documents", async () => {
+    const v1 = await addPackDocument(BUYER, ORG, spec);
+    const v2 = await addPackDocument(BUYER, ORG, {
+      ...spec,
+      bytes: Buffer.from("the specification, version 2"),
+      supersedes: v1.id,
+    });
+    await addPackDocument(BUYER, ORG, { ...spec, filename: "annex.pdf" });
+
+    const published = await publishPack(BUYER, ORG, publication);
+    expect(published.ordinal).toBe(1);
+
+    const effective = await effectivePackDocuments(BUYER, ORG, REQUEST);
+    expect(published.manifestRoot).toBe(rootOver(effective));
+
+    // And "effective" is load-bearing: a root that still covered the replaced version would make
+    // every bid priced against the current pack look like it answered something else.
+    const withSuperseded = rootOver([
+      ...effective,
+      { filename: "spec.pdf", contentSha256: v1.contentSha256, kind: "reference" },
+    ]);
+    expect(published.manifestRoot).not.toBe(withSuperseded);
+    expect(effective.map((f) => f.id)).toContain(v2.id);
+
+    await expect(packVersions(BUYER, ORG, REQUEST)).resolves.toEqual([
+      {
+        ordinal: 1,
+        manifestRoot: published.manifestRoot,
+        deadlineAt: DEADLINE,
+        rubricHash: RUBRIC,
+        publishedAt: expect.any(Date),
+      },
+    ]);
+  });
+
+  it("refuses to publish a pack with no documents", async () => {
+    // The pack is the legal object; an empty one is a tender nobody can bid against, and its root
+    // would commit to no documents at all — which a later addendum could quietly fill in.
+    await expect(
+      publishPack(BUYER, ORG, { ...publication, requestId: OTHER_REQUEST }),
+    ).rejects.toThrow(PackError);
+    expect(await versionCount()).toBe(0);
+  });
+
+  it("refuses to publish the same request twice", async () => {
+    // Re-publishing is what an addendum is for; a second ordinal 1 would orphan the first root,
+    // and a bid citing it would be unanswerable.
+    await addPackDocument(BUYER, ORG, spec);
+    await publishPack(BUYER, ORG, publication);
+    await expect(publishPack(BUYER, ORG, publication)).rejects.toThrow(PackError);
+    expect(await versionCount()).toBe(1);
+  });
+
+  it("includes the deadline and rubric in the root", async () => {
+    // Two packs with identical files and different deadlines are different packs, and the same
+    // files scored under a different rubric are a different thing to bid on.
+    //
+    // The version row is removed through the privileged pool between publications. That is the one
+    // way to publish the same files twice: the application has no route to it, which is the
+    // previous test, and this test is about the hash rather than about who may mint it.
+    await addPackDocument(BUYER, ORG, spec);
+    const first = await publishPack(BUYER, ORG, publication);
+
+    const later = new Date(DEADLINE.getTime() + 24 * 60 * 60 * 1000);
+    await admin.query("DELETE FROM pack_versions");
+    const byDeadline = await publishPack(BUYER, ORG, { ...publication, deadlineAt: later });
+    expect(byDeadline.manifestRoot).not.toBe(first.manifestRoot);
+
+    const otherRubric = `0x${"cd".repeat(32)}` as const;
+    await admin.query("DELETE FROM pack_versions");
+    const byRubric = await publishPack(BUYER, ORG, { ...publication, rubricHash: otherRubric });
+    expect(byRubric.manifestRoot).not.toBe(first.manifestRoot);
+
+    // And it is the parts, not the occasion: the same files, deadline and rubric hash again.
+    await admin.query("DELETE FROM pack_versions");
+    const again = await publishPack(BUYER, ORG, publication);
+    expect(again.manifestRoot).toBe(first.manifestRoot);
+  });
+
+  it("refuses a caller who does not own the request", async () => {
+    await addPackDocument(BUYER, ORG, spec);
+    await expect(publishPack(STRANGER, STRANGER_ORG, publication)).rejects.toThrow(PackError);
+    // Being invited is permission to read the pack and to bid against it, never to publish it.
+    await expect(publishPack(SUPPLIER, SUPPLIER_ORG, publication)).rejects.toThrow(PackError);
+    // Through the privileged pool: under RLS an unwritten row and a hidden row look the same.
+    expect(await versionCount()).toBe(0);
+  });
+
+  it("honours a policy minimum, and imposes none under the private policy", async () => {
+    // `earliestLawfulDeadline` is null for `private`, so the floor is a no-op today and the hook a
+    // regulated regime uses tomorrow. A function no caller consumes is a function that rots.
+    await addPackDocument(BUYER, ORG, spec);
+    const TOMORROW = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const regulated = { ...PRIVATE_POLICY, id: "example", minTenderDays: 30 };
+    await expect(
+      publishPack(BUYER, ORG, { ...publication, deadlineAt: TOMORROW }, regulated),
+    ).rejects.toThrow(PackError);
+    expect(await versionCount()).toBe(0);
+    await expect(
+      publishPack(BUYER, ORG, { ...publication, deadlineAt: TOMORROW }),
+    ).resolves.toBeTruthy();
+  });
+
+  it("refuses a deadline that is not a date, rather than treating it as lawful", async () => {
+    // An Invalid Date compares false against every bound, so a deadline that reached the policy
+    // check unvalidated would pass under every regime there will ever be. It is also the input
+    // most likely to arrive from a form, which is why it is refused here and not thrown.
+    await addPackDocument(BUYER, ORG, spec);
+    const regulated = { ...PRIVATE_POLICY, id: "example", minTenderDays: 30 };
+    await expect(
+      publishPack(BUYER, ORG, { ...publication, deadlineAt: new Date("not a date") }, regulated),
+    ).rejects.toThrow(PackError);
+    expect(await versionCount()).toBe(0);
+  });
+
+  it("shows an invited supplier the published version and an uninvited organisation nothing", async () => {
+    // The root is what a bid cites, so a supplier who cannot read it cannot prove what it priced.
+    await addPackDocument(BUYER, ORG, spec);
+    const published = await publishPack(BUYER, ORG, publication);
+    const seen = await packVersions(SUPPLIER, SUPPLIER_ORG, REQUEST);
+    expect(seen.map((v) => v.manifestRoot)).toEqual([published.manifestRoot]);
+    expect(await packVersions(STRANGER, STRANGER_ORG, REQUEST)).toEqual([]);
+  });
+});
+
+/**
+ * Publication is also the state that decides whether a tender may be deleted.
+ *
+ * 0021 left this open and said so: both pack tables cascade on `request_id`, `requests_owner_write`
+ * is FOR ALL, and the application role holds DELETE on `requests`, so one statement by the owner
+ * took the tender, every version of every document, and the roots bids were priced against. Before
+ * publication that is housekeeping on the buyer's own draft. After it, the root is a representation
+ * made to other organisations, and deleting it makes a bid unverifiable after the fact — which is
+ * the dispute the pack exists to settle. 0022 draws the line at the version row.
+ */
+withDb("deleting a tender once its pack is published", () => {
+  const deleteRequest = (requestId: string) =>
+    withTenant(BUYER, ORG, (q) => q.query("DELETE FROM requests WHERE id = $1", [requestId]));
+
+  it("refuses to delete a request whose pack has been published", async () => {
+    await addPackDocument(BUYER, ORG, spec);
+    await publishPack(BUYER, ORG, publication);
+    // The policy permits the statement — the owner may delete its own request — and the foreign
+    // key refuses it. Asserted as a rejection because the referential check aborts the whole
+    // statement, so the cascade to pack_documents is rolled back with it.
+    await expect(deleteRequest(REQUEST)).rejects.toThrow();
+    const { rows } = await admin.query(
+      `SELECT (SELECT count(*) FROM requests WHERE id = $1) AS requests,
+              (SELECT count(*) FROM pack_versions WHERE request_id = $1) AS versions,
+              (SELECT count(*) FROM pack_documents WHERE request_id = $1) AS documents`,
+      [REQUEST],
+    );
+    expect(rows[0]).toEqual({ requests: "1", versions: "1", documents: "1" });
+  });
+
+  it("still lets an unpublished tender be deleted, taking its draft pack with it", async () => {
+    // The other half of the decision, and the reason it is not simply "packs are permanent": a
+    // draft nobody has been shown has to stay cheap to throw away.
+    await addPackDocument(BUYER, ORG, { ...spec, requestId: OTHER_REQUEST });
+    await deleteRequest(OTHER_REQUEST);
+    const { rows } = await admin.query(
+      `SELECT (SELECT count(*) FROM requests WHERE id = $1) AS requests,
+              (SELECT count(*) FROM pack_documents WHERE request_id = $1) AS documents`,
+      [OTHER_REQUEST],
+    );
+    expect(rows[0]).toEqual({ requests: "0", documents: "0" });
   });
 });

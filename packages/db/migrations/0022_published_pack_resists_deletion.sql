@@ -1,0 +1,47 @@
+-- A published pack cannot be deleted by deleting its tender. An unpublished one still can.
+--
+-- 0021 left this question open and named where it belonged: the migration that introduces
+-- publication as a state, because until then there is nothing in the schema that tells a draft
+-- apart from a published tender. There is now, and it is exactly the right discriminator — a row
+-- in `pack_versions` exists only because somebody published, so "has a version" *is* "is
+-- published". No flag to keep in step with anything.
+--
+-- What was true before this file: `pack_documents.request_id` and `pack_versions.request_id` both
+-- cascaded, `requests_owner_write` is FOR ALL, and `sealedrfq_app` holds DELETE on `requests`. So
+-- one `DELETE FROM requests` by a member of the owning organisation removed the tender, every
+-- version of every document in its pack, and the roots a supplier's bid was priced against — with
+-- no row left anywhere saying a tender had ever been there.
+--
+-- Why it should not: before publication the pack is the buyer's own draft and nobody has relied on
+-- it, so throwing it away is housekeeping and must stay cheap. Publication is the moment the pack
+-- becomes a representation made to other organisations: suppliers are invited against it, bids are
+-- priced against its root, and `matchManifest` answers "which version did you price?" by comparing
+-- a presented root with the published ones. A buyer who can delete the roots can make a bid
+-- unverifiable after the fact, which is the dispute the whole table was built to settle. Deleting
+-- the evidence of what you asked for is not the same act as withdrawing a tender, and the tender
+-- being over is no reason to allow it — a closed tender is when the question gets asked.
+--
+-- RESTRICT rather than a trigger because this is a statement about rows, and a foreign key is the
+-- form Postgres checks without any help from the application: the referential check bypasses
+-- row-level security, so a published version blocks the delete whether or not the deleting session
+-- can see it. RESTRICT rather than NO ACTION so it is immediate and not deferrable, and so it
+-- cannot be sidestepped by a BEFORE trigger that clears the referencing rows first.
+--
+-- Only `pack_versions` needs it. The cascade from `pack_documents` stays, and that is deliberate:
+-- a draft's documents still go when the draft goes, and once a version exists the RESTRICT aborts
+-- the whole statement, so the documents of a published pack are carried along by the same refusal.
+--
+-- The scope of the claim, stated plainly: this stops `DELETE FROM requests`, which is the only
+-- route the application role has to these rows. It is not a claim that the rows are
+-- indestructible. `pack_versions.org_id` still cascades from `organizations`, which is unreachable
+-- from the application today — `organizations` has no DELETE policy at all — but would become
+-- reachable the day one is added, and that migration owns the question for itself. The migration
+-- role owns these tables and can do as it likes; that is what a migration role is.
+--
+-- No grants here: no new table and no new column, so there is nothing 0002's blanket grant could
+-- have missed. The constraint takes `requests` DELETE away from nobody; it refuses one statement
+-- on evidence in another table.
+
+ALTER TABLE pack_versions DROP CONSTRAINT pack_versions_request_id_fkey;
+ALTER TABLE pack_versions ADD CONSTRAINT pack_versions_request_id_fkey
+  FOREIGN KEY (request_id) REFERENCES requests(id) ON DELETE RESTRICT;
