@@ -1,11 +1,17 @@
 import {
+  type AnalysisSource,
   type VerifiedAnalysis,
   type VerifiedStatement,
   describeRejection,
   requestAnalysis,
   sourcesFromResponses,
 } from "@/lib/v2/copilot";
+import {
+  type UnreadableDocument,
+  analysisSourcesFromDocuments,
+} from "@/lib/v2/documentText";
 import { requireOrg } from "@/lib/v2/tenant";
+import { documentsForRequest, getDocument } from "@sealedrfq/db/documents";
 import { getRequest, responsesFor } from "@sealedrfq/db/workspace";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -72,8 +78,26 @@ export default async function AnalysisPage({
   }
 
   const responses = await responsesFor(userId, orgId, request.id);
-  const sources = sourcesFromResponses(responses);
+  const answerSources = sourcesFromResponses(responses);
+  // Listed on every load, which is one indexed query. Opening them is not: decrypting every
+  // attachment and running a PDF parser over it to draw a table would make looking at this page
+  // cost as much as using it, so that waits for the button.
+  const documents = await documentsForRequest(userId, orgId, request.id);
   const run = (Array.isArray(sp.run) ? sp.run[0] : sp.run) === "1";
+
+  let documentSources: AnalysisSource[] = [];
+  let unreadable: UnreadableDocument[] = [];
+  if (run) {
+    ({ sources: documentSources, unreadable } = await analysisSourcesFromDocuments(
+      documents,
+      (id) => getDocument(userId, orgId, id),
+    ));
+  }
+  // Answers first, then documents, so an answer's alias does not move when an attachment turns out
+  // to be unreadable. A document whose text was never recovered is not in here at all: it would
+  // otherwise reach the model under an alias and be able to accept any citation, which is the
+  // fabrication the citation gates exist to catch.
+  const sources = [...answerSources, ...documentSources];
   const result = run
     ? await requestAnalysis({ rfiId: request.id, title: request.title, sources })
     : null;
@@ -103,47 +127,79 @@ export default async function AnalysisPage({
           )}
 
           {result?.status === "ok" ? (
-            <Analysis analysis={result.analysis} />
+            <>
+              <Analysis analysis={result.analysis} />
+              <WhatWasRead sources={sources} unreadable={unreadable} />
+            </>
           ) : (
             <div className="panel">
               <div className="head">
                 Run the copilot
-                <span className="hint">
-                  {sources.length === 1 ? "1 answer" : `${sources.length} answers`} to read
-                </span>
+                <span className="hint">{countOf(answerSources.length, documents.length)}</span>
               </div>
               <div className="note" style={{ margin: "0 20px 14px" }}>
-                {sources.length === 0
-                  ? "Nobody has answered this RFI yet, so there is nothing to read. Invited suppliers see it in their own organisation."
-                  : "This sends the full text of every answer below to Anthropic’s API in one request, over TLS, and nothing else: not the suppliers’ names, not the filenames, not your organisation. The model sees them as S1, S2 and so on. The text is not logged and not written to disk. Each run is a fresh model call, because no analysis is kept."}
+                {answerSources.length === 0 && documents.length === 0
+                  ? "Nobody has answered this RFI and nothing is attached to it, so there is nothing to read. Invited suppliers see it in their own organisation."
+                  : "This sends the full text of every answer below, and of every attached document whose text can be read, to Anthropic’s API in one request, over TLS. It sends nothing else: not the suppliers’ names, not the filenames, not your organisation. Each source is seen as S1, S2 and so on. The text is not logged and not written to disk. Each run is a fresh model call, because no analysis is kept."}
               </div>
-              {sources.length > 0 && (
+              {documents.length > 0 && (
+                /* The one disclosure a buyer cannot be allowed to infer. An answer was written to
+                   be read by this buyer; an attached quotation was not necessarily written to be
+                   read by anyone else, and is far more likely to carry a third party's or a
+                   person's details. It is said here, before the button, in these words. */
+                <div className="note warn">
+                  <p className="prose-p">
+                    Attached documents are included. A supplier&rsquo;s own file may hold names,
+                    contact details, sub-contractors and prices nobody vetted for this purpose, and
+                    all of its text is sent. Nothing here can read a name out of a letterhead and
+                    strip it. If a document should not leave this machine, detach it before running
+                    this.
+                  </p>
+                </div>
+              )}
+              {(answerSources.length > 0 || documents.length > 0) && (
                 <>
                   <table className="ledger">
                     <thead>
                       <tr>
-                        <th>Answer from</th>
+                        <th>Source</th>
                         <th>Length</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {sources.map((s, i) => (
+                      {answerSources.map((s, i) => (
                         <tr key={s.id}>
                           <td>
                             <b>{s.label}</b>{" "}
-                            <span className="muted mono-sm">sent as S{i + 1}</span>
+                            <span className="muted mono-sm">answer, sent as S{i + 1}</span>
                           </td>
                           <td className="mono-sm">{s.text.length} characters</td>
                         </tr>
                       ))}
+                      {documents.map((d) => (
+                        <tr key={d.id}>
+                          <td>
+                            <b>{d.filename.trim() || "an attachment with no name"}</b>{" "}
+                            <span className="muted mono-sm">document</span>
+                          </td>
+                          <td className="mono-sm">read when you run this</td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
+                  {documents.length > 0 && (
+                    <div className="note" style={{ margin: "14px 20px 0" }}>
+                      Documents are opened only when you press the button, and only PDFs with a text
+                      layer and plain text files can be read. A scan, an image or a format this
+                      cannot open is left out and named afterwards, never guessed at.
+                    </div>
+                  )}
                   {/* A form, not a link: a link gets prefetched, and a prefetch here would spend
                       money on a model call nobody asked for. */}
                   <form method="get" style={{ padding: "14px 20px 18px" }}>
                     <input type="hidden" name="run" value="1" />
                     <button className="btn btn-primary" type="submit">
-                      Read the answers and draft an RFQ
+                      Read the sources and draft an RFQ
                     </button>
                   </form>
                 </>
@@ -348,6 +404,75 @@ function Removals({ analysis }: { analysis: VerifiedAnalysis }) {
       )}
     </div>
   );
+}
+
+/**
+ * What was actually read, and what was not.
+ *
+ * The analysis above is only as good as its corpus, and the corpus is no longer "the answers" — it
+ * is the answers plus whichever attachments turned out to be readable. A buyer who cannot see which
+ * documents were left out would read a partial analysis as a complete one, and the documents most
+ * likely to be left out are scans, which are also the ones most likely to be a signed quotation.
+ */
+function WhatWasRead({
+  sources,
+  unreadable,
+}: {
+  sources: AnalysisSource[];
+  unreadable: UnreadableDocument[];
+}) {
+  return (
+    <div className="panel">
+      <div className="head">
+        What was read
+        <span className="hint">{countOf(sources.filter((s) => s.kind === "response").length, sources.filter((s) => s.kind === "document").length)}</span>
+      </div>
+      <table className="ledger">
+        <thead>
+          <tr>
+            <th>Source</th>
+            <th>Sent as</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sources.map((s, i) => (
+            <tr key={s.id}>
+              <td>
+                <b>{s.label}</b>{" "}
+                <span className="muted mono-sm">{s.kind === "document" ? "document" : "answer"}</span>
+              </td>
+              <td className="mono-sm">
+                S{i + 1} &middot; {s.text.length} characters
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {unreadable.length > 0 && (
+        <div className="note warn">
+          <p className="prose-p">
+            {unreadable.length === 1
+              ? "One attached document could not be read, so it was not sent and nothing above is based on it:"
+              : `${unreadable.length} attached documents could not be read, so they were not sent and nothing above is based on them:`}
+          </p>
+          <ul>
+            {unreadable.map((u) => (
+              <li key={u.id}>
+                <b>{u.label}</b> &mdash; {u.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** "3 answers and 1 document to read", without the plurals going wrong at one of anything. */
+function countOf(answers: number, documents: number): string {
+  const parts = [`${answers} ${answers === 1 ? "answer" : "answers"}`];
+  if (documents > 0) parts.push(`${documents} ${documents === 1 ? "document" : "documents"}`);
+  return `${parts.join(" and ")} to read`;
 }
 
 const aOrAn = (type: string) => (/^[AEIOU]/.test(type) ? "an" : "a");

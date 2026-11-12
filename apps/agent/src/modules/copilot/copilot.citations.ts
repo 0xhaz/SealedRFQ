@@ -101,6 +101,58 @@ export function aliasSources(sources: CopilotSource[]): AliasedSource[] {
 }
 
 /**
+ * Legal forms, so "Nordkap Components AS" also guards the stem "Nordkap Components".
+ *
+ * Stripped only when what is left still has two words in it. A one-word stem is where the false
+ * positives live — a supplier called "Cable AS" would otherwise make "cable lead times run to
+ * twelve weeks" an unsayable finding — and the full label still covers that name being written out.
+ */
+const LEGAL_FORM =
+  /[\s,]+(?:a\/s|aps|ab|ag|as|bhd|bv|co|corp|gmbh|inc|kft|kg|limited|llc|llp|lp|ltd|nv|oy|oyj|plc|pte|pty|sa|sarl|sas|sdn|sl|spa|srl)\.?$/i;
+
+/** Shorter than this, a label is a word rather than a name, and would match prose by accident. */
+const MIN_IDENTITY_LENGTH = 3;
+
+const escapeForRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function identityForms(label: string): string[] {
+  const full = normaliseText(label);
+  const forms = full.length >= MIN_IDENTITY_LENGTH ? [full] : [];
+  const stem = normaliseText(full.replace(LEGAL_FORM, ""));
+  if (stem !== full && stem.includes(" ") && stem.length >= MIN_IDENTITY_LENGTH) forms.push(stem);
+  return forms;
+}
+
+/**
+ * Whether a sentence names one of the sources by its real-world name.
+ *
+ * The alias scheme was the whole of this gate while the corpus was response bodies: the model was
+ * never told who wrote which one, so it could not prefer a name it did not have. A document breaks
+ * that. A supplier's quotation carries their name in its letterhead, their footer and their email
+ * address, so the text itself hands the model the identity the aliases withheld — and "the two
+ * strongest answers came from Nordkap" is a recommendation no key scan and no alias regex catches.
+ *
+ * So the labels, which never leave the agent, are checked against the prose the model sent back.
+ * Matching is on whole words of the normalised text and never on fragments, because a finding
+ * dropped for a false positive is a finding the buyer does not get.
+ *
+ * This does not stop a model describing a respondent without naming one; nothing can. It stops the
+ * output being useful for picking one.
+ */
+export function namesASource(statement: string, aliased: AliasedSource[]): boolean {
+  const haystack = normaliseText(statement);
+  for (const { source } of aliased) {
+    for (const needle of identityForms(source.label)) {
+      // Not \b: a label may end in a bracket or a dot, where \b means the opposite of what is
+      // wanted. Alphanumeric neighbours are what must be excluded, so they are, explicitly.
+      const bounded = new RegExp(`(^|[^a-z0-9])${escapeForRegExp(needle)}([^a-z0-9]|$)`);
+      if (bounded.test(haystack)) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Resolve one citation, or say why it could not be.
  *
  * Never throws and never guesses a source: an alias that was not supplied is a fabrication, not a

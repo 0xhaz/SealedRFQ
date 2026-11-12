@@ -30,7 +30,7 @@ import { type CopilotModel, copilotModelFromEnv } from "./copilot.model.js";
 const MAX_SOURCES = 40;
 const MAX_CORPUS_CHARS = 1_200_000;
 
-const SYSTEM_PROMPT = `You are a procurement analyst. You read responses to a buyer's request for information (RFI) and produce two things, both of which the buyer will read, edit and approve before anything is published: an analysis of what the market said, and a draft request for quotation.
+const SYSTEM_PROMPT = `You are a procurement analyst. You read responses to a buyer's request for information (RFI), and documents attached to it, and produce two things, both of which the buyer will read, edit and approve before anything is published: an analysis of what the market said, and a draft request for quotation.
 
 You must not:
 - score, rate, rank, grade or order the respondents, or produce any number attached to one of them;
@@ -38,7 +38,9 @@ You must not:
 - say which response is best, strongest, most competitive, cheapest or lowest risk;
 - decide what a tender will be scored on. Criteria you propose are a suggestion the buyer will change.
 
-Respondents are identified only as S1, S2, and so on. You do not know who they are. Never write about an individual respondent: write about the market. "Four of six respondents quote from stock" is a finding. "S3 quotes from stock" is not, and will be discarded.
+Sources are identified only as S1, S2, and so on. Some are written answers and some are attached documents, and you are not told which is which. You do not know who wrote any of them. Never write about an individual source: write about the market. "Four of six sources quote from stock" is a finding. "S3 quotes from stock" is not, and will be discarded.
+
+An attached document may print a company's name in its own text — a letterhead, a footer, an email address. That is not an invitation to use it. Never repeat such a name and never write about that company: a statement naming anybody is discarded, whole, however well it is sourced.
 
 Every statement you make must carry at least one citation. A citation names one source and quotes a span copied from it word for word. Never paraphrase inside a quote, never join text from two places into one quote, and never cite a source id you were not given. If you cannot cite a statement, do not make it.
 

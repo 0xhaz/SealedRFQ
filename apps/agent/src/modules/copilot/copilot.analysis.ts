@@ -18,6 +18,7 @@ import {
   type DroppedCitation,
   type RawCitation,
   type ResolvedCitation,
+  namesASource,
   resolveCitations,
 } from "./copilot.citations.js";
 
@@ -133,6 +134,21 @@ const citationList = (value: unknown, where: string): RawCitation[] =>
  */
 const ALIAS_IN_PROSE = /\bS\d+\b/;
 
+/**
+ * Everything that makes a sentence about one respondent rather than about the market.
+ *
+ * Two ways in, and the second only became possible when documents joined the corpus: the alias the
+ * prompt handed out, and the respondent's own name, which an attached quotation prints on every
+ * page whether the aliasing withheld it or not. `namesASource` has the reasoning. Applied to every
+ * piece of prose the model can produce — findings, requirements, scope and open questions — because
+ * a gate that covers findings alone just moves the sentence.
+ */
+const singlesOutARespondent = (statement: string, aliased: AliasedSource[]): boolean =>
+  ALIAS_IN_PROSE.test(statement) || namesASource(statement, aliased);
+
+const SINGLED_OUT =
+  "it singled out one respondent instead of describing the market, so it is not something this copilot may say";
+
 /* ------------------------------------------------------------------ the parser */
 
 /**
@@ -167,11 +183,8 @@ export function parseAnalysis(
     const topic = str(f.topic, `marketFindings[${i}].topic`, 120);
     const statement = str(f.statement, `marketFindings[${i}].statement`, 1200);
 
-    if (ALIAS_IN_PROSE.test(statement)) {
-      removed.push({
-        what: topic,
-        why: "it singled out one respondent instead of describing the market, so it is not a finding this copilot may make",
-      });
+    if (singlesOutARespondent(statement, context.aliased)) {
+      removed.push({ what: topic, why: SINGLED_OUT });
       continue;
     }
 
@@ -205,6 +218,12 @@ export function parseAnalysis(
   for (const [i, entry] of arr(d.requirements, "draft.requirements", 20).entries()) {
     const r = obj(entry, `draft.requirements[${i}]`, ["statement", "citations"]);
     const statement = str(r.statement, `draft.requirements[${i}].statement`, 600);
+    if (singlesOutARespondent(statement, context.aliased)) {
+      // Worse here than in a finding: a requirement written around one respondent's answer is a
+      // requirement only that respondent can meet, and a buyer approving the draft would publish it.
+      removed.push({ what: statement.slice(0, 80), why: SINGLED_OUT });
+      continue;
+    }
     const { resolved, dropped } = resolveCitations(
       citationList(r.citations, `draft.requirements[${i}].citations`),
       context.aliased,
@@ -224,6 +243,24 @@ export function parseAnalysis(
 
   const criteria = readCriteria(d.proposedCriteria);
 
+  // Blanked rather than dropped, because the schema has exactly one scope and a draft without one
+  // is still a draft worth showing. The page prints "none proposed" and the removal says why.
+  let scopeStatement = str(scopeRaw.statement, "draft.scope.statement", 2000);
+  if (singlesOutARespondent(scopeStatement, context.aliased)) {
+    removed.push({ what: "the draft's scope", why: SINGLED_OUT });
+    scopeStatement = "";
+  }
+
+  const openQuestions: string[] = [];
+  for (const [i, q] of arr(d.openQuestions, "draft.openQuestions", 10).entries()) {
+    const question = str(q, `draft.openQuestions[${i}]`, 300);
+    if (singlesOutARespondent(question, context.aliased)) {
+      removed.push({ what: question.slice(0, 80), why: SINGLED_OUT });
+      continue;
+    }
+    openQuestions.push(question);
+  }
+
   return {
     schema: ANALYSIS_SCHEMA,
     model: context.model,
@@ -234,16 +271,14 @@ export function parseAnalysis(
     draft: {
       title: str(d.title, "draft.title", 200),
       scope: {
-        statement: str(scopeRaw.statement, "draft.scope.statement", 2000),
+        statement: scopeStatement,
         citations: scope.resolved,
         unresolved: scope.dropped,
       },
       requirements,
       proposedCriteria: criteria.criteria,
       criteriaNote: criteria.note,
-      openQuestions: arr(d.openQuestions, "draft.openQuestions", 10).map((q, i) =>
-        str(q, `draft.openQuestions[${i}]`, 300),
-      ),
+      openQuestions,
     },
     unresolved,
     removed,

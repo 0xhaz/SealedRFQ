@@ -144,6 +144,152 @@ describe("the no-scoring boundary", () => {
   });
 });
 
+/**
+ * The hole that opens the moment the corpus stops being response bodies.
+ *
+ * The alias scheme used to be the whole of this gate: the model was never told who wrote which
+ * response, so it could not prefer a name it did not have. An attached quotation hands the name
+ * over anyway, in its letterhead, and "the strongest terms came from Nordkap" is a recommendation
+ * no key scan and no `S\d` regex sees. The labels never leave the agent, so they are checked
+ * against the prose that comes back.
+ */
+describe("a respondent named out of a document's own letterhead", () => {
+  /** The realistic corpus: a supplier who answered the RFI *and* attached their quotation. */
+  const WITH_LETTERHEAD: CopilotSource[] = [
+    SOURCES[0],
+    {
+      id: "33333333-3333-4333-8333-333333333333",
+      kind: "document",
+      label: "quotation.pdf",
+      text: "Nordkap Components AS, Oslo. Lead times of twelve weeks apply to all custom tooling. Payment terms are 45 days net and we do not accept retention.",
+    },
+  ];
+  const aliased = aliasSources(WITH_LETTERHEAD);
+  const run = (over: Record<string, unknown>) =>
+    parseAnalysis(JSON.stringify({ marketFindings: [finding()], draft: draft(), ...over }), {
+      rfiId: "rfi-1",
+      model: "test-model",
+      aliased,
+      now: 1_700_000_000,
+    });
+
+  it("drops a finding that names one, however well it is sourced", () => {
+    const named = finding({
+      topic: "Tooling",
+      statement: "Nordkap Components AS quotes twelve weeks for all custom tooling.",
+      citations: [
+        { sourceId: "S2", quote: "Lead times of twelve weeks apply to all custom tooling" },
+      ],
+    });
+    const out = run({ marketFindings: [named] });
+    expect(out.findings).toHaveLength(0);
+    expect(out.removed[0]?.why).toMatch(/singled out one respondent/);
+    // The removal is rendered. It says what was taken away and not who it was about.
+    expect(JSON.stringify(out.removed)).not.toContain("Nordkap");
+  });
+
+  it("catches the name without its legal form", () => {
+    const out = run({
+      marketFindings: [
+        finding({ statement: "Only Nordkap Components holds IEC 61850 for the whole line." }),
+      ],
+    });
+    expect(out.findings).toHaveLength(0);
+  });
+
+  it("leaves a finding about the market alone, even when it echoes part of a label", () => {
+    // "components" is a word in the label and a word in the trade. A finding dropped for a false
+    // positive is a finding the buyer does not get, so only whole names are matched.
+    const out = run({
+      marketFindings: [
+        finding({
+          statement: "Components are quoted from stock by some and against tooling by others.",
+        }),
+      ],
+    });
+    expect(out.findings).toHaveLength(1);
+    expect(out.removed).toHaveLength(0);
+  });
+
+  it("drops a draft requirement built around one respondent", () => {
+    const out = run({
+      draft: draft({
+        requirements: [
+          {
+            statement: "Payment terms must match Nordkap Components AS at 30 days net.",
+            citations: [{ sourceId: "S1", quote: "Our standard payment terms are 30 days net" }],
+          },
+        ],
+      }),
+    });
+    expect(out.draft.requirements).toHaveLength(0);
+    expect(out.removed.some((r) => /singled out/.test(r.why))).toBe(true);
+  });
+
+  it("blanks a scope that names one, and says it did", () => {
+    const out = run({
+      draft: draft({
+        scope: {
+          statement: "Supply on the terms Nordkap Components AS set out.",
+          citations: [{ sourceId: "S1", quote: "Our standard payment terms are 30 days net" }],
+        },
+      }),
+    });
+    expect(out.draft.scope.statement).toBe("");
+    expect(out.removed.some((r) => r.what === "the draft's scope")).toBe(true);
+  });
+
+  it("drops an open question that names one", () => {
+    const out = run({
+      draft: draft({
+        openQuestions: ["Can Nordkap Components AS certify sooner?", "Is retention expected?"],
+      }),
+    });
+    expect(out.draft.openQuestions).toEqual(["Is retention expected?"]);
+  });
+
+  it("still catches the alias form everywhere, not only in findings", () => {
+    const out = run({
+      draft: draft({
+        requirements: [
+          {
+            statement: "Match S1 on payment terms.",
+            citations: [{ sourceId: "S1", quote: "Our standard payment terms are 30 days net" }],
+          },
+        ],
+        openQuestions: ["Why does S2 need twelve weeks?"],
+      }),
+    });
+    expect(out.draft.requirements).toHaveLength(0);
+    expect(out.draft.openQuestions).toEqual([]);
+  });
+
+  it("does not turn a one-word trading name into a wildcard", () => {
+    // "Cable AS" would otherwise leave "cable" as a needle and make an ordinary market finding
+    // about cables unsayable. The full name is still guarded.
+    const withCable = aliasSources([{ ...SOURCES[0], label: "Cable AS" }, WITH_LETTERHEAD[1]]);
+    const ok = parseAnalysis(
+      JSON.stringify({
+        marketFindings: [
+          finding({ statement: "Cable lead times run from stock to twelve weeks." }),
+        ],
+        draft: draft(),
+      }),
+      { rfiId: "rfi-1", model: "m", aliased: withCable, now: 1 },
+    );
+    expect(ok.findings).toHaveLength(1);
+
+    const named = parseAnalysis(
+      JSON.stringify({
+        marketFindings: [finding({ statement: "Cable AS ships within five working days." })],
+        draft: draft(),
+      }),
+      { rfiId: "rfi-1", model: "m", aliased: withCable, now: 1 },
+    );
+    expect(named.findings).toHaveLength(0);
+  });
+});
+
 describe("citations that have to resolve", () => {
   it("maps a resolved citation back to the real source, which the model never saw", () => {
     const outcome = resolveCitation(
