@@ -13,6 +13,7 @@ export const PACK_SCHEMA = "sealedrfq.pack.v1" as const;
 
 export type PackFile = {
   filename: string;
+  /** Bare lowercase hex, no 0x: the form `createHash().digest("hex")` emits and Postgres stores. */
   contentSha256: string;
   kind: "reference" | "returnable" | "process";
 };
@@ -38,10 +39,12 @@ const cmp = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
  * content-addressing deduplicates storage, but the buyer published two documents, so both stay.
  */
 export function buildManifest(input: Omit<PackManifest, "schema">): PackManifest {
-  const files = [...input.files].sort(
-    (p, q) => cmp(p.contentSha256, q.contentSha256) || cmp(p.filename, q.filename),
-  );
-  return { ...input, schema: PACK_SCHEMA, files };
+  // Lowercased here, once, so a hash that took a round trip through Postgres or a caller's own
+  // casing cannot yield a different root for an unchanged pack, nor reorder the files.
+  const files = input.files
+    .map((f) => ({ ...f, contentSha256: f.contentSha256.toLowerCase() }))
+    .sort((p, q) => cmp(p.contentSha256, q.contentSha256) || cmp(p.filename, q.filename));
+  return { ...input, schema: PACK_SCHEMA, rubricHash: input.rubricHash.toLowerCase(), files };
 }
 
 /** The one value a bid commits to. Key order in the object does not affect it (canonical JSON). */
