@@ -39,7 +39,8 @@ export default async function RequestPage({
   // Only to decide whether to offer the link. The publish page runs `requireOrgAdmin` itself and
   // the server action checks again, so a member who types the URL is refused there, not here.
   const { has } = await auth();
-  const canPublish = isOwner && has({ role: "org:admin" });
+  const isOrgAdmin = has({ role: "org:admin" });
+  const canPublish = isOwner && isOrgAdmin;
   const cannotPublishBecause = publishable({
     id: request.id,
     title: request.title,
@@ -111,6 +112,23 @@ export default async function RequestPage({
         </div>
 
         <div className="right">
+          {canPublish && (
+            <div className="panel">
+              <div className="head">
+                Document pack<span className="hint">what a bid answers</span>
+              </div>
+              <div className="panel-body">
+                <Link className="btn" href={`/app/${orgSegment}/requests/${request.id}/pack`}>
+                  Assemble the document pack
+                </Link>
+                <span className="under-button">
+                  The specification, the returnable templates and the conditions, published as one
+                  versioned set. A bid is priced against its hash, so publishing the pack fixes it:
+                  after that a change travels as a numbered addendum.
+                </span>
+              </div>
+            </div>
+          )}
           <ChainTenderLinks
             links={chainLinks}
             emptyNote={
