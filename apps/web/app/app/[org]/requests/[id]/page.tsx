@@ -1,5 +1,9 @@
+import { ChainTenderLinks } from "@/components/v2/ChainTenderLinks";
 import { RequestActions } from "@/components/v2/RequestActions";
+import { publishable } from "@/lib/v2/publishParams";
 import { requireOrg } from "@/lib/v2/tenant";
+import { auth } from "@clerk/nextjs/server";
+import { chainTendersForRequest } from "@sealedrfq/db/chainTenders";
 import { directory, getRequest, myOrganizations, responsesFor } from "@sealedrfq/db/workspace";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -19,16 +23,30 @@ export default async function RequestPage({
   const request = await getRequest(userId, orgId, id);
   if (!request) notFound();
 
-  const [orgs, responses, suppliers] = await Promise.all([
+  const [orgs, responses, suppliers, chainLinks] = await Promise.all([
     myOrganizations(userId),
     responsesFor(userId, orgId, id),
     // Organisations that chose to be listed. Not every organisation: being findable is opt-in.
     directory(userId, { supplying: true }),
+    // Visible to the owner and to an invited supplier: the policy decides, not this page. An
+    // invited supplier needs to reach the escrow and the gate for the tender it was invited to.
+    chainTendersForRequest(userId, orgId, id),
   ]);
   // Against the organization acted as, not every organization the user belongs to: acting as A on
   // a request owned by their other organization B must not show B's buyer controls.
   const isOwner = request.org_id === orgId;
   const mySupplierOrgs = orgs.filter((o) => o.id === orgId && o.can_supply && !isOwner);
+  // Only to decide whether to offer the link. The publish page runs `requireOrgAdmin` itself and
+  // the server action checks again, so a member who types the URL is refused there, not here.
+  const { has } = await auth();
+  const canPublish = isOwner && has({ role: "org:admin" });
+  const cannotPublishBecause = publishable({
+    id: request.id,
+    title: request.title,
+    type: request.type,
+    status: request.status,
+    inviteOnly: request.invite_only,
+  });
 
   return (
     <>
@@ -92,6 +110,34 @@ export default async function RequestPage({
         </div>
 
         <div className="right">
+          <ChainTenderLinks
+            links={chainLinks}
+            emptyNote={
+              isOwner
+                ? "This request has not been published as an on-chain RFQ. That is a statement about this workspace: it records the link when a tender is published, and holds none for this request."
+                : "The buyer has not published this request as an on-chain RFQ, or has not recorded which one it became. Either way there is no tender here for you to check."
+            }
+          />
+          {canPublish && chainLinks.length === 0 && (
+            <div className="panel">
+              <div className="head">
+                Publish to Arc<span className="hint">escrows USDC</span>
+              </div>
+              {cannotPublishBecause ? (
+                <div className="note">{cannotPublishBecause}</div>
+              ) : (
+                <div style={{ padding: "0 20px 18px" }}>
+                  <Link className="btn-primary" href={`/app/${orgSegment}/requests/${request.id}/publish`}>
+                    Publish this request
+                  </Link>
+                  <span className="under-button">
+                    Your wallet signs and the budget leaves it. Nothing is committed until you
+                    approve the transaction there.
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
           <RequestActions
             requestId={request.id}
             status={request.status}
