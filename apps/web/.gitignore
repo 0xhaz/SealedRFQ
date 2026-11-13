@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Pack document bytes written by the local blob store (DOCUMENT_DIR defaults to ./data/documents
+# relative to the dev server's cwd, which is this directory). Content-addressed uploads, not source.
+/data/

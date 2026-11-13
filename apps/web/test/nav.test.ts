@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { createRouteMatcher } from "@clerk/nextjs/server";
 import { describe, expect, it } from "vitest";
 import { ADMIN_ROLE, NAV, hrefFor, isActive, visibleGroups } from "../lib/v2/nav";
 
@@ -22,6 +23,46 @@ function resolves(pathname: string): boolean {
 }
 
 const items = NAV.flatMap((g) => g.items);
+
+/**
+ * The public route patterns, read out of `proxy.ts` itself rather than copied into this file.
+ *
+ * A copy would be a second list, and a second list is a test that keeps passing after somebody
+ * deletes the entry from the first one — which is the single failure these tests exist to prevent.
+ * So the source is parsed, and a parse that finds nothing throws instead of returning `[]`: an
+ * empty list would make every assertion below vacuous.
+ */
+function publicRoutePatterns(): string[] {
+  const src = readFileSync(join(process.cwd(), "proxy.ts"), "utf8");
+  const open = src.indexOf("createRouteMatcher([");
+  const close = src.indexOf("]);", open);
+  if (open === -1 || close === -1) {
+    throw new Error("proxy.ts no longer declares its public routes as createRouteMatcher([…]);");
+  }
+  const found = [...src.slice(open, close).matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
+  if (found.length === 0) throw new Error("proxy.ts's public route list parsed as empty");
+  return found;
+}
+
+type Matchable = Parameters<ReturnType<typeof createRouteMatcher>>[0];
+
+/** The least a Clerk route matcher needs, which is a parsed URL. */
+const at = (pathname: string) =>
+  ({ nextUrl: new URL(`https://sealedrfq.test${pathname}`) }) as unknown as Matchable;
+
+const TENDER = "11111111-2222-3333-4444-555555555555";
+const DOCUMENT = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+
+/** Paths that must never be reachable without a session, whatever the public list grows into. */
+const GUARDED = [
+  "/app",
+  "/app/acme/inbox",
+  "/app/acme/requests/new",
+  `/app/acme/requests/${TENDER}`,
+  `/app/acme/requests/${TENDER}/pack`,
+  "/app/acme/settings/members",
+  "/app/profile",
+];
 
 describe("workspace navigation", () => {
   it("points every sidebar entry at a route that exists", () => {
@@ -62,9 +103,67 @@ describe("workspace navigation", () => {
 
   it("keeps the person's profile apart from the company's", () => {
     expect(resolves("/app/profile")).toBe(true);
-    expect(readFileSync(join(process.cwd(), "app/app/profile/[[...rest]]/page.tsx"), "utf8")).toContain(
-      "UserProfile",
-    );
+    expect(
+      readFileSync(join(process.cwd(), "app/app/profile/[[...rest]]/page.tsx"), "utf8"),
+    ).toContain("UserProfile");
     expect(items.some((i) => i.href === "/app/profile")).toBe(false);
+  });
+});
+
+/**
+ * The public pack surface: it has to exist, it has to be reachable with no session, and the entry
+ * that makes it reachable must not reach anything else.
+ *
+ * Written against `proxy.ts`'s own list, parsed from the file, and fed to Clerk's own
+ * `createRouteMatcher` — so these fail if the entry is removed, if it is renamed, if the matcher
+ * stops being built there, and if the pattern is ever widened into one that also matches `/app`.
+ * Asserting on a copy of the list, or on the presence of the string `/tender(.*)` anywhere in the
+ * file, would do none of those.
+ */
+describe("the published pack is public", () => {
+  it("serves the pack page and its download route", () => {
+    expect(resolves(`/tender/${TENDER}`)).toBe(true);
+    // A `route.ts` is not a `page.tsx`, so the resolver above cannot see it.
+    expect(
+      existsSync(join(process.cwd(), "app/tender/[request]/download/[document]/route.ts")),
+    ).toBe(true);
+    // The four-way absence is a rendered state and not a thrown error, so the boundary has to be
+    // there for `notFound()` to land in.
+    expect(existsSync(join(process.cwd(), "app/tender/[request]/not-found.tsx"))).toBe(true);
+  });
+
+  it("lists the pack page and the download route as public in proxy.ts", () => {
+    const isPublic = createRouteMatcher(publicRoutePatterns());
+    expect(isPublic(at("/tender"))).toBe(true);
+    expect(isPublic(at(`/tender/${TENDER}`))).toBe(true);
+    expect(isPublic(at(`/tender/${TENDER}/download/${DOCUMENT}`))).toBe(true);
+  });
+
+  it("notices the parsed list, so the assertions above cannot pass vacuously", () => {
+    const patterns = publicRoutePatterns();
+    // Two entries that predate this surface. If the parser silently returns the wrong thing, these
+    // go first and the failure names the parser rather than the tender entry.
+    expect(patterns).toContain("/api/clerk/webhook");
+    expect(patterns).toContain("/.well-known/agent-card.json");
+    // And the list with the tender entry taken out must refuse the pack page — otherwise some other
+    // entry is already matching it and the test above proves nothing about `/tender(.*)`.
+    const without = createRouteMatcher(patterns.filter((p) => !p.startsWith("/tender")));
+    expect(without(at(`/tender/${TENDER}`))).toBe(false);
+    expect(without(at(`/tender/${TENDER}/download/${DOCUMENT}`))).toBe(false);
+  });
+
+  it("opens nothing under /app", () => {
+    const tenderOnly = createRouteMatcher(
+      publicRoutePatterns().filter((p) => p.startsWith("/tender")),
+    );
+    // Guards itself: a filter that matched nothing would make the loop below trivially true.
+    expect(tenderOnly(at(`/tender/${TENDER}`))).toBe(true);
+    for (const path of GUARDED) expect([path, tenderOnly(at(path))]).toEqual([path, false]);
+  });
+
+  it("keeps every guarded path guarded by the whole list", () => {
+    const isPublic = createRouteMatcher(publicRoutePatterns());
+    const open = GUARDED.filter((p) => isPublic(at(p)));
+    expect(open).toEqual([]);
   });
 });

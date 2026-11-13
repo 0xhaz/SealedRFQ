@@ -14,6 +14,21 @@ import { type NextFetchEvent, type NextRequest, NextResponse } from "next/server
  * touch organization-scoped data, and `docs/verifying-a-decision.md` sends anonymous readers
  * straight to `/audit/{id}`. Requiring an account to check a decision would be the end of the
  * claim, not a tightening of it.
+ *
+ * `/tender(.*)` is public because the spec requires it to be: "a regime that forbids a registration
+ * wall widens it to anyone — which is why the store does not assume an account exists." Everything
+ * it reaches is served by the six sessionless accessors in `@sealedrfq/db/publicPack`, whose
+ * transactions run with no session at all, so what they return is only what migration 0026's public
+ * policies admit — a published tender that is not invite-only, and for the clarification register
+ * only the answers that were disclosed. The entry makes the path *reachable*; it decides nothing
+ * about what is served there, and it widens nothing else: `/tender` is its own top-level segment,
+ * so this pattern cannot match any path under `/app`, which `test/nav.test.ts` asserts against this
+ * very list rather than against a copy of it.
+ *
+ * Added only now, and that is worth knowing rather than tidying away. The task that built the
+ * buyer's half of the pack deliberately left this entry out: `/tender` served nothing then, and a
+ * public matcher in front of a route that does not exist is a standing invitation for whatever
+ * lands there next to be public by accident instead of by decision.
  */
 const isPublicRoute = createRouteMatcher([
   "/",
@@ -22,6 +37,7 @@ const isPublicRoute = createRouteMatcher([
   "/evidence(.*)",
   "/docs(.*)",
   "/audit(.*)",
+  "/tender(.*)",
   "/qualify",
   "/api/concordium(.*)",
   "/.well-known/agent-card.json",

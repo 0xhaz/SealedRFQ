@@ -1,7 +1,7 @@
 import { requireOrgAdmin } from "@/lib/v2/tenant";
 import { downloadersFor } from "@sealedrfq/db/packAccess";
 import { clarificationsFor } from "@sealedrfq/db/packClarifications";
-import { effectivePackDocuments, packVersions } from "@sealedrfq/db/packs";
+import { addendaFor, effectivePackDocuments, packVersions } from "@sealedrfq/db/packs";
 import { getRequest } from "@sealedrfq/db/workspace";
 import { STANDARD_RUBRIC, hashScoringRubric } from "@sealedrfq/shared";
 import Link from "next/link";
@@ -52,16 +52,24 @@ export default async function Page({
   if (request.org_id !== orgId) notFound();
 
   /*
-   * Four reads, all under the same policies. `clarificationsFor` returns undisclosed answers to the
+   * Five reads, all under the same policies. `clarificationsFor` returns undisclosed answers to the
    * buyer and only disclosed ones to anybody else — the row-level policy decides that, not this
    * page — and `downloadersFor` is the buyer's alone, so a bidder's administrator who reached this
    * page would see an empty list rather than which rivals are pricing the work.
+   *
+   * `addendaFor` is the fifth and the newest. `packVersions` carries the ordinals, the roots, the
+   * deadlines and the publication times and **not the summary**, so a history drawn from the version
+   * list can say that the pack changed three times and never what changed — which is the one thing
+   * an addendum exists to say. The issuer is not in the result and could not be: migration 0026
+   * withdraws `SELECT (issued_by)` on that table from this role, so naming the column here would
+   * fail closed with a `42501`. The same rows reach the public page through `publicAddenda`.
    */
-  const [documents, versions, register, downloaders] = await Promise.all([
+  const [documents, versions, register, downloaders, addenda] = await Promise.all([
     effectivePackDocuments(userId, orgId, id),
     packVersions(userId, orgId, id),
     clarificationsFor(userId, orgId, id),
     downloadersFor(userId, orgId, id),
+    addendaFor(userId, orgId, id),
   ]);
 
   /*
@@ -170,6 +178,49 @@ export default async function Page({
               />
             </div>
           )}
+
+          {/*
+            The addendum history, which until now had no source. Drawn from `addenda` and not from
+            `pack_versions`: a version carries the root and the publication time, the addendum
+            carries the *summary*, and the summary is what tells a bidder what moved.
+
+            Who issued each one is absent, and it is withdrawn rather than hidden — 0026 revokes
+            `SELECT (issued_by)` on this table from the application role, because the public page
+            reads the same rows and the identity of a buyer's staff is no part of a tender notice.
+            If this page ever needs to name the issuer, the way in is a later migration that grants
+            the column back and decides what to do about the public audience at the same time.
+          */}
+          <div className="panel">
+            <div className="head">
+              Addenda issued
+              <span className="hint">
+                {addenda.length === 0 ? "none yet" : "numbered, oldest first"}
+              </span>
+            </div>
+            {addenda.length === 0 ? (
+              <div className="note">
+                Nothing has amended this tender. The first addendum you issue is number 1, and every
+                one after it is consecutive — the database computes the number, so there is no gap
+                and no repeat for a bidder to argue about.
+              </div>
+            ) : (
+              addenda.map((a) => (
+                <div key={a.number} className="kv">
+                  <span>Addendum {a.number}</span>
+                  <b>{instant(a.issuedAt)}</b>
+                  <span>What changed</span>
+                  <b>{a.summary}</b>
+                </div>
+              ))
+            )}
+            {addenda.length > 0 && (
+              <div className="note">
+                This is what bidders read on the public pack page, verbatim and in this order. Each
+                of these minted a version above, so the newest root is the pack as amended by all of
+                them.
+              </div>
+            )}
+          </div>
 
           <div className="panel">
             <div className="head">
