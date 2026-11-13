@@ -277,11 +277,29 @@ will not honour: a bid arriving after the on-chain deadline is refused whatever 
 supplier relying on the published extension pays a deposit to discover it. A false statement to every
 bidder, with escrowed money behind it, is worse than a missing capability.
 
-**The instrument that is left is cancel and reissue**, which is what the `fundamental` tier already
-prescribes for a change this size — with one limitation worth stating beside it: there is no cancel
-*action* in this application, so a buyer in that position has to reach the registry's own cancel,
-which is available only while nobody has bid. Making the deadline extendable needs a contract change and is
-not an application fix.
+**And there is no instrument in this product that recovers from it.** The `fundamental` tier
+prescribes cancel-and-reissue for a change this size, and the buyer-facing wording used to say so —
+which was a dead end dressed as a button, for three reasons:
+
+- `cancelRFQ` exists in `RFQRegistry.sol` and **has no caller in `apps/web`**. The only occurrences
+  in this repository are bundled ABIs. There is no cancel control on any page.
+- `cancelRFQ` reverts with `CannotCancel()` unless `status == Open && commitCount == 0`. So in the
+  case a buyer most wants to extend — a tender that already has bidders — the instrument does not
+  exist **on chain** either. Past the first committed bid the closing date cannot be changed by
+  anyone, by any route.
+- "Reissue it" cannot be done on this request. `publishedOnRegistry` withholds the publish control
+  permanently once a link is recorded, and `chain_tenders` has no status column and no DELETE grant,
+  so replacing the tender means a **new request with its own pack**, its own root and its own
+  address — while this one's published pack stays published and its on-chain `metadataURI`, where
+  one was written, keeps pointing at it. And because the freeze keys on a `chain_tenders` row
+  existing rather than on the tender's on-chain phase, cancelling on the registry does **not**
+  reopen this pack's deadline.
+
+So what a buyer in that position actually has to do is act outside the product, in two steps: send
+the registry's cancel from their own wallet while it is still accepted, and raise a new request with
+a new pack. The refusal in `issueAddendum`, the note on the pack page, the `fundamental` tier's own
+wording and the publish page's cancellation paragraph all say that now, and none of them names a
+control. Making the deadline extendable needs a contract change and is not an application fix.
 
 ---
 

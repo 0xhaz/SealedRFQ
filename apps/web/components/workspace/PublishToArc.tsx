@@ -351,8 +351,10 @@ export function PublishToArc({
 
       <div className="note">
         This escrows the budget and your own stake in USDC before any supplier can bid, from your
-        wallet. It is forward-only: the tender can be cancelled while nobody has bid, and the escrow
-        is returned to you by the contract, not by us.
+        wallet. It is forward-only. While nobody has bid, the registry's own cancel returns the
+        escrow to you — by the contract, not by us, and as a transaction you send yourself, because
+        there is no cancel control anywhere in this application. Once a bid is committed the
+        contract refuses to cancel at all.
       </div>
 
       {factsError && (

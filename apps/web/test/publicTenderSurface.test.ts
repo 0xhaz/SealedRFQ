@@ -83,6 +83,33 @@ describe("the public tender surface restates no entitlement rule", () => {
     expect(ENTITLEMENT.filter((r) => r.test(src)).map(String)).toEqual([]);
   });
 
+  /**
+   * The privacy notice says what is recorded, and the sentence it replaced is forbidden.
+   *
+   * THE GAP THIS CLOSES. The route's behaviour is tripwired twice — the organisation is produced in
+   * one place and only behind `relatedToRequest` — and the *paragraph that tells a visitor about it*
+   * had nothing at all. So the one thing the finding was actually about could have been reverted to
+   * "an opaque token in a cookie and nothing else about you" with every behavioural test still
+   * green, and the page would be lying again while the code was right.
+   *
+   * The negative is the load-bearing half: that exact claim is false for a signed-in buyer or
+   * invited supplier, whose organisation the row names. The positives are the three facts a visitor
+   * is deciding on — what the row holds, that the token is scoped to this tender and not to the
+   * surface, and that the log cannot be pruned — plus the exception stated rather than omitted,
+   * because an omitted exception is how the sentence became false the first time.
+   *
+   * Over `code(PAGE)` and not the raw file, like everything else here: the notice is rendered text,
+   * so stripping comments is what stops this passing on a comment that merely discusses it.
+   */
+  it("tells a visitor what the download log records, and the exception to it", () => {
+    const src = code(PAGE);
+    expect(src).not.toContain("nothing else about you");
+    expect(src).toMatch(/opaque random token/);
+    expect(src).toMatch(/cookie scoped to this tender/);
+    expect(src).toMatch(/append-only/);
+    expect(src).toMatch(/invited to this tender, the row names your[\s\n]+organisation/);
+  });
+
   it("renders the register row the accessor returned, undisclosed included", () => {
     /*
      * The positive half, and the reason the negative half is not enough on its own. Deleting

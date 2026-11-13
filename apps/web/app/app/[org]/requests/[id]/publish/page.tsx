@@ -235,9 +235,21 @@ export default async function Page({
                 )}
               </div>
             )}
+            {/*
+              "You can cancel a tender nobody has bid on" read as a control in this product and
+              there is none: `cancelRFQ` has no caller in `apps/web`, and the contract reverts with
+              `CannotCancel()` unless the tender is still open with no commitments. Said as the
+              buyer's own transaction, with the cutoff, because this is the sentence somebody reads
+              immediately before escrowing money.
+            */}
             <div className="note">
-              You can cancel a tender nobody has bid on and the contract credits the escrow back to
-              you. Once a bid is committed, you cannot.
+              <b>Cancelling is the contract's, not this application's.</b> While nobody has bid, the
+              buyer can call the registry's own cancel from their wallet and the contract credits
+              the escrow back — it is not offered as a control on any page here, so it is a
+              transaction you send yourself. Once a single bid is committed the contract refuses it,
+              and from then on the tender runs to award or to a close with no award. The closing
+              date cannot be moved at any point: it is the pack's, and the registry fixes it when
+              the tender is created.
             </div>
           </div>
         </div>

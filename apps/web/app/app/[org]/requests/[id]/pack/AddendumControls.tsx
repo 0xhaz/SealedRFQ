@@ -34,7 +34,7 @@ const TIER_CHOICES: Record<ChangeTier, { label: string; says: string }> = {
   },
   fundamental: {
     label: "Fundamental — different bidders would have come",
-    says: "Refused as an addendum: a change that would have drawn a different field is a new tender. Cancel this one and reissue it.",
+    says: "Refused as an addendum: a change that would have drawn a different field is a new tender, not an amendment. Replacing a tender is work outside this product — there is no cancel and no reissue control here, a tender already on chain has to be cancelled against the registry from your own wallet, and the contract refuses that once any bid has been committed.",
   },
 };
 
@@ -179,13 +179,25 @@ export function IssueAddendum({
         <div className="field full">
           <span className="field-label">The deadline</span>
           <div className="note warn">
-            <b>This tender is published on chain, so its closing date can no longer move.</b> The
-            registry takes the bidding deadline when the tender is created and nothing on chain
-            changes it afterwards, so an addendum extending {deadlineAt} would publish a closing
-            date the contract will not honour — a bid arriving after it is refused whatever this
-            pack says. An addendum can still carry documents and move the rubric. If the tender
-            genuinely has to close later, that is a new tender: cancel this one and reissue it,
-            which is the instrument a fundamental change already takes.
+            <b>This tender is published on chain, so {deadlineAt} is final.</b> The registry takes
+            the bidding deadline when the tender is created and nothing afterwards changes it, so an
+            addendum extending it would publish a closing date the contract will not honour — a bid
+            arriving after it is refused whatever this pack says. Nothing on this page and no call
+            on the registry can move it.
+            <br />
+            <b>The rest of the addendum still works.</b> Documents and the rubric travel as normal,
+            and the version it mints carries this same closing date.
+            <br />
+            <b>
+              If this tender genuinely has to close later, it has to be replaced, and that is work
+              outside this product.
+            </b>{" "}
+            Two steps, and there is no control here for either: the tender is cancelled against the
+            registry from your own wallet, and the replacement is a new request with its own pack,
+            root and address — this request keeps the pack and the recorded link it already has, and
+            cancelling on the registry does not reopen this closing date. The contract also refuses
+            a cancellation once any bid has been committed, so past the first bid nothing changes
+            this tender at all.
           </div>
         </div>
       ) : (

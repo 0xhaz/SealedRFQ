@@ -644,15 +644,30 @@ withDb("issuing an addendum", () => {
   it("refuses to move the deadline of a tender already published on chain", async () => {
     await publishOne();
     await publishToChain();
-    // The exported sentence rather than a pattern of it, so the test and the refusal cannot drift:
-    // it names what is frozen, what an addendum can still do, and the instrument that is left —
-    // which matters, because a refusal a buyer cannot act on is a dead end and this one has no
-    // field to go and correct.
+    // The exported sentence rather than a pattern of it, so the test and the refusal cannot drift.
     await expect(issueAddendum(BUYER, ORG, { ...material, deadlineAt: LATER })).rejects.toThrow(
       ON_CHAIN_DEADLINE_FIXED,
     );
-    expect(ON_CHAIN_DEADLINE_FIXED).toMatch(/cannot be extended/);
-    expect(ON_CHAIN_DEADLINE_FIXED).toMatch(/cancel this tender and reissue it/);
+
+    /*
+     * AND WHAT THE SENTENCE MUST AND MUST NOT SAY, which is a rule about wording and so gets
+     * assertions rather than a comment.
+     *
+     * It used to end "cancel this tender and reissue it", naming an instrument that does not
+     * exist: `cancelRFQ` has no caller in `apps/web`, the contract reverts with `CannotCancel()`
+     * once `commitCount != 0`, and "reissue" means a whole new request because
+     * `publishedOnRegistry` withholds the publish control permanently and `chain_tenders` has no
+     * DELETE grant. A refusal that implies a button is worse than one that admits there is none,
+     * so the three facts a buyer has to act on are held here: the date is final, the work is
+     * outside this product, and after the first bid even that is shut.
+     */
+    expect(ON_CHAIN_DEADLINE_FIXED).toMatch(/closing date is therefore final/);
+    expect(ON_CHAIN_DEADLINE_FIXED).toMatch(/outside this product/);
+    expect(ON_CHAIN_DEADLINE_FIXED).toMatch(/no control here for either step/);
+    expect(ON_CHAIN_DEADLINE_FIXED).toMatch(/once any bid has been committed/);
+    // No imperative that reads as a control on a page. The registry cancel is described as the
+    // buyer's own transaction or not at all.
+    expect(ON_CHAIN_DEADLINE_FIXED).not.toMatch(/cancel this tender and reissue/);
     expect(await versionCount()).toBe(1);
     expect(await addendumCount()).toBe(0);
   });

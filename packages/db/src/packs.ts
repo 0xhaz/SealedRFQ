@@ -340,13 +340,33 @@ async function publishedOnChain(q: PoolClient, requestId: string): Promise<boole
  * extended by an addendum in the ordinary way — nothing is committed yet, the publish flow reads
  * the current version when the buyer finally signs, and the extension is what reaches the chain.
  *
- * THE REMAINING INSTRUMENT IS NAMED, because a refusal a buyer cannot act on is a dead end and this
- * one has an answer the tier table already gives: a fundamental change "cancels the tender rather
- * than amending it", and a tender whose closing date must move after it has been funded is in
- * exactly that position. The registry's own cancel is available while nobody has bid.
+ * WHAT THE REFUSAL MAY NOT DO IS NAME A BUTTON. The first version of this sentence ended "cancel
+ * this tender and reissue it, which is the instrument a fundamental change already takes" — which
+ * sounds like a control and is not one, three times over:
+ *
+ *   `cancelRFQ` exists in `RFQRegistry.sol` and **has no caller in `apps/web`**; the only
+ *   occurrences in this repository are bundled ABIs. A buyer who reads "cancel this tender" will
+ *   look for it and find nothing.
+ *
+ *   `cancelRFQ` reverts with `CannotCancel()` unless `status == Open && commitCount == 0`. So in
+ *   the case a buyer most wants to extend — a tender that already has bidders — the named
+ *   instrument does not exist **on chain** either, and the sentence would still assert one.
+ *
+ *   "Reissue it" cannot be done on this request. `publishedOnRegistry` withholds the publish
+ *   control permanently once a link is recorded, and `chain_tenders` has no status column and no
+ *   DELETE grant, so replacing the tender means a *new request with its own pack*, its own root
+ *   and its own address, while this one's pack and recorded link stay exactly as they are. And
+ *   because the freeze above keys on a `chain_tenders` row existing rather than on the tender's
+ *   on-chain phase, cancelling on the registry does **not** reopen this pack's deadline.
+ *
+ * So the sentence states the limitation instead: the date is final, the rest of the instrument
+ * still works, replacing the tender is work outside this product in two steps neither of which has
+ * a control here, and after the first committed bid even that is closed. A buyer needs to know they
+ * must act outside the product, and when even that is shut. `docs/production-caveats.md` §4.6 is
+ * the long form and this sentence must not say more than it does.
  */
 export const ON_CHAIN_DEADLINE_FIXED =
-  "this tender is published on chain, where the bidding deadline is fixed when the tender is created and cannot be extended afterwards, so an addendum moving it would publish a closing date the contract will not honour — a bid arriving after the on-chain deadline is refused whatever this pack says. The pack can still be amended: documents and the rubric travel as an addendum as usual. To close later than the chain allows, cancel this tender and reissue it, which is the instrument a fundamental change already takes.";
+  "this tender is published on chain, where the bidding deadline is fixed when the tender is created and nothing afterwards changes it, so an addendum moving it would publish a closing date the contract will not honour — a bid arriving after the on-chain deadline is refused whatever this pack says. This tender's closing date is therefore final: no control in this application and no call on the registry can move it. The rest of the instrument is unaffected — documents and the rubric still travel as an addendum, as normal. Replacing the tender is work outside this product and it is two separate steps: cancelling this tender directly against the registry from the buyer's own wallet, and raising a new request with its own pack, its own root and its own address, because this request keeps the pack and the recorded link it has. There is no control here for either step, and the registry refuses a cancellation once any bid has been committed — past the first bid the closing date cannot be changed by anyone, by any route.";
 
 /**
  * The documents a bid would be priced against: every row for this request that nothing supersedes.
@@ -610,7 +630,7 @@ export async function publishPack(
  * restates what the pack already said, so bids priced against the current root stay valid and
  * minting a version would invalidate them for nothing; a `fundamental` change would have drawn a
  * different field of bidders, which is a new tender rather than an amendment, so it is refused with
- * the instruction to cancel and reissue. The system cannot judge which of the three a change is, so
+ * a statement of what replacing a tender actually takes. The system cannot judge which of the three a change is, so
  * the buyer declares it — and declaring the one that is not an addendum must not quietly do the
  * addendum anyway. Every stored row is therefore material by construction, which is why there is no
  * tier column to contradict.
@@ -653,9 +673,20 @@ export async function issueAddendum(
   if (!TIERS.includes(input.tier)) {
     throw new PackError(`a change is ${TIERS.join(", ")}, not "${input.tier}"`);
   }
+  /*
+   * M6, and the same wording defect `ON_CHAIN_DEADLINE_FIXED` carries the long argument about: this
+   * refusal used to end "cancel this one and reissue it rather than amending it", which names an
+   * instrument the product does not have. `setStatusAction` offers `open` and `closed` only;
+   * `cancelRFQ` has no caller in `apps/web`; and the registry refuses it once a bid is committed.
+   * The tier's own wording in `AddendumControls` had it too and is corrected with this.
+   *
+   * Written conditionally for a tender that reached a chain, because the refusal fires for a pack
+   * that never did — where there is nothing on the registry to cancel and the buyer simply closes
+   * the request and raises another.
+   */
   if (input.tier === "fundamental") {
     throw new PackError(
-      "a fundamental change would have drawn a different field of bidders, so it is a new tender: cancel this one and reissue it rather than amending it",
+      "a fundamental change would have drawn a different field of bidders, so it is a new tender rather than an amendment and no addendum will carry it. Replacing a tender is work outside this product: there is no cancel and no reissue control here, a tender that reached a chain has to be cancelled against the registry from the buyer's own wallet — which the contract refuses once any bid has been committed — and either way the replacement is a new request with its own pack, because this one keeps the pack and the recorded link it has",
     );
   }
   if (input.tier === "clarification") {
