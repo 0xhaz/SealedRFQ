@@ -117,24 +117,57 @@ describe("the download route's organisation comes from the session", () => {
       .map((l) => l.trim())
       .filter((l) => l.includes("orgId"));
     expect(lines).toEqual([
-      "const orgId = tenant?.orgId ?? null;",
+      "let orgId: string | null = null;",
+      "orgId = (await sessionTenant())?.orgId ?? null;",
       "let downloader: { orgId: string } | { anonToken: string };",
       "if (orgId !== null) {",
       "downloader = { orgId };",
     ]);
   });
 
-  it("never touches the incoming request object", () => {
+  it("degrades to anonymous when the session cannot be resolved", () => {
     /*
-     * Held as "the request parameter is unused": it is named `_request` and that name occurs once,
-     * in the signature. Reading anything off it means renaming it, which fails this test. The
-     * cookie still reaches the route, through `cookies()` from `next/headers`, and that is the one
-     * request-scoped value it is allowed — a value this process minted itself on an earlier
-     * response, and one that authorises nothing.
+     * This is the only public surface in the application that calls Clerk `auth()` — through
+     * `sessionTenant` — and `proxy.ts`'s keyless branch promises that a clone with no Clerk keys
+     * still serves everything that needs no account. `auth()` raises when it cannot tell that
+     * `clerkMiddleware` ran, so an unwrapped call would render the public pack page and 500 on every
+     * download.
+     *
+     * Held as structure because there is no way to exercise it here: the keyless path needs the dev
+     * server restarted without keys. What the test can hold is that the call is inside a `try` whose
+     * `catch` leaves `orgId` at its `null` initialiser rather than rethrowing — which is the
+     * *anonymous* branch, strictly the less privileged of the two, and admits nothing that would
+     * otherwise be refused.
      */
     const src = code(ROUTE);
-    expect(src).toMatch(/_request: Request,/);
-    expect(src.match(/_request/g) ?? []).toHaveLength(1);
+    const block = src.slice(src.indexOf("let orgId"), src.indexOf("const jar = await cookies()"));
+    expect(block).toMatch(/let orgId: string \| null = null;\s*try \{/);
+    expect(block).toMatch(/\} catch \(e\) \{[\s\S]*console\.error\([\s\S]*\}/);
+    // No rethrow, and no second assignment inside the catch: the initialiser is the fallback.
+    expect(block.slice(block.indexOf("catch"))).not.toContain("throw");
+    expect(block.slice(block.indexOf("catch"))).not.toContain("orgId =");
+  });
+
+  it("never touches the incoming request object, in either handler", () => {
+    /*
+     * Held as "the request parameter is unused": each handler names it with a leading underscore and
+     * that name occurs once, in the signature. Reading anything off it means renaming it, which
+     * fails this test. The cookie still reaches the route, through `cookies()` from `next/headers`,
+     * and that is the one request-scoped value it is allowed — a value this process minted itself on
+     * an earlier response, and one that authorises nothing.
+     *
+     * Two handlers now, because `HEAD` must not log and the alternative — one handler branching on
+     * `request.method` — is the thing this test forbids. So the rule is stated over every `Request`
+     * parameter in the file rather than over one name, and a third handler is covered the day it
+     * lands.
+     */
+    const src = code(ROUTE);
+    const params = [...src.matchAll(/(\w+): Request,/g)].map((m) => m[1]);
+    expect(params.length).toBeGreaterThanOrEqual(2);
+    for (const name of params) {
+      expect([name, name.startsWith("_")]).toEqual([name, true]);
+      expect([name, (src.match(new RegExp(name, "g")) ?? []).length]).toEqual([name, 1]);
+    }
     for (const reach of [
       /searchParams/,
       /nextUrl/,
@@ -143,9 +176,97 @@ describe("the download route's organisation comes from the session", () => {
       /\.json\(\)/,
       /formData\(\)/,
       /new URL\(/,
+      /\.method/,
     ]) {
       expect([String(reach), reach.test(src)]).toEqual([String(reach), false]);
     }
+  });
+});
+
+describe("the download route's two load-bearing sequencing rules", () => {
+  it("reads the document before it logs the download", () => {
+    /*
+     * The order is argued at length in the route and had no test, which is the gap fix round 1
+     * closes. Reversed, two things go wrong at once:
+     *
+     *   `recordDownload`'s INSERT policy admits a *published invite-only* tender — its only term is
+     *   `pack_is_published` — while the read is admitted only by `pack_is_public`. So a log-first
+     *   route writes a permanent, unremovable row saying somebody took a document it then refused.
+     *
+     *   And `recordDownload` *refuses* an unpublished tender, so a log-first route answers 503 there
+     *   and 404 for the invite-only one — which lets a stranger tell a tender being prepared from a
+     *   tender it was not invited to. That is the distinction this whole surface exists to refuse,
+     *   and it is observable without looking in the database.
+     *
+     * Asserted as an order rather than as two adjacent lines, so a reformat or an extracted helper
+     * between them does not break it.
+     */
+    const src = code(ROUTE);
+    const read = src.indexOf("publicPackDocumentBytes(");
+    const log = src.indexOf("recordDownload(");
+    expect(read).toBeGreaterThan(-1);
+    expect(log).toBeGreaterThan(-1);
+    expect(read).toBeLessThan(log);
+  });
+
+  it("refuses the bytes when the download could not be logged", () => {
+    /*
+     * A download outside the log is a supplier outside the addendum notification scope, which is the
+     * one thing `pack_downloads` exists for. So the `catch` around `recordDownload` must *return*,
+     * not fall through to the response — and it must log the cause, because the route's own comment
+     * says this arm fires only for reasons it does not model, and an arm that discards the evidence
+     * of why it fired leaves an operator with a 503 and nothing else.
+     */
+    const src = code(ROUTE);
+    const from = src.indexOf("await recordDownload(");
+    const block = src.slice(from, src.indexOf("return new Response(new Uint8Array"));
+    expect(block).toContain("console.error(");
+    expect(block).toMatch(/return refused\(503, NOT_RECORDED\);/);
+  });
+
+  it("logs the download in GET and not in HEAD", () => {
+    /*
+     * Next answers `HEAD` from `GET` when no `HEAD` is exported, so without the export a `HEAD`
+     * probe would write a row asserting a download that transferred nothing — a false statement in
+     * an evidentiary table with no UPDATE and no DELETE path through this role.
+     */
+    const src = code(ROUTE);
+    expect(src).toMatch(/export async function GET\(/);
+    expect(src).toMatch(/export async function HEAD\(/);
+    const head = src.slice(src.indexOf("export async function HEAD("));
+    expect(head).not.toContain("recordDownload");
+    expect(head).not.toContain("mintAnonToken");
+    expect(head).not.toContain("jar.set");
+    // Exactly one call site, and it is in GET.
+    expect(src.match(/recordDownload\(/g) ?? []).toHaveLength(1);
+  });
+
+  it("builds its headers with the lib rather than by hand", () => {
+    // M6 proved the wiring at one moment with a live transcript; nothing held it afterwards. Delete
+    // the call and the header becomes whatever a later hand writes.
+    const src = code(ROUTE);
+    expect(src).toContain("contentDisposition(file.filename)");
+    expect(src).toContain("servableMediaType(file.mediaType)");
+    expect(src).toContain("tokenCookiePath(requestId)");
+    expect(src).toContain("DOCUMENT_RESPONSE_HEADERS");
+  });
+});
+
+describe("the download token is scoped to one tender", () => {
+  it("never sets a cookie that spans the whole public surface", () => {
+    /*
+     * `path: "/tender"` with a year's life is one token for every tender on the platform, and
+     * `downloadersFor` hands it to each tender's *buyer* — so a buyer running five tenders would see
+     * that one anonymous party took all five packs, and two buyers comparing lists could follow a
+     * bidder between organisations. That is a stronger linkage than deriving the token from an
+     * address, which `packDownload.ts` rejects at length. The path therefore names the tender, and
+     * `tokenCookiePath` is the only thing that builds it.
+     */
+    const src = code(ROUTE);
+    expect(src).not.toMatch(/path:\s*"\/tender"/);
+    expect(src).not.toMatch(/path:\s*`\/tender`/);
+    expect(src).toContain("const path = tokenCookiePath(requestId);");
+    expect(src).toMatch(/jar\.set\(PACK_TOKEN_COOKIE, minted, \{\s*path,/);
   });
 });
 

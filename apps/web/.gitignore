@@ -42,4 +42,8 @@ next-env.d.ts
 
 # Pack document bytes written by the local blob store (DOCUMENT_DIR defaults to ./data/documents
 # relative to the dev server's cwd, which is this directory). Content-addressed uploads, not source.
-/data/
+# Narrowed to the blob directory itself: `/data/` would also swallow anything else a later task put
+# under ./data, and this entry should name the hazard. It covers a process whose cwd is apps/web —
+# a script run from elsewhere writes ./data/documents there instead, which is why the seed script
+# for task 11b was deleted rather than kept.
+/data/documents/

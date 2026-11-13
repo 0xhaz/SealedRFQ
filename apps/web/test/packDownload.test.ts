@@ -6,6 +6,7 @@ import {
   mintAnonToken,
   reusableAnonToken,
   servableMediaType,
+  tokenCookiePath,
 } from "../lib/v2/packDownload";
 
 /**
@@ -70,6 +71,44 @@ describe("the anonymous download token", () => {
 
   it("is named on a cookie this application owns", () => {
     expect(PACK_TOKEN_COOKIE).toMatch(/^[A-Za-z0-9_-]+$/);
+  });
+});
+
+describe("the cookie path the token is kept under", () => {
+  it("names one tender, so the token is an addressee and not an identity", () => {
+    /*
+     * What `pack_downloads` needs is "one visitor is one addressee **per tender**". A cookie at
+     * `/tender` with a year's life would hand the same token to every buyer on the platform through
+     * `downloadersFor`: a buyer running five tenders would see that one anonymous party took all
+     * five packs, and two buyers comparing lists could follow a bidder between organisations.
+     */
+    const id = "7b11b0b0-0001-4000-8000-000000000001";
+    expect(tokenCookiePath(id)).toBe(`/tender/${id}`);
+    // Two tenders, two paths. The browser then sends each token only back to the tender it belongs
+    // to, which is the whole property.
+    expect(tokenCookiePath("7b11b0b0-0002-4000-8000-000000000002")).not.toBe(tokenCookiePath(id));
+    expect(tokenCookiePath(id)).not.toBe("/tender");
+  });
+
+  it("refuses to build a path out of anything that is not a uuid", () => {
+    /*
+     * A `Path` attribute assembled from a url segment is a cookie-attribute injection surface, and
+     * null rather than a fallback to `/tender` because a fallback would quietly restore the
+     * cross-tender cookie. Unreachable from the route — the entitlement read has already accepted
+     * the id as a uuid — but "the caller already checked" is not a property of this function.
+     */
+    for (const bad of [
+      "",
+      "not-a-uuid",
+      "..",
+      "7b11b0b0-0001-4000-8000-000000000001/../..",
+      "7b11b0b0-0001-4000-8000-000000000001; Domain=evil.test",
+      `7b11b0b0-0001-4000-8000-000000000001${ch(13, 10)}Set-Cookie: a=b`,
+      "7b11b0b0-0001-4000-8000-00000000000",
+      "7b11b0b0-0001-4000-8000-0000000000011",
+    ]) {
+      expect([bad, tokenCookiePath(bad)]).toEqual([bad, null]);
+    }
   });
 });
 
@@ -199,5 +238,17 @@ describe("the headers every served document carries", () => {
     // A cached response is a download that does not run the route, and a download that does not run
     // the route is one the buyer never records and an addendum never reaches.
     expect(DOCUMENT_RESPONSE_HEADERS["cache-control"]).toContain("no-store");
+  });
+
+  it("asks a crawler not to index or follow a url whose fetch writes a row", () => {
+    /*
+     * A fetch of a download url writes into `pack_downloads`, which has no UPDATE and no DELETE path
+     * through the application role — so a crawler leaves a permanent phantom anonymous supplier in
+     * the buyer's addendum notification scope, a fresh one each pass because crawlers keep no
+     * cookies. This header is read after the fetch, so it stops the *next* crawler and the search
+     * result that would have sent more; the page's own `nofollow` and `app/robots.ts` are what stop
+     * the first.
+     */
+    expect(DOCUMENT_RESPONSE_HEADERS["x-robots-tag"]).toBe("noindex, nofollow");
   });
 });

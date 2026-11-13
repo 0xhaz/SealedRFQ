@@ -55,18 +55,36 @@ const tenderOnce = cache(publicTender);
 /**
  * The tab's title, and the one place a four-way absence could leak through a header instead of a
  * body: a page title is as much of a disclosure as a page, and a crawler reads it first. So all
- * four absent states get the same neutral title and `noindex`.
+ * four absent states get the same neutral title.
+ *
+ * `noindex, nofollow` ON BOTH BRANCHES, AND THE SECOND WORD IS THE LOAD-BEARING ONE. A found
+ * tender's page carries a download link per document, and a fetch of one of those links **writes a
+ * row** into `pack_downloads` — a table with no UPDATE and no DELETE path through the application
+ * role, feeding the list the buyer uses to decide who an addendum must reach. A crawler keeps no
+ * cookies, so each pass mints a fresh token and adds another phantom anonymous supplier,
+ * permanently, with nobody having done anything. `nofollow` is what stops a compliant crawler
+ * discovering those urls at all; `rel="nofollow"` on the anchors themselves says it again per link,
+ * and `app/robots.ts` disallows the path for a crawler that found it some other way.
+ *
+ * So `index: false` here is **not** a statement that an open tender should be invisible. Whether an
+ * openly-advertised tender is discoverable through a search engine is the product decision 0026
+ * defers by name, and until somebody takes it the conservative answer holds — the pack is reachable
+ * by its url with no account either way, which is what the spec requires. Reversing it means
+ * deciding what to do about the download links first, not deleting this line.
  */
+const UNINDEXED = { index: false, follow: false } as const;
+
 export async function generateMetadata({
   params,
 }: {
   params: Promise<{ request: string }>;
 }): Promise<Metadata> {
   const tender = await tenderOnce((await params).request);
-  if (!tender) return { title: "Tender — SealedRFQ", robots: { index: false } };
+  if (!tender) return { title: "Tender — SealedRFQ", robots: UNINDEXED };
   return {
     title: `${tender.title} — ${tender.type} — SealedRFQ`,
     description: `The published document pack for ${tender.type} "${tender.title}", including its addenda and its disclosed clarification register.`,
+    robots: UNINDEXED,
   };
 }
 
@@ -168,10 +186,21 @@ export default async function Page({ params }: { params: Promise<{ request: stri
                           browser to save rather than navigate, which is also what the route's own
                           Content-Disposition says — said in both places because the attribute is a
                           hint and the header is the answer.
+
+                          `rel="nofollow"` because a fetch of this href WRITES A ROW. `download` is
+                          a browser hint and no part of any crawl directive, so without this a
+                          compliant crawler follows the link, takes the file, and leaves a permanent
+                          phantom anonymous supplier in the buyer's addendum notification scope —
+                          `pack_downloads` has no UPDATE and no DELETE path through this role, and
+                          crawlers keep no cookies, so it is a new phantom every pass. Said here per
+                          link as well as in the page's `noindex, nofollow` metadata and in
+                          `app/robots.ts`, because the three are read at three different moments and
+                          only the last prevents the fetch.
                         */}
                         <a
                           className="linklike"
                           href={`/tender/${tender.id}/download/${d.id}`}
+                          rel="nofollow"
                           download
                         >
                           download

@@ -145,8 +145,8 @@ describe("the published pack is public", () => {
     // go first and the failure names the parser rather than the tender entry.
     expect(patterns).toContain("/api/clerk/webhook");
     expect(patterns).toContain("/.well-known/agent-card.json");
-    // And the list with the tender entry taken out must refuse the pack page — otherwise some other
-    // entry is already matching it and the test above proves nothing about `/tender(.*)`.
+    // And the list with the tender entries taken out must refuse the pack page — otherwise some
+    // other entry is already matching it and the test above proves nothing about the tender ones.
     const without = createRouteMatcher(patterns.filter((p) => !p.startsWith("/tender")));
     expect(without(at(`/tender/${TENDER}`))).toBe(false);
     expect(without(at(`/tender/${TENDER}/download/${DOCUMENT}`))).toBe(false);
@@ -165,5 +165,38 @@ describe("the published pack is public", () => {
     const isPublic = createRouteMatcher(publicRoutePatterns());
     const open = GUARDED.filter((p) => isPublic(at(p)));
     expect(open).toEqual([]);
+  });
+
+  it("publishes the segment and its children, not every path that starts with those letters", () => {
+    /*
+     * Clerk's patterns are prefixes, not segments: `/audit(.*)` publishes `/auditfoo` as well as
+     * `/audit/1`, and `/tender(.*)` would publish `/tenderfoo`. Nothing of those names exists, so
+     * neither was a live defect — but the pack surface is the one that will grow siblings, and a
+     * `/tenders` or `/tender-admin` that is public because of a prefix nobody re-read is the accident
+     * `proxy.ts` exists to prevent. So the entries are `"/tender"` and `"/tender/(.*)"`, and this is
+     * the test that keeps them that way.
+     */
+    const isPublic = createRouteMatcher(publicRoutePatterns());
+    for (const open of ["/tender", `/tender/${TENDER}`, `/tender/${TENDER}/download/${DOCUMENT}`]) {
+      expect([open, isPublic(at(open))]).toEqual([open, true]);
+    }
+    for (const shut of ["/tenderfoo", "/tenders", "/tender-admin", "/tenders/1"]) {
+      expect([shut, isPublic(at(shut))]).toEqual([shut, false]);
+    }
+  });
+
+  it("serves robots.txt without a session, and disallows the download path in it", () => {
+    /*
+     * `app/robots.ts` is the only one of the three crawl controls that prevents a *fetch* rather
+     * than an indexing, and a fetch of a download url writes a permanent, unremovable row into the
+     * buyer's addendum notification scope. `config.matcher` in `proxy.ts` skips paths by file
+     * extension and `.txt` is not among them, so without the public entry Clerk protects the file
+     * and every rule in it goes unread.
+     */
+    const isPublic = createRouteMatcher(publicRoutePatterns());
+    expect(isPublic(at("/robots.txt"))).toBe(true);
+    const src = readFileSync(join(process.cwd(), "app/robots.ts"), "utf8");
+    expect(src).toContain('disallow: ["/tender/"]');
+    expect(src).toContain('allow: "/"');
   });
 });

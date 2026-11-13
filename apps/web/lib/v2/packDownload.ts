@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 
 /**
- * The four decisions the public download route makes about *headers and tokens*, held here so each
- * one can be tested on its own.
+ * The decisions the public download route makes about *headers, cookies and tokens*, held here so
+ * each one can be tested on its own.
  *
  * None of them is an entitlement decision. Entitlement for a public pack document lives in
  * migration 0026's policies and in `app.pack_is_public`, and `packages/db/src/publicPack.ts` states
@@ -28,6 +28,44 @@ export const PACK_TOKEN_COOKIE = "sealedrfq_pack_token";
  * and not one per fetch. A session cookie would make every browser restart a new supplier.
  */
 export const PACK_TOKEN_MAX_AGE = 60 * 60 * 24 * 365;
+
+/**
+ * A uuid, so that a `Path` attribute is never assembled out of whatever was in the url.
+ *
+ * Duplicated from `publicPack.ts` for the reason that module gives for duplicating it from
+ * `packs.ts`: the pattern is one line and the alternative is widening another package's surface for
+ * a constant. It matters here for a different reason than there, though — there it stops a cast
+ * error inside a transaction, here it stops a `;` or a newline from a url segment becoming a second
+ * cookie attribute.
+ */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The cookie `Path` for one tender's download token, or null if the id is not one.
+ *
+ * **ONE TENDER, NOT THE WHOLE SURFACE**, and that is the point of the function rather than an
+ * implementation detail. What `pack_downloads` needs is "one visitor is one addressee *per
+ * tender*", because the list it feeds is one tender's addendum notification scope. A cookie at
+ * `/tender` with a year's life would hand the *same* token to every buyer on the platform through
+ * `downloadersFor`: a buyer running five tenders would see that one anonymous party took all five
+ * packs, and two buyers comparing their lists could follow a single bidder between organisations.
+ * That is a stronger linkage than deriving the token from an address, which `ANON_TOKEN` below
+ * rejects at length for exactly this reason. Nothing in this system needs cross-tender identity, so
+ * nothing is given it.
+ *
+ * Null rather than a fallback to `/tender`. A fallback would be the broader cookie arriving by
+ * accident on the one path where the id was malformed, which is the failure this function exists to
+ * prevent; and a caller that cannot name the tender has no addressee to keep, so minting a token it
+ * cannot scope buys nothing. The download still serves and is still logged — only the *reuse* is
+ * lost, and the visitor gets a fresh token next time.
+ *
+ * In practice the route reaches this only after `publicPackDocumentBytes` has accepted the id as a
+ * uuid, so the null branch is unreachable from there. It is here because "the caller already checked"
+ * is not a property of this function.
+ */
+export function tokenCookiePath(requestId: string): string | null {
+  return UUID.test(requestId) ? `/tender/${requestId}` : null;
+}
 
 /**
  * `pack_downloads.anon_token`'s own CHECK, character for character, and `packAccess.ts` holds the
@@ -164,6 +202,22 @@ export function contentDisposition(filename: string): string {
  * `no-store` because this response is one visitor's: a shared cache holding it would serve the same
  * bytes to the next visitor *without this route running*, and a download that does not run this
  * route is a download the buyer never records and an addendum never reaches.
+ *
+ * `noindex, nofollow` because a fetch of this url **writes a row**, and that makes an automated
+ * fetch a different thing here than almost anywhere else: `pack_downloads` has no UPDATE and no
+ * DELETE path through the application role, so a crawler's download is a permanent, unwithdrawable
+ * statement that an anonymous supplier took this pack — and crawlers keep no cookies, so it is a
+ * *new* phantom supplier on every pass, in the table the buyer uses to decide who an addendum must
+ * reach.
+ *
+ * Note what this header does and does not do, because the difference is the whole reason there are
+ * three controls and not one. `X-Robots-Tag` is read *after* the fetch, so by the time a crawler
+ * obeys it the row is already written. It keeps the url out of an index, which stops the *next*
+ * crawler and every search result that would have sent more of them. What actually prevents the
+ * first fetch is upstream: `rel="nofollow"` on the page's anchors plus the page's own
+ * `noindex, nofollow`, so a compliant crawler never discovers the url, and `app/robots.ts`, which
+ * disallows the path outright for a crawler that found it some other way. Three independent controls
+ * because they fail in three different ways, and only the last one is a refusal.
  */
 export const DOCUMENT_RESPONSE_HEADERS: Readonly<Record<string, string>> = {
   "x-content-type-options": "nosniff",
@@ -171,4 +225,5 @@ export const DOCUMENT_RESPONSE_HEADERS: Readonly<Record<string, string>> = {
   "cross-origin-resource-policy": "same-origin",
   "referrer-policy": "no-referrer",
   "cache-control": "private, no-store",
+  "x-robots-tag": "noindex, nofollow",
 };
