@@ -195,7 +195,37 @@ describe("whether the tender committed to the version that is current now", () =
     const r = await recordPublishedRfqAction(input);
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.staleCommitment).toMatch(/no longer readable/);
+    expect(r.staleCommitment).toMatch(/could not be read back/);
+    // And it does not claim a mismatch, because none was established.
+    expect(r.staleCommitment).not.toMatch(/superseded|is now the current one/);
+  });
+
+  /**
+   * The check runs after the write, so a failure in the check must not be reported as a failure of
+   * the write. It was: the comparison sat inside the action's own `try`, so a read that threw after
+   * `recordChainTender` had succeeded returned `{ ok: false, "we could not record the link" }` —
+   * about a link that was recorded. The client then showed "Published, but not recorded" and a
+   * "Record it now" button whose retry hits the unique constraint and refuses. A check that exists
+   * to prevent a false statement must not be able to produce one.
+   */
+  it("does not turn a recorded link into a recording failure when the check itself fails", async () => {
+    packVersions.mockRejectedValue(new Error("connection terminated unexpectedly"));
+    const r = await recordPublishedRfqAction(input);
+    expect(recordChainTender).toHaveBeenCalled();
+    // The write happened, so the answer is `ok: true`. Anything else sends the buyer to a button
+    // that cannot help them.
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.staleCommitment).toBeDefined();
+    expect(r.staleCommitment).toMatch(/could not be read back/);
+    // Our failure, not described to the caller.
+    expect(r.staleCommitment).not.toContain("connection terminated");
+  });
+
+  it("still revalidates the pages when the check fails", async () => {
+    packVersions.mockRejectedValue(new Error("down"));
+    await recordPublishedRfqAction(input);
+    expect(revalidatePath.mock.calls.map(([x]) => x)).toContain("/app/acme/audit");
   });
 });
 

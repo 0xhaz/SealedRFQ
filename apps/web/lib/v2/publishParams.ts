@@ -218,17 +218,55 @@ export type PackAddress = { uri: string; absent?: never } | { uri: null; absent:
  */
 export function siteOrigin(value: string | undefined): string | null {
   if (value === undefined) return null;
-  // Trailing slashes stripped so the joined path never doubles one. Not coerced any further: an
-  // origin that does not parse is an origin this code does not have.
-  const trimmed = value.trim().replace(/\/+$/, "");
+  const trimmed = value.trim();
   if (trimmed === "") return null;
+
+  /*
+   * Refused, every one of these, rather than carried onto a chain:
+   *
+   *   - Internal whitespace or a control character. `new URL` *silently deletes* a tab, newline or
+   *     carriage return anywhere in the input — `https://x.com/a\nb` parses to `https://x.com/ab`
+   *     with no complaint — and percent-encodes a space. A value that has to be repaired to be a
+   *     url is a value this code does not understand, and guessing at the repair is the thing this
+   *     whole function exists not to do.
+   *   - Anything that is not literally `scheme://host…`. `https:/x.com` (one slash) and
+   *     `http:example.com` (none) both parse, because the WHATWG parser is forgiving about special
+   *     schemes. They parse to something plausible, which is worse than failing: a deployer who
+   *     typed one of those made a mistake, and the right answer to a mistake in immutable storage
+   *     is silence.
+   *   - Credentials. `https://u:p@x.com` keeps `u:p@` in `href`, so a deployment with a password
+   *     in this variable would publish it, permanently, to everyone.
+   *   - A query or a fragment. `https://x.com?a=1` would be joined to `https://x.com?a=1/tender/<id>`,
+   *     where the request id is part of the query string and the path is `/`. Not a pointer to
+   *     anything.
+   */
+  if (/\s/.test(trimmed)) return null;
+  // The rest of the C0 range and DEL, by code point rather than as a regex range: a literal
+  // control character inside a pattern is exactly what a linter should object to, and it did.
+  for (const ch of trimmed) {
+    const code = ch.codePointAt(0) as number;
+    if (code < 0x20 || code === 0x7f) return null;
+  }
+  if (!/^https?:\/\/[^/?#]/.test(trimmed)) return null;
+
+  let url: URL;
   try {
-    const url = new URL(trimmed);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    url = new URL(trimmed);
   } catch {
     return null;
   }
-  return trimmed;
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.username !== "" || url.password !== "") return null;
+  if (url.search !== "" || url.hash !== "") return null;
+
+  /*
+   * Rebuilt from the parsed parts rather than echoed back, so what reaches the chain is the
+   * normalised form — lower-cased host, default port dropped — and cannot carry anything the checks
+   * above did not look at. A base path is kept, because a deployment served under `/procurement`
+   * has its pack page there and `url.origin` alone would point at a host serving something else;
+   * trailing slashes go so the joined path never doubles one.
+   */
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }
 
 export const PACK_PAGE_ORIGIN = siteOrigin(process.env.NEXT_PUBLIC_SITE_URL);

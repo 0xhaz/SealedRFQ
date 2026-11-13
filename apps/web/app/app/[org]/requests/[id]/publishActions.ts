@@ -42,6 +42,17 @@ const TX_HASH = /^0x[0-9a-fA-F]{64}$/;
 const MANIFEST_ROOT = /^0x[0-9a-fA-F]{64}$/;
 
 /**
+ * What the buyer is told when the committed version could not be checked at all.
+ *
+ * One sentence for two states — no readable version, and a read that failed — because they are the
+ * same thing from where the buyer stands: the tender is published and recorded, and nobody can say
+ * whether the version it committed to is still the current one. It does not claim a mismatch,
+ * because none was established.
+ */
+const UNCHECKED =
+  "This tender is published and recorded, and its pack versions could not be read back here, so nothing has checked whether it committed to the version that is current now. Keep the transaction hash and the root: nothing here records which version a tender committed to.";
+
+/**
  * Did the tender commit to the version that is current *now*?
  *
  * The buyer's pack is read when the publish page renders and then sits in a form for as long as
@@ -61,6 +72,14 @@ const MANIFEST_ROOT = /^0x[0-9a-fA-F]{64}$/;
  * immediately before signing are both better than this and both belong to the final review: one is
  * a migration and the other is a new round trip in the signing path. This is the half that fits
  * here, and it converts a permanent silent wrong statement into a reportable fact.
+ *
+ * IT CANNOT THROW, AND THAT IS LOAD-BEARING RATHER THAN TIDY. It runs after `recordChainTender` has
+ * succeeded, inside the same `try`, so a read that failed here used to be caught by the outer
+ * handler and returned as `{ ok: false, "we could not record the link" }` — about a link that *was*
+ * recorded. The buyer was then shown "Published, but not recorded" and a "Record it now" button
+ * whose retry would hit the unique constraint and refuse. A check that exists to prevent a false
+ * statement cannot be allowed to produce one, so the read is caught here and reported as what it
+ * is: the comparison did not happen.
  */
 async function checkCommitment(
   userId: string,
@@ -68,10 +87,16 @@ async function checkCommitment(
   requestId: string,
   committed: string,
 ): Promise<string | undefined> {
-  const current = currentPackVersion(await packVersions(userId, orgId, requestId));
-  if (current === null) {
-    return "This tender committed to a pack version that is no longer readable here. Keep the transaction hash: the root it carries is the only record of which version it committed to.";
+  let versions: Awaited<ReturnType<typeof packVersions>>;
+  try {
+    versions = await packVersions(userId, orgId, requestId);
+  } catch {
+    // Deliberately not described to the buyer: the failure is ours, and what they need is the
+    // consequence — the check did not happen — plus the two values nothing else records.
+    return UNCHECKED;
   }
+  const current = currentPackVersion(versions);
+  if (current === null) return UNCHECKED;
   // Case-insensitively, because a `bytes32` encodes identically either way and the question is
   // whether the two name the same version, not how they were typed.
   if (current.manifestRoot.toLowerCase() === committed.toLowerCase()) return undefined;
@@ -131,8 +156,10 @@ export async function recordPublishedRfqAction(input: RecordInput): Promise<Reco
     revalidatePath(`${base}/audit`);
     revalidatePath(`${base}/audit/${input.requestId}`);
 
-    // After the recording, not before: the link is the fact worth keeping, and a comparison that
-    // threw would otherwise cost the buyer the one thing this action exists to write.
+    // After the recording, not before: the link is the fact worth keeping. `checkCommitment` is
+    // total — it catches its own read — so a database that fails here cannot turn a recorded link
+    // into "we could not record the link", which is what this comment used to claim it prevented
+    // while the code did the opposite.
     return {
       ok: true,
       staleCommitment: await checkCommitment(

@@ -494,6 +494,51 @@ describe("the origin a pack url is built on", () => {
     }
   });
 
+  it("refuses a scheme the parser would repair into something plausible", () => {
+    // Both parse — the WHATWG parser is forgiving about special schemes — and both come from a
+    // deployer who mistyped. `https:/x.com` becomes `https://x.com/` and `http:example.com`
+    // becomes `http://example.com/`, which is a guess, and a guess in immutable storage is the one
+    // thing this function exists not to make.
+    expect(siteOrigin("https:/tenders.example.gov")).toBeNull();
+    expect(siteOrigin("http:tenders.example.gov")).toBeNull();
+    expect(siteOrigin("https:")).toBeNull();
+  });
+
+  it("refuses credentials rather than publishing them permanently", () => {
+    // `href` keeps `user:secret@`, so this would put a password on a public chain for ever.
+    expect(siteOrigin("https://user:secret@tenders.example.gov")).toBeNull();
+    expect(siteOrigin("https://user@tenders.example.gov")).toBeNull();
+  });
+
+  it("refuses a query or a fragment, which the joined path would land inside", () => {
+    // `https://x.gov?a=1` + `/tender/<id>` is `https://x.gov?a=1/tender/<id>`: the request id ends
+    // up inside a query string and the path is `/`.
+    expect(siteOrigin("https://tenders.example.gov?a=1")).toBeNull();
+    expect(siteOrigin("https://tenders.example.gov/base?a=1")).toBeNull();
+    expect(siteOrigin("https://tenders.example.gov#frag")).toBeNull();
+  });
+
+  it("refuses embedded whitespace and control characters, which the parser deletes in silence", () => {
+    // `new URL("https://x.gov/a\nb")` is `https://x.gov/ab` with no complaint, so a value with a
+    // stray newline would be published as a different url than the one that was configured.
+    expect(siteOrigin("https://tenders.example.gov/a\nb")).toBeNull();
+    expect(siteOrigin("https://tenders.example.gov/a b")).toBeNull();
+    expect(siteOrigin("https://tenders.example.gov/a\tb")).toBeNull();
+    expect(siteOrigin("https://tenders\u0000.example.gov")).toBeNull();
+  });
+
+  it("publishes the normalised form, not the string it was handed", () => {
+    // Rebuilt from the parsed parts: host lower-cased, a default port dropped. The same
+    // deployment configured two ways must not put two different urls on a chain.
+    expect(siteOrigin("https://Tenders.Example.GOV")).toBe("https://tenders.example.gov");
+    expect(siteOrigin("https://tenders.example.gov:443")).toBe("https://tenders.example.gov");
+    expect(siteOrigin("http://tenders.example.gov:80/base/")).toBe(
+      "http://tenders.example.gov/base",
+    );
+    // A non-default port is part of the origin and stays.
+    expect(siteOrigin("https://tenders.example.gov:8443")).toBe("https://tenders.example.gov:8443");
+  });
+
   it("takes a configured origin, and does not double the path separator", () => {
     expect(siteOrigin("https://tenders.example.gov")).toBe("https://tenders.example.gov");
     expect(siteOrigin("https://tenders.example.gov/")).toBe("https://tenders.example.gov");

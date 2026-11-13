@@ -183,7 +183,7 @@ derived from anything the buyer chose:
 
 | Field | Value | What that means |
 |---|---|---|
-| `rubricHash` | `hash("sealedrfq.rubric.absent.v1\n<request id>")` | **A placeholder.** No rubric is published, so the award's "scored against a rubric fixed before bidding" claim has nothing behind it on this path |
+| `rubricHash` | `hashScoringRubric(STANDARD_RUBRIC)` | **Not a placeholder, and not per-tender.** It is the hash of the weights the evaluator actually applies — price 50, delivery 30, quality 20 — so the award's verification works and anyone can recompute it. What it is not is criteria the buyer chose: `requests` carries no rubric, so every tender published here commits to the same weights, and the publish page says so |
 | `region` | `"global"` | Hard-coded. See §2.3 — it contradicts the gate |
 | `retentionBps` | `0` | No retention is ever withheld |
 | `transitWindow` | `0` | Fixed |
@@ -467,8 +467,10 @@ Not yet, and the shortest honest list of what would have to change first:
 2. **Give an invited supplier a way to reach the pack the tender commits to.** The tender now
    commits to its pack's manifest root, but for an invite-only tender — which is every tender today
    — it carries no url, because the pack page is open to all or to none (§4.3). A bidder can check
-   a pack it was given and cannot find one it was not. And a `rubricHash` placeholder means the
-   award has no fixed rubric behind it.
+   a pack it was given and cannot find one it was not. And let a buyer set the scoring criteria:
+   `rubricHash` is a real commitment now, but to the same standard weights for every tender (§4.2),
+   so "scored against a rubric fixed before bidding" is true and "scored against *this* tender's
+   rubric" is not.
 3. **Decide what `verification_status` means, and have something set it** — an issuer, a date,
    evidence, an expiry — or stop rendering it as company verification (§3.1).
 4. **Make the signer nomination load-bearing** (§5.1), and establish that a bidder address is
