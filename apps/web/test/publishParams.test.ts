@@ -13,12 +13,13 @@ import { hashText } from "@/lib/docHash";
 import { parseEther } from "viem";
 import { toLocalInput } from "../lib/deadlines";
 import {
+  PACK_PAGE_ORIGIN,
   type PublishForm,
   type PublishRequest,
   buildCreateParams,
   parseUsdc,
+  publicPackUri,
   publishable,
-  requestCommitment,
 } from "../lib/v2/publishParams";
 
 const NOW = 1_800_000_000;
@@ -30,6 +31,13 @@ const request: PublishRequest = {
   status: "open",
   inviteOnly: true,
 };
+
+/** A pack root in the shape `pack_versions` hands one back: 0x and 64 lowercase hex. */
+const PACK_ROOT = `0x${"ab".repeat(32)}` as const;
+const OTHER_ROOT = `0x${"cd".repeat(32)}` as const;
+
+/** An openly-advertised request, the only kind whose pack page serves anybody. */
+const openRequest: PublishRequest = { ...request, inviteOnly: false };
 
 const form = (over: Partial<PublishForm> = {}): PublishForm => ({
   budget: "5",
@@ -53,6 +61,7 @@ const build = (over: Partial<PublishForm> = {}, extra?: Partial<Parameters<typeo
     policy: { minBuyerStakeBps: 500, minDepositBps: 200 },
     v1Qualifier: null,
     chainNow: NOW,
+    pack: { manifestRoot: PACK_ROOT, uri: publicPackUri(request) },
     ...extra,
   });
 
@@ -120,6 +129,7 @@ describe("the escrow a buyer is asked to sign for", () => {
       policy: { minBuyerStakeBps: 500, minDepositBps: 200 },
       v1Qualifier: null,
       chainNow: NOW,
+      pack: { manifestRoot: PACK_ROOT, uri: null },
     });
     expect(built.ok).toBe(true);
     if (!built.ok) return;
@@ -133,6 +143,7 @@ describe("the escrow a buyer is asked to sign for", () => {
       policy: { minBuyerStakeBps: 6000, minDepositBps: 200 },
       v1Qualifier: null,
       chainNow: NOW,
+      pack: { manifestRoot: PACK_ROOT, uri: null },
     });
     expect(built.ok).toBe(false);
     if (built.ok) return;
@@ -267,21 +278,6 @@ describe("deadlines and windows, checked against chain time", () => {
 });
 
 describe("what the on-chain record is made to commit to", () => {
-  it("names this request, so two requests never share a metadata hash", () => {
-    const a = build();
-    const b = buildCreateParams({
-      request: { ...request, id: "22222222-2222-2222-2222-222222222222" },
-      form: form(),
-      policy: { minBuyerStakeBps: 500, minDepositBps: 200 },
-      v1Qualifier: null,
-      chainNow: NOW,
-    });
-    expect(a.ok && b.ok).toBe(true);
-    if (!a.ok || !b.ok) return;
-    expect(a.plan.params.metadataHash).not.toBe(b.plan.params.metadataHash);
-    expect(requestCommitment(request.id, request.title)).toContain(request.id);
-  });
-
   it("asks for a proposal document only for an RFP", () => {
     expect(build().ok && (build() as { plan: { params: { requiresProposal: boolean } } }).plan.params.requiresProposal).toBe(false);
     const rfp = buildCreateParams({
@@ -290,6 +286,7 @@ describe("what the on-chain record is made to commit to", () => {
       policy: { minBuyerStakeBps: 500, minDepositBps: 200 },
       v1Qualifier: null,
       chainNow: NOW,
+      pack: { manifestRoot: PACK_ROOT, uri: null },
     });
     expect(rfp.ok).toBe(true);
     if (!rfp.ok) return;
@@ -347,5 +344,97 @@ describe("the rubric a published tender commits to", () => {
   it("totals 100, or the weights do not mean what they say", () => {
     const { price, delivery, quality } = STANDARD_RUBRIC;
     expect(price + delivery + quality).toBe(100);
+  });
+});
+
+/**
+ * The commitment this whole sub-project exists to make.
+ *
+ * Before the pack existed, `metadataHash` was `hashText("sealedrfq.request.v1\n<id>\n<title>")` and
+ * `metadataURI` was the empty string: a tender committed to its own name and to no documents at
+ * all. Anyone could have re-typed the pack after bidding opened and nothing on chain would
+ * disagree. The manifest root is a commitment with content — the effective documents, the closing
+ * date and the rubric, in one hash — so a supplier can prove what it priced and a buyer can prove
+ * what it published.
+ */
+describe("the pack a published tender commits to", () => {
+  it("commits the pack's manifest root as the metadata hash", () => {
+    const built = build();
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.plan.params.metadataHash).toBe(PACK_ROOT);
+  });
+
+  it("carries the root through unchanged, with no second normalisation", () => {
+    // `buildManifest` lowercases once and `pack_versions` stores that form; re-casing it here would
+    // be a second boundary with its own opinion, and the root a supplier compares against is the
+    // one the database holds.
+    const built = build({}, { pack: { manifestRoot: PACK_ROOT, uri: null } });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.plan.params.metadataHash).toBe(PACK_ROOT);
+  });
+
+  it("gives two packs two different commitments", () => {
+    const a = build({}, { pack: { manifestRoot: PACK_ROOT, uri: null } });
+    const b = build({}, { pack: { manifestRoot: OTHER_ROOT, uri: null } });
+    expect(a.ok && b.ok).toBe(true);
+    if (!a.ok || !b.ok) return;
+    expect(a.plan.params.metadataHash).not.toBe(b.plan.params.metadataHash);
+  });
+
+  it("refuses to publish a tender whose request has no pack", () => {
+    // A tender that commits to no documents is the defect this sub-project exists to fix.
+    const built = build({}, { pack: null });
+    expect(built.ok).toBe(false);
+    if (built.ok) return;
+    expect(built.error).toMatch(/document pack/);
+  });
+
+  it("refuses a root that is not a 32-byte hash, rather than signing it", () => {
+    for (const bad of ["", "0x", PACK_ROOT.slice(0, -2), `${PACK_ROOT}ab`, "not a hash"]) {
+      const built = build({}, { pack: { manifestRoot: bad as `0x${string}`, uri: null } });
+      expect(built.ok).toBe(false);
+    }
+  });
+
+  it("points metadataURI at the published pack", () => {
+    const built = build({}, { pack: { manifestRoot: PACK_ROOT, uri: publicPackUri(openRequest) } });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.plan.params.metadataURI).toMatch(/\/tender\//);
+  });
+
+  it("publishes an absolute url, because a chain reader has no idea which host this is", () => {
+    const uri = publicPackUri(openRequest);
+    expect(uri).toBe(`${PACK_PAGE_ORIGIN}/tender/${openRequest.id}`);
+    // The whole point: a stranger reading `RFQCreated` can paste this into a browser.
+    expect(new URL(uri as string).protocol).toMatch(/^https?:$/);
+  });
+
+  it("publishes no url for a tender whose pack page serves nobody", () => {
+    /*
+     * `app.pack_is_public` (migration 0026) admits a pack to a reader with no account only when the
+     * request is not invite-only AND a version is published. `invite_only` defaults to true, so for
+     * an invite-only tender `/tender/<id>` is a 404 for everyone — including an invited supplier
+     * holding an account, because that route is gated on openness and not on invitation. A 404 is
+     * also the answer that route gives for a tender that does not exist, so an on-chain url
+     * resolving to one would say "no such tender" about a tender that is real and published.
+     * The root is the commitment; the url is a convenience, and an unresolvable convenience is
+     * worse than an honestly absent one.
+     */
+    expect(publicPackUri(request)).toBeNull();
+    const built = build({ invitees: "", publishPublicly: true });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.plan.params.metadataURI).toBe("");
+    // And the commitment is made anyway, which is the half that is not a convenience.
+    expect(built.plan.params.metadataHash).toBe(PACK_ROOT);
+  });
+
+  it("does not confuse the on-chain invite list with the workspace's", () => {
+    // Publishing a workspace-invite-only request as an open on-chain tender does not make its pack
+    // page serve anybody: 0026 reads `requests.invite_only`, which that tick does not change.
+    expect(publicPackUri({ ...request, inviteOnly: true })).toBeNull();
   });
 });

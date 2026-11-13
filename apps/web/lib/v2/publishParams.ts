@@ -20,7 +20,6 @@
 import { STANDARD_RUBRIC, hashScoringRubric } from "@sealedrfq/shared";
 import { type Address, type Hex, parseUnits, toHex } from "viem";
 import { type Deadlines, checkDeadlines, toUnix } from "../deadlines";
-import { hashText } from "../docHash";
 import { MAX_INVITEES, parseInvitees } from "../invitees";
 
 export const USDC_DECIMALS = 6;
@@ -118,6 +117,12 @@ export type PublishInput = {
   v1Qualifier: Address | null;
   /** Chain time, not the browser's: a clock that is behind offers a deadline already past. */
   chainNow: number;
+  /**
+   * The request's published pack, or null when it has none.
+   *
+   * Null is a refusal and not a default. See `buildCreateParams`.
+   */
+  pack: PublishPack | null;
 };
 
 export type PublishPlan = {
@@ -153,14 +158,63 @@ export function parseUsdc(text: string): bigint | null {
 }
 
 /**
- * What the on-chain record commits to: this workspace request, by id and title.
+ * The published document pack this tender commits to, as the publish page reads it.
  *
- * The chain cannot hold the request, so it holds a digest of which request this is. That makes the
- * link checkable in one direction — anyone shown the request can recompute the hash the tender
- * carries — which is strictly more than a tender with a zero metadata hash offers.
+ * `manifestRoot` is the current version's root out of `pack_versions`, where `assertPrefixedSha256`
+ * has already proved its shape and `buildManifest` has already lowercased the hashes under it. It
+ * is passed through to `metadataHash` verbatim: a second normalisation here would be a second
+ * boundary with its own opinion, and the value a supplier compares against is the one the database
+ * holds.
  */
-export const requestCommitment = (requestId: string, title: string) =>
-  `sealedrfq.request.v1\n${requestId}\n${title}`;
+export type PublishPack = {
+  manifestRoot: Hex;
+  /** The absolute url serving that pack to anybody, or null when nothing serves it. */
+  uri: string | null;
+};
+
+/**
+ * The origin a published pack url is built on.
+ *
+ * The same value `app/layout.tsx` resolves `metadataBase` from, and deliberately not a second
+ * variable: two origins would eventually disagree, and the one that reached the chain would be the
+ * one nobody noticed was wrong.
+ */
+export const PACK_PAGE_ORIGIN = process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.sealedrfq.com";
+
+/**
+ * Where this request's pack is served to a reader with no account — or null, when nowhere is.
+ *
+ * ABSOLUTE, NOT RELATIVE. `metadataURI` goes into contract storage and into the `RFQCreated` event,
+ * and it is read by indexers and by people who have never seen this application and have no idea
+ * which host it runs on. `/tender/<id>` resolves against whatever origin the reader happens to be
+ * on, which for a chain reader is no origin at all. A pointer a stranger cannot follow is not a
+ * pointer, so the origin travels with it.
+ *
+ * NULL FOR AN INVITE-ONLY REQUEST, AND THIS IS THE DECISION TO ARGUE WITH. Migration 0026's
+ * `app.pack_is_public` admits a pack to a sessionless reader on two terms: the request is not
+ * invite-only, and a version is published. `publishPack` supplies the second. `requests.invite_only`
+ * defaults to true and nothing in the application sets it false, so today `/tender/<id>` is a 404
+ * for every tender — including for an invited supplier holding an account, because that route is
+ * gated on the tender being open rather than on the reader being invited.
+ *
+ * A 404 there is also the answer for a request id that matches nothing, which is deliberate (the
+ * four absent states are made indistinguishable so that an unannounced tender's existence is not
+ * leaked). So an on-chain url that resolves to one would be the chain saying "no such tender" about
+ * a tender that is real, published and funded — a worse statement than saying nothing. `metadataHash`
+ * is the commitment and the url is the convenience; the commitment is made either way, and the
+ * convenience is offered only where it works. The publish page says which of the two happened in
+ * words, so a buyer is never surprised by it afterwards.
+ *
+ * It reads `request.inviteOnly` and not the on-chain invite list: ticking "publish as a public
+ * tender" empties the contract's invitee array and changes nothing 0026 looks at.
+ */
+export function publicPackUri(request: PublishRequest): string | null {
+  if (request.inviteOnly) return null;
+  return `${PACK_PAGE_ORIGIN}/tender/${request.id}`;
+}
+
+/** The one shape a bytes32 pack root may have. Refused, never coerced into. */
+const PACK_ROOT = /^0x[0-9a-fA-F]{64}$/;
 
 /**
  * The rubric hash for a request with no published rubric.
@@ -210,10 +264,37 @@ export function publishable(request: PublishRequest): string | null {
 }
 
 export function buildCreateParams(input: PublishInput): PublishBuild {
-  const { request, form, policy, chainNow } = input;
+  const { request, form, policy, chainNow, pack } = input;
 
   const blocked = publishable(request);
   if (blocked) return { ok: false, error: blocked };
+
+  /*
+   * NO PACK, NO TENDER — and this is stricter than the flow used to be, on purpose.
+   *
+   * `metadataHash` used to be a hash over the request's id and title, and `metadataURI` the empty
+   * string. A tender therefore committed to its own name and to no documents: the pack could be
+   * re-typed after bidding opened and nothing on chain would disagree, which is the gap the
+   * architecture audit ranked highest and the one this sub-project exists to close. The spec's
+   * migration note settles what to do about a request with no pack — "the publish flow reports that
+   * rather than inventing one" — so there is nothing to fall back to and no placeholder to invent.
+   *
+   * The refusal names the instrument and where it is, because a refusal a buyer cannot act on is a
+   * dead end; the publish page withholds the control outright and links there.
+   */
+  if (pack === null) {
+    return {
+      ok: false,
+      error:
+        "This request has no published document pack, and a tender commits to its pack. Assemble the documents on the request's document pack page and publish the pack first; the tender then carries that version's manifest root, which is what a bid cites and what proves afterwards what suppliers were asked to price.",
+    };
+  }
+  if (!PACK_ROOT.test(pack.manifestRoot)) {
+    return {
+      ok: false,
+      error: `The pack's manifest root is not a 32-byte hash ("${pack.manifestRoot}"), so nothing here will put it on chain as one. Re-publish the pack, or report this: the root is read straight out of \`pack_versions\`, which already refuses any other shape.`,
+    };
+  }
 
   const budget = parseUsdc(form.budget);
   if (budget === null) {
@@ -286,7 +367,9 @@ export function buildCreateParams(input: PublishInput): PublishBuild {
       isPublic,
       params: {
         rubricHash: hashScoringRubric(STANDARD_RUBRIC),
-        metadataHash: hashText(requestCommitment(request.id, request.title)),
+        // The pack's root, verbatim: the effective documents, the closing date and the rubric in
+        // one hash. Not a digest of the request's name, which committed to no documents at all.
+        metadataHash: pack.manifestRoot,
         category: label(request.type.toLowerCase()),
         region: label("global"),
         budget,
@@ -307,7 +390,8 @@ export function buildCreateParams(input: PublishInput): PublishBuild {
         requiresProposal: request.type === "RFP",
         invitees: invited.addresses,
         requiresQualification: form.concordiumGate && v1QualifierSet,
-        metadataURI: "",
+        // Empty is the honest value where no url resolves, not a default. `publicPackUri` says why.
+        metadataURI: pack.uri ?? "",
       },
     },
   };

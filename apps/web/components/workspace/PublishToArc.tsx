@@ -11,6 +11,7 @@ import { v2Contracts } from "@/lib/v2/arcEvidence";
 import {
   CONCORDIUM_GATE_ABI,
   type PublishForm,
+  type PublishPack,
   type PublishRequest,
   buildCreateParams,
   publishable,
@@ -76,10 +77,17 @@ type ChainFacts = {
 
 const usdc = (v: bigint) => `${formatUnits(v, 6)} USDC`;
 
+/**
+ * `pack` is the published pack version the tender will commit to, or null when the request has
+ * none. It is read on the server — `pack_versions` is behind row-level security and this component
+ * has no database — and passed down rather than fetched, which also means the refusal for a missing
+ * pack is decided once, in `buildCreateParams`, and not twice with two chances to disagree.
+ */
 export function PublishToArc({
   request,
+  pack,
   refusal,
-}: { request: PublishRequest; refusal?: string }) {
+}: { request: PublishRequest; pack: PublishPack | null; refusal?: string }) {
   const registry = v2Contracts?.QualifiedRFQRegistryV2;
   const config = useConfig();
   const router = useRouter();
@@ -206,6 +214,7 @@ export function PublishToArc({
           // here and not a source: a machine minutes behind the network would otherwise keep
           // accepting a closing date the chain has already passed.
           chainNow: facts.now + Math.max(0, Math.floor((Date.now() - facts.readAt) / 1000)),
+          pack,
         })
       : null;
 
@@ -526,11 +535,25 @@ export function PublishToArc({
                   {plan.plan.gate ? " · Concordium-verified only" : ""}
                 </b>
               </div>
+              <div className="kv">
+                <span>Commits to pack version root</span>
+                <b className="mono-sm">{plan.plan.params.metadataHash}</b>
+              </div>
+              <div className="kv">
+                <span>Pack address on chain</span>
+                <b className="mono-sm">
+                  {plan.plan.params.metadataURI === ""
+                    ? "none — this request is invite-only, so its pack page serves nobody"
+                    : plan.plan.params.metadataURI}
+                </b>
+              </div>
               <div className="note">
-                No scoring rubric document has been published for this request, so the rubric hash
-                commits to the request's identity rather than to a rubric. The award check only
-                requires the same value back, so this weakens nothing — and it is not a published
-                rubric, which is why it is said here rather than implied.
+                That root is one hash over the pack's effective documents, its closing date and the
+                scoring rubric. It is what a bid cites, so afterwards "which version did this bid
+                price?" is a string comparison rather than your word against a supplier's. The
+                address beside it is a convenience and the root is the commitment — which is why a
+                tender whose pack page serves nobody carries the root and no address, rather than a
+                url that would resolve to a page saying no such tender exists.
               </div>
             </>
           )}
