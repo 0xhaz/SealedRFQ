@@ -19,9 +19,8 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
  * uninvited-stranger cases are not passing on a fixture that was never visible to begin with.
  */
 
-const { acknowledgePack, acknowledgedOrdinal, recordDownload, downloadersFor } = await import(
-  "../src/packAccess.js"
-);
+const { acknowledgePack, acknowledgedOrdinal, recordDownload, downloadersFor, relatedToRequest } =
+  await import("../src/packAccess.js");
 const { PackError } = await import("../src/packs.js");
 const { pool, withTenant } = await import("../src/index.js");
 
@@ -83,13 +82,14 @@ const acks = async () => {
 
 const downloads = async () => {
   const { rows } = await admin.query(
-    "SELECT request_id, pack_document_id, org_id, anon_token FROM pack_downloads ORDER BY at, pack_document_id",
+    "SELECT request_id, pack_document_id, org_id, anon_token, token_presented FROM pack_downloads ORDER BY at, pack_document_id",
   );
   return rows as Array<{
     request_id: string;
     pack_document_id: string;
     org_id: string | null;
     anon_token: string | null;
+    token_presented: boolean | null;
   }>;
 };
 
@@ -258,8 +258,10 @@ withDb("acknowledging a pack version", () => {
 withDb("the download log", () => {
   it("records a signed-in organisation's download", async () => {
     await recordDownload({ requestId: REQUEST, packDocumentId: DOC_A, orgId: SUPPLIER_ORG });
+    // `tokenReturned` is null and not false: there is no token, so "did it come back?" has no
+    // answer — and an organisation has identified itself, which is stronger than any token.
     expect(await downloadersFor(BUYER, ORG, REQUEST)).toEqual([
-      { orgId: SUPPLIER_ORG, anonToken: null },
+      { orgId: SUPPLIER_ORG, anonToken: null, tokenReturned: null },
     ]);
   });
 
@@ -270,20 +272,36 @@ withDb("the download log", () => {
    * downloaded" mean that supplier too.
    */
   it("lists an anonymous downloader by token so an addendum can still reach them", async () => {
-    await recordDownload({ requestId: REQUEST, packDocumentId: DOC_A, anonToken: TOKEN });
-    expect(await downloadersFor(BUYER, ORG, REQUEST)).toEqual([{ orgId: null, anonToken: TOKEN }]);
+    await recordDownload({
+      requestId: REQUEST,
+      packDocumentId: DOC_A,
+      anonToken: TOKEN,
+      tokenPresented: false,
+    });
+    expect(await downloadersFor(BUYER, ORG, REQUEST)).toEqual([
+      { orgId: null, anonToken: TOKEN, tokenReturned: false },
+    ]);
   });
 
   it("deduplicates a downloader who fetched three files", async () => {
     // This is a notification list, not a hit counter.
     for (const d of [DOC_A, DOC_B, DOC_C]) {
       await recordDownload({ requestId: REQUEST, packDocumentId: d, orgId: SUPPLIER_ORG });
-      await recordDownload({ requestId: REQUEST, packDocumentId: d, anonToken: TOKEN });
+      // The first fetch mints the token and the next two present the cookie it was handed back in,
+      // which is what a visitor taking three files actually looks like.
+      await recordDownload({
+        requestId: REQUEST,
+        packDocumentId: d,
+        anonToken: TOKEN,
+        tokenPresented: d !== DOC_A,
+      });
     }
     const list = await downloadersFor(BUYER, ORG, REQUEST);
+    // One addressee each, and the token's `bool_or` is true because it came back — which is the
+    // whole of what the buyer may conclude from it.
     expect(list).toEqual([
-      { orgId: SUPPLIER_ORG, anonToken: null },
-      { orgId: null, anonToken: TOKEN },
+      { orgId: SUPPLIER_ORG, anonToken: null, tokenReturned: null },
+      { orgId: null, anonToken: TOKEN, tokenReturned: true },
     ]);
     // Deduplicated in the reading and not in the writing: the log keeps every fetch, because "when
     // did they take it?" is a different question from "who must this addendum reach?".
@@ -293,8 +311,18 @@ withDb("the download log", () => {
   it("lists each distinct downloader once", async () => {
     await recordDownload({ requestId: REQUEST, packDocumentId: DOC_A, orgId: SUPPLIER_ORG });
     await recordDownload({ requestId: REQUEST, packDocumentId: DOC_A, orgId: RIVAL_ORG });
-    await recordDownload({ requestId: REQUEST, packDocumentId: DOC_B, anonToken: TOKEN });
-    await recordDownload({ requestId: REQUEST, packDocumentId: DOC_B, anonToken: OTHER_TOKEN });
+    await recordDownload({
+      requestId: REQUEST,
+      packDocumentId: DOC_B,
+      anonToken: TOKEN,
+      tokenPresented: false,
+    });
+    await recordDownload({
+      requestId: REQUEST,
+      packDocumentId: DOC_B,
+      anonToken: OTHER_TOKEN,
+      tokenPresented: false,
+    });
     const list = await downloadersFor(BUYER, ORG, REQUEST);
     expect(list).toHaveLength(4);
     expect(
@@ -313,7 +341,12 @@ withDb("the download log", () => {
 
   it("shows the download log to the buyer and to nobody else", async () => {
     await recordDownload({ requestId: REQUEST, packDocumentId: DOC_A, orgId: SUPPLIER_ORG });
-    await recordDownload({ requestId: REQUEST, packDocumentId: DOC_A, anonToken: TOKEN });
+    await recordDownload({
+      requestId: REQUEST,
+      packDocumentId: DOC_A,
+      anonToken: TOKEN,
+      tokenPresented: false,
+    });
     expect(await downloadersFor(BUYER, ORG, REQUEST)).toHaveLength(2);
     // Not to a bidder, not even to the bidder whose own download it is: the list is the buyer's
     // notification scope, and a bidder reading it learns which rivals are pricing the work.
@@ -327,12 +360,17 @@ withDb("the download log", () => {
 
   it("keeps one tender's downloads out of another's list", async () => {
     await recordDownload({ requestId: REQUEST, packDocumentId: DOC_A, orgId: SUPPLIER_ORG });
-    await recordDownload({ requestId: OTHER_REQUEST, packDocumentId: DOC_OTHER, anonToken: TOKEN });
+    await recordDownload({
+      requestId: OTHER_REQUEST,
+      packDocumentId: DOC_OTHER,
+      anonToken: TOKEN,
+      tokenPresented: true,
+    });
     expect(await downloadersFor(BUYER, ORG, REQUEST)).toEqual([
-      { orgId: SUPPLIER_ORG, anonToken: null },
+      { orgId: SUPPLIER_ORG, anonToken: null, tokenReturned: null },
     ]);
     expect(await downloadersFor(BUYER, ORG, OTHER_REQUEST)).toEqual([
-      { orgId: null, anonToken: TOKEN },
+      { orgId: null, anonToken: TOKEN, tokenReturned: true },
     ]);
   });
 
@@ -345,7 +383,12 @@ withDb("the download log", () => {
    */
   it("refuses a download of a document that belongs to another tender", async () => {
     await expect(
-      recordDownload({ requestId: REQUEST, packDocumentId: DOC_OTHER, anonToken: TOKEN }),
+      recordDownload({
+        requestId: REQUEST,
+        packDocumentId: DOC_OTHER,
+        anonToken: TOKEN,
+        tokenPresented: false,
+      }),
     ).rejects.toThrow(PackError);
     expect(await downloads()).toEqual([]);
   });
@@ -358,7 +401,12 @@ withDb("the download log", () => {
    */
   it("refuses a download against a pack that has not been published", async () => {
     await expect(
-      recordDownload({ requestId: DRAFT_REQUEST, packDocumentId: DOC_DRAFT, anonToken: TOKEN }),
+      recordDownload({
+        requestId: DRAFT_REQUEST,
+        packDocumentId: DOC_DRAFT,
+        anonToken: TOKEN,
+        tokenPresented: false,
+      }),
     ).rejects.toThrow(PackError);
     expect(await downloads()).toEqual([]);
   });
@@ -369,6 +417,7 @@ withDb("the download log", () => {
         requestId: "bbbbbbbb-0000-0000-0000-0000000000ff",
         packDocumentId: DOC_A,
         anonToken: TOKEN,
+        tokenPresented: false,
       }),
     ).rejects.toThrow(PackError);
     expect(await downloads()).toEqual([]);
@@ -445,8 +494,107 @@ withDb("the download log", () => {
   it("records the organisation on the application's word, because there is no session to check", async () => {
     await recordDownload({ requestId: REQUEST, packDocumentId: DOC_A, orgId: STRANGER_ORG });
     expect(await downloadersFor(BUYER, ORG, REQUEST)).toEqual([
-      { orgId: STRANGER_ORG, anonToken: null },
+      { orgId: STRANGER_ORG, anonToken: null, tokenReturned: null },
     ]);
+  });
+
+  /**
+   * The provenance flag belongs to the token and to nothing else, both ways round.
+   *
+   * This is the application guard, which is why the two refusals are `PackError`s rather than
+   * SQLSTATEs; the column's own half of the rule is observed as a raw statement below, because a
+   * call through this function can never reach it.
+   *
+   * The second case is the one worth having. A caller that passes `tokenPresented` beside an
+   * organisation is a caller that has confused the two kinds of downloader, and the value it would
+   * write is a claim about a cookie that was never involved — in a column the buyer reads.
+   */
+  it("refuses a token with no provenance, and a provenance with no token", async () => {
+    await expect(
+      recordDownload({ requestId: REQUEST, packDocumentId: DOC_A, anonToken: TOKEN }),
+    ).rejects.toThrow(/presented or minted/);
+    await expect(
+      recordDownload({
+        requestId: REQUEST,
+        packDocumentId: DOC_A,
+        orgId: SUPPLIER_ORG,
+        tokenPresented: true,
+      }),
+    ).rejects.toThrow(/no token/);
+    expect(await downloads()).toEqual([]);
+  });
+
+  /**
+   * Every download is logged, and the one that minted its token is still in the list.
+   *
+   * THE POINT OF THE COLUMN, and the reason it exists instead of the gate it replaced. The declined
+   * proposal was that a tokenless `GET` write nothing — which would drop the first row below
+   * entirely, and with it every cookieless supplier, out of the scope an addendum has to reach.
+   * Both rows are here; what the buyer gains is that they are distinguishable.
+   */
+  it("logs a minted-token download as well as a presented one, and labels which", async () => {
+    await recordDownload({
+      requestId: REQUEST,
+      packDocumentId: DOC_A,
+      anonToken: TOKEN,
+      tokenPresented: false,
+    });
+    await recordDownload({
+      requestId: REQUEST,
+      packDocumentId: DOC_B,
+      anonToken: OTHER_TOKEN,
+      tokenPresented: false,
+    });
+    await recordDownload({
+      requestId: REQUEST,
+      packDocumentId: DOC_B,
+      anonToken: TOKEN,
+      tokenPresented: true,
+    });
+    expect(await downloadersFor(BUYER, ORG, REQUEST)).toEqual([
+      // Came back for a second file: a visitor that kept the cookie it was handed.
+      { orgId: null, anonToken: TOKEN, tokenReturned: true },
+      // One fetch and nothing since, which is what a crawler pass looks like — and also what a
+      // genuine supplier's first download looks like, which is why nobody is dropped for it.
+      { orgId: null, anonToken: OTHER_TOKEN, tokenReturned: false },
+    ]);
+    expect(await downloads()).toHaveLength(3);
+  });
+});
+
+/**
+ * Which organisations have a part in a tender, which is what decides how a download is attributed
+ * and nothing else.
+ *
+ * The route that calls this serves the bytes either way: `app.pack_is_public` and the policies that
+ * call it are the only entitlement, and this answers a question about the *record* — whether the
+ * row names the visitor's organisation or an opaque token. A false here is the less privileged
+ * answer, which is why a malformed id and an unreadable tender both produce it.
+ */
+withDb("who has a part in a tender", () => {
+  it("names the buyer and every invited bidder, and nobody else", async () => {
+    expect(await relatedToRequest(BUYER, ORG, REQUEST)).toBe(true);
+    // Both bidders, because both were invited: a rival of the first supplier is still a supplier on
+    // this tender, and the two terms are about a part in the tender rather than about who the buyer
+    // would rather notify.
+    expect(await relatedToRequest(SUPPLIER, SUPPLIER_ORG, REQUEST)).toBe(true);
+    expect(await relatedToRequest(RIVAL, RIVAL_ORG, REQUEST)).toBe(true);
+    // The organisation this function exists for: it exists, it holds an account, and it was neither
+    // invited to this tender nor the buyer of it. Before this, the download route wrote exactly this
+    // organisation permanently into the buyer's notification scope for having looked at an openly
+    // advertised pack — on a page that told it an opaque token was all that was kept.
+    expect(await relatedToRequest(STRANGER, STRANGER_ORG, REQUEST)).toBe(false);
+  });
+
+  /** The invitation is per tender, so a bidder on one is a stranger to the next. */
+  it("is answered per tender and not per organisation", async () => {
+    expect(await relatedToRequest(SUPPLIER, SUPPLIER_ORG, OTHER_REQUEST)).toBe(false);
+    expect(await relatedToRequest(BUYER, ORG, OTHER_REQUEST)).toBe(true);
+  });
+
+  it("answers false for a tender that does not exist and for an id that is not one", async () => {
+    expect(await relatedToRequest(BUYER, ORG, "bbbbbbbb-0000-0000-0000-0000000000ff")).toBe(false);
+    expect(await relatedToRequest(BUYER, ORG, "not-a-uuid")).toBe(false);
   });
 });
 
@@ -502,7 +650,12 @@ withDb("the rules the grants and the write policies make, not the accessors", ()
    * addendum has to reach and then say it reached everyone.
    */
   it("refuses the application role any delete of a download", async () => {
-    await recordDownload({ requestId: REQUEST, packDocumentId: DOC_A, anonToken: TOKEN });
+    await recordDownload({
+      requestId: REQUEST,
+      packDocumentId: DOC_A,
+      anonToken: TOKEN,
+      tokenPresented: false,
+    });
     await expect(
       withTenant(BUYER, ORG, (q) =>
         q.query("DELETE FROM pack_downloads WHERE request_id = $1", [REQUEST]),
@@ -561,7 +714,7 @@ withDb("the rules the grants and the write policies make, not the accessors", ()
   it("admits an anonymous insert against a published pack and refuses one against a draft", async () => {
     await withTenant(null, null, (q) =>
       q.query(
-        "INSERT INTO pack_downloads (request_id, pack_document_id, anon_token) VALUES ($1, $2, $3)",
+        "INSERT INTO pack_downloads (request_id, pack_document_id, anon_token, token_presented) VALUES ($1, $2, $3, false)",
         [REQUEST, DOC_A, TOKEN],
       ),
     );
@@ -569,7 +722,7 @@ withDb("the rules the grants and the write policies make, not the accessors", ()
     await expect(
       withTenant(null, null, (q) =>
         q.query(
-          "INSERT INTO pack_downloads (request_id, pack_document_id, anon_token) VALUES ($1, $2, $3)",
+          "INSERT INTO pack_downloads (request_id, pack_document_id, anon_token, token_presented) VALUES ($1, $2, $3, false)",
           [DRAFT_REQUEST, DOC_DRAFT, TOKEN],
         ),
       ),
@@ -592,7 +745,7 @@ withDb("the rules the grants and the write policies make, not the accessors", ()
     await expect(
       withTenant(null, null, (q) =>
         q.query(
-          "INSERT INTO pack_downloads (request_id, pack_document_id, anon_token) VALUES ($1, $2, $3)",
+          "INSERT INTO pack_downloads (request_id, pack_document_id, anon_token, token_presented) VALUES ($1, $2, $3, false)",
           [REQUEST, DOC_A, "192.168.1.1"],
         ),
       ),
@@ -622,6 +775,36 @@ withDb("the rules the grants and the write policies make, not the accessors", ()
       ),
     ).rejects.toMatchObject({ code: "23514" });
     expect(await acks()).toEqual([]);
+  });
+
+  /**
+   * The provenance rule as the COLUMN holds it, which no call through `recordDownload` can observe:
+   * the guard refuses both halves before a statement is sent, so that test passes unchanged with
+   * `pack_downloads_token_provenance` dropped.
+   *
+   * The constraint is NOT VALID, which exempts the rows written before 0027 and nothing else — a
+   * NOT VALID CHECK is still evaluated for every INSERT and UPDATE. These two statements are what
+   * says so.
+   */
+  it("refuses a token row with no provenance, as the column and not as the guard", async () => {
+    await expect(
+      withTenant(null, null, (q) =>
+        q.query(
+          "INSERT INTO pack_downloads (request_id, pack_document_id, anon_token) VALUES ($1, $2, $3)",
+          [REQUEST, DOC_A, TOKEN],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    await expect(
+      withTenant(null, null, (q) =>
+        q.query(
+          `INSERT INTO pack_downloads (request_id, pack_document_id, org_id, token_presented)
+           VALUES ($1, $2, $3, true)`,
+          [REQUEST, DOC_A, SUPPLIER_ORG],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: "23514" });
+    expect(await downloads()).toEqual([]);
   });
 
   /** `at` is the database's clock, not a value a caller supplies: there is no grant to set it. */

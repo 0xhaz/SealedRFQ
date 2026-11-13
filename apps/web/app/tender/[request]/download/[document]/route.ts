@@ -9,7 +9,7 @@ import {
   tokenCookiePath,
 } from "@/lib/v2/packDownload";
 import { sessionTenant } from "@/lib/v2/tenant";
-import { recordDownload } from "@sealedrfq/db/packAccess";
+import { recordDownload, relatedToRequest } from "@sealedrfq/db/packAccess";
 import { PackError } from "@sealedrfq/db/packs";
 import { publicPackDocumentBytes } from "@sealedrfq/db/publicPack";
 import { cookies } from "next/headers";
@@ -154,9 +154,36 @@ export async function GET(
    */
   let orgId: string | null = null;
   try {
-    orgId = (await sessionTenant())?.orgId ?? null;
+    const tenant = await sessionTenant();
+    /*
+     * AND THE ORGANISATION IS ONLY RECORDED IF IT HAS A PART IN THIS TENDER, which is the second
+     * half of the rule and the one the page's own notice depends on.
+     *
+     * `sessionTenant()` answers for *any* signed-in session: it has no relation to the tender, and
+     * it did not have one here either. So a rival with an account who merely opened an openly
+     * advertised pack and clicked `download` had its organisation written permanently into the
+     * buyer's downloader list — the addendum notification scope, and the buyer's own view of who is
+     * pricing the work — with no notice, no choice and no removal path for anybody through this
+     * role, while this page told them in bold that an opaque token was all that was kept. The spec
+     * is specific: "Identifying yourself is optional and buys direct notice of addenda." For that
+     * organisation it was neither.
+     *
+     * `relatedToRequest` is the buyer or an invited bidder, asked as the two terms the pack
+     * policies already use (`app.owns_request`, `app.invited_to_request`). Both of those are
+     * already in the notification scope by invitation, and both have already identified themselves
+     * to this tender, so recording them as themselves discloses nothing new. Everybody else is
+     * recorded as a token, which is what the notice now says and what the spec describes.
+     *
+     * THIS IS NOT AN ENTITLEMENT TEST, and the distinction is the reason the call is here rather
+     * than before the read. It cannot refuse a download and it cannot admit one: the bytes have
+     * already been served by the policy's leave, and both branches below log. It decides what the
+     * *row* says. `packages/db/src/packAccess.ts` states the same thing at the function.
+     */
+    if (tenant !== null && (await relatedToRequest(tenant.userId, tenant.orgId, requestId))) {
+      orgId = tenant.orgId;
+    }
   } catch (e) {
-    console.error("pack download: could not resolve a session, serving anonymously", e);
+    console.error("pack download: no session or relation resolved, logging anonymously", e);
   }
 
   /*
@@ -166,7 +193,7 @@ export async function GET(
    * optional and buys direct notice of addenda", and an organisation has already identified itself.
    */
   const jar = await cookies();
-  let downloader: { orgId: string } | { anonToken: string };
+  let downloader: { orgId: string } | { anonToken: string; tokenPresented: boolean };
   // Set only when a token was minted on this request, so an existing cookie is not re-sent.
   let minted: string | null = null;
   if (orgId !== null) {
@@ -175,9 +202,26 @@ export async function GET(
     const reused = reusableAnonToken(jar.get(PACK_TOKEN_COOKIE)?.value);
     if (reused === null) {
       minted = mintAnonToken();
-      downloader = { anonToken: minted };
+      /*
+       * EVERY DOWNLOAD IS LOGGED, AND THE ROW SAYS WHICH KIND IT WAS. `tokenPresented: false` is
+       * the fact this request has and nothing else does: no cookie came back, so this token begins
+       * a new addressee.
+       *
+       * The declined alternative was to write *nothing* here, so a crawler — which keeps no
+       * cookies, so every pass mints again — stopped padding the buyer's list. It would also have
+       * dropped a supplier behind a privacy extension, a cookie-stripping proxy or `curl`, who
+       * would then take the documents and never receive the addendum that amended them. One
+       * boolean keeps every row and still lets the buyer tell a visitor that came back from one
+       * that fetched once; `downloadersFor` reads it per addressee, and 0027 carries the argument.
+       *
+       * It is not a crawler flag. A genuine supplier's first download is `false` too, which is why
+       * nobody may be dropped on the strength of it.
+       */
+      downloader = { anonToken: minted, tokenPresented: false };
     } else {
-      downloader = { anonToken: reused };
+      // The cookie this process set on an earlier response came back, so this is the same visitor
+      // as before — the one thing a token is for.
+      downloader = { anonToken: reused, tokenPresented: true };
     }
   }
 

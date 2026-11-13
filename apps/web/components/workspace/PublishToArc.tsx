@@ -109,7 +109,7 @@ export function PublishToArc({
   const preset = PRESETS[PRESETS.length - 1];
   const [form, setForm] = useState<PublishForm>({
     budget: "",
-    deadlines: { bid: "", reveal: "", award: "" },
+    deadlines: { reveal: "", award: "" },
     deliveryWindowSeconds: 86_400,
     acceptanceWindowSeconds: 14_400,
     invitees: "",
@@ -156,20 +156,28 @@ export function PublishToArc({
         },
         v1Qualifier: qualifier as Address,
       });
-      // Measured from chain time rather than this device's clock: a machine that is behind would
-      // otherwise offer a closing date already past on-chain, and the only symptom is a refusal.
+      /*
+       * The timetable is anchored on the PACK's closing date, not on this device's clock and not on
+       * chain time either. Bidding closes when the published pack says it closes — that is the one
+       * deadline, and it is not on this form — so what a preset still decides is how long after it
+       * revealing and the award get. `applyPreset` keeps each gap and slides the pair.
+       *
+       * `pack` is null only while the page is refusing to publish at all, in which case this form
+       * is not rendered; chain time is the fallback so the two fields are never left blank, and
+       * `buildCreateParams` refuses the publish for the missing pack rather than for these dates.
+       */
       setForm((f) =>
-        f.deadlines.bid
+        f.deadlines.reveal
           ? f
           : {
               ...f,
-              deadlines: applyPreset(preset.offsets, now),
+              deadlines: applyPreset(preset.offsets, pack?.deadlineAt ?? now),
             },
       );
     } catch (e) {
       setFactsError(e instanceof Error ? e.message : String(e));
     }
-  }, [config, registry, preset.offsets]);
+  }, [config, registry, preset.offsets, pack?.deadlineAt]);
 
   useEffect(() => {
     void load();
@@ -431,16 +439,29 @@ export function PublishToArc({
               </span>
             </div>
 
+            {/*
+              BIDDING CLOSES IS SHOWN AND NOT ASKED, which is the one thing to understand about
+              this form. The closing date lives in the published pack: it is hashed into the
+              manifest root, it is what the public pack page prints, and an addendum is the
+              instrument that moves it. It used to be typed here as well — and this is the field
+              the contract enforces — so a buyer could escrow a tender that refused bids on a
+              different date from the one every supplier had been shown, with nothing comparing
+              the two. The field is gone rather than validated against the pack: a comparison
+              leaves the same date typed twice and free to drift between the typing and the
+              signing.
+            */}
             <div className="field">
-              <label htmlFor="bid">Bidding closes</label>
-              <input
-                id="bid"
-                type="datetime-local"
-                value={form.deadlines.bid}
-                onChange={(e) =>
-                  set("deadlines", { ...form.deadlines, bid: e.target.value })
-                }
-              />
+              <span className="field-label">Bidding closes</span>
+              <b className="mono-sm">
+                {pack === null ? "—" : toLocalInput(pack.deadlineAt)}
+              </b>
+              <span className="field-hint">
+                From the document pack{pack === null ? "" : `, version ${pack.ordinal}`}, in this
+                device's time zone — the date suppliers are shown and the date this tender will
+                commit to on chain, which are now one date. To move it,
+                issue an addendum on the document pack page. A tender already on chain cannot have
+                it moved at all: the contract fixes the closing date when the tender is created.
+              </span>
             </div>
             <div className="field">
               <label htmlFor="reveal">Revealing closes</label>
@@ -467,7 +488,7 @@ export function PublishToArc({
             <div className="field">
               <span className="field-hint">
                 {facts
-                  ? `Chain time when this form loaded: ${toLocalInput(facts.now)} local. These dates are checked against the network's clock, not this device's.`
+                  ? `Chain time when this form loaded: ${toLocalInput(facts.now)} local. These two dates are checked against the network's clock, not this device's, and both must fall after the pack's closing date.`
                   : "Reading the network's clock…"}
               </span>
             </div>

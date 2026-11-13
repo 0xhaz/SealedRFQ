@@ -172,6 +172,21 @@ export type PublishPack = {
   ordinal: number;
   /** Where that pack is served, or why it is served nowhere. */
   address: PackAddress;
+  /**
+   * The closing date this version commits to, in unix seconds — and the only closing date there is.
+   *
+   * THE ONE DEADLINE, which is the fix this field exists for. `pack_versions.deadline_at` is hashed
+   * into `manifestRoot` and is what a supplier reads on the public pack page as "Bidding closes".
+   * `RfqCreateParams.bidDeadline` is what ends `Phase.Bidding` in `RFQBase`, and `SealedBid`
+   * requires that phase to accept a bid. Those were two separate inputs — one published, one typed
+   * on the publish form — and nothing compared them, so a tender could advertise one closing date
+   * and refuse bids at another, with escrowed money behind it. `bidDeadline` is now this value.
+   *
+   * Unix seconds rather than a `Date`, because this type crosses into a client component and
+   * because the contract's field is a `uint256` of exactly this. The page converts once, from the
+   * instant the database holds.
+   */
+  deadlineAt: number;
 };
 
 /** Why a tender carries no pack address. Two causes, and they are not interchangeable. */
@@ -499,7 +514,23 @@ export function buildCreateParams(input: PublishInput): PublishBuild {
   const share = (budget * BigInt(policy.minDepositBps)) / BPS;
   const deposit = share > 0n ? share : 1n;
 
-  const dateError = checkDeadlines(form.deadlines, chainNow);
+  /*
+   * The pack's closing date, checked as a number before it is trusted as one.
+   *
+   * `checkDeadlines` refuses anything at or before `chainNow`, which covers zero and a negative —
+   * but not `NaN`, which compares false against every bound and would slip through to
+   * `BigInt(NaN)` and throw inside a component that is mid-publish. A guard rather than a `?? 0`
+   * default, because this value is going into immutable contract storage: there is nothing honest
+   * to fall back to, and the pack page is where it is corrected.
+   */
+  if (!Number.isInteger(pack.deadlineAt)) {
+    return {
+      ok: false,
+      error: `The pack version's closing date did not arrive as an instant ("${String(pack.deadlineAt)}"), so nothing here will put it on chain as one. Reload this page; if it persists, report it — the value is read straight out of \`pack_versions\`.`,
+    };
+  }
+
+  const dateError = checkDeadlines(form.deadlines, chainNow, pack.deadlineAt);
   if (dateError) return { ok: false, error: dateError };
 
   if (form.deliveryWindowSeconds < MIN_DELIVERY_SECONDS) {
@@ -554,7 +585,14 @@ export function buildCreateParams(input: PublishInput): PublishBuild {
         budget,
         depositAmount: deposit,
         buyerStakeBps: stakeBps,
-        bidDeadline: BigInt(toUnix(form.deadlines.bid) ?? 0),
+        /*
+         * THE PACK'S CLOSING DATE, NOT A SECOND ONE. This used to be
+         * `BigInt(toUnix(form.deadlines.bid) ?? 0)` — a date the buyer typed on this form, which is
+         * the date the contract enforces, beside a date the buyer typed on the pack page, which is
+         * the date the pack commits to and a supplier is shown. Nothing compared them. See
+         * `PublishPack.deadlineAt`.
+         */
+        bidDeadline: BigInt(pack.deadlineAt),
         revealDeadline: BigInt(toUnix(form.deadlines.reveal) ?? 0),
         awardDeadline: BigInt(toUnix(form.deadlines.award) ?? 0),
         retentionBps: 0,

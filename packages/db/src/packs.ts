@@ -280,6 +280,75 @@ async function newestVersion(q: PoolClient, requestId: string): Promise<NewestVe
 }
 
 /**
+ * Has this tender been published to a chain, so that its bidding deadline is already immutable?
+ *
+ * One `chain_tenders` row is enough and the registry does not matter: every registry this
+ * application publishes to takes `bidDeadline` once, at creation (`RFQRegistry.sol` sets it in
+ * `create` and nothing anywhere sets it again), and a tender published to two of them has two
+ * immutable deadlines rather than none.
+ *
+ * Read on the transaction's own connection, inside `lockPack`'s hold, so the answer is the one this
+ * amendment is committing against. It is still not a mutual exclusion: `recordChainTender` takes no
+ * pack lock, so a publication committing between this read and this transaction's commit would
+ * leave an extension in the pack that the chain never saw. That race is the same one
+ * `recordPublishedRfqAction`'s stale-commitment report already exists for — the window is the
+ * length of one transaction, both ends are the buyer's own organisation, and closing it would mean
+ * taking a lock in `recordChainTender` against a table it has no other business with. Named here so
+ * the next reader does not have to rediscover it.
+ *
+ * The policy admits this read to the owning organisation and to an invited one (0018); the caller
+ * has already been proved the owner by `app.owns_request` above, so a row that exists is a row this
+ * session can see. A row it could not see would read as "not on chain", which is the permissive
+ * direction — which is why the check is here, where ownership has already been established, and not
+ * in a context where it could be asked by anybody.
+ */
+async function publishedOnChain(q: PoolClient, requestId: string): Promise<boolean> {
+  const { rows } = await q.query<{ on_chain: boolean }>(
+    "SELECT EXISTS (SELECT 1 FROM chain_tenders t WHERE t.request_id = $1) AS on_chain",
+    [requestId],
+  );
+  return rows[0]?.on_chain === true;
+}
+
+/**
+ * Why an addendum may not move the deadline of a tender that is already on chain.
+ *
+ * THE UNCOMFORTABLE REFUSAL ON THIS BRANCH, so the reasoning is here and not in a commit message.
+ *
+ * Extending a closing date is an ordinary procurement act, and the spec names it twice — "A
+ * deadline extension is itself a change and travels as an addendum", and the `material` tier's
+ * whole definition is "extension required; mints a new pack version". This refuses one case of it,
+ * and only one.
+ *
+ * The case is this. `pack_versions.deadline_at` is hashed into the manifest root and is the date a
+ * supplier is shown as "Bidding closes". `RfqCreateParams.bidDeadline` is what actually ends
+ * `Phase.Bidding`, and `SealedBid.commitBid` requires that phase — so after the on-chain deadline,
+ * a bid is refused by the contract whatever this pack says. The registry takes `bidDeadline` once,
+ * at creation; there is no instrument on chain that moves it. So an addendum extending the pack's
+ * deadline on a tender that is already published would mint a version, hash a new root, publish a
+ * new closing date to every supplier, notify the downloaders — and every one of those statements
+ * would be false, because the contract holding the money would still refuse a bid at the old
+ * instant. A supplier who relied on it would pay a deposit to discover it.
+ *
+ * That is the same false statement the pack/chain deadline split produced before `bidDeadline` was
+ * derived from the pack; it merely arrives later, by addendum, with the pack's own authority behind
+ * it. Refusing keeps "the document is the legal object" true, at the cost of a real capability.
+ *
+ * WHAT IS STILL ALLOWED, because the refusal is narrow: an addendum on an on-chain tender may still
+ * carry documents and may still move the rubric. Only a deadline move is refused, and only once a
+ * `chain_tenders` row exists. A pack that is published *here* and not on chain can still be
+ * extended by an addendum in the ordinary way — nothing is committed yet, the publish flow reads
+ * the current version when the buyer finally signs, and the extension is what reaches the chain.
+ *
+ * THE REMAINING INSTRUMENT IS NAMED, because a refusal a buyer cannot act on is a dead end and this
+ * one has an answer the tier table already gives: a fundamental change "cancels the tender rather
+ * than amending it", and a tender whose closing date must move after it has been funded is in
+ * exactly that position. The registry's own cancel is available while nobody has bid.
+ */
+export const ON_CHAIN_DEADLINE_FIXED =
+  "this tender is published on chain, where the bidding deadline is fixed when the tender is created and cannot be extended afterwards, so an addendum moving it would publish a closing date the contract will not honour — a bid arriving after the on-chain deadline is refused whatever this pack says. The pack can still be amended: documents and the rubric travel as an addendum as usual. To close later than the chain allows, cancel this tender and reissue it, which is the instrument a fundamental change already takes.";
+
+/**
  * The documents a bid would be priced against: every row for this request that nothing supersedes.
  *
  * Note what the WHERE clause does not say. There is no `org_id = $2`, because entitlement is the
@@ -550,6 +619,13 @@ export async function publishPack(
  * deadline unconditionally, not by consulting the policy, and it refuses the same instant as well;
  * a second implementation of that rule in this file is a second place for it to be got wrong.
  *
+ * And then one refusal that is *not* the policy's, because it is not a timing rule at all: a
+ * deadline move is refused outright once this tender has been published to a chain, where
+ * `bidDeadline` is immutable. `ON_CHAIN_DEADLINE_FIXED` above carries the whole argument, including
+ * what stays allowed and why this lives here rather than in `tenderPolicy.ts` or in a server
+ * action. The short form: an extension the contract will not honour is a false statement to every
+ * supplier, published with the pack's own authority.
+ *
  * What is carried forward and why it is carried rather than defaulted: a version stores the
  * deadline and rubric *as of* that version, so an addendum that changes only the documents must
  * repeat the previous two values. Left null or taken from a caller's absent field, the new version
@@ -633,6 +709,16 @@ export async function issueAddendum(
       if (input.deadlineAt !== undefined) {
         const move = checkDeadlineMove(policy, previous.deadline_at, input.deadlineAt);
         if (!move.ok) throw new PackError(move.reason);
+        /*
+         * The policy's answer first and the chain's second, and that order is the message rather
+         * than an accident. `checkDeadlineMove` refuses an invalid date, the same instant and an
+         * earlier one — none of which is an extension — so answering those with "the on-chain
+         * deadline cannot be extended" would be replying to a question nobody asked. What reaches
+         * the line below is a real extension, which is precisely the act the chain cannot follow.
+         */
+        if (await publishedOnChain(q, input.requestId)) {
+          throw new PackError(ON_CHAIN_DEADLINE_FIXED);
+        }
         deadlineAt = input.deadlineAt;
       }
 

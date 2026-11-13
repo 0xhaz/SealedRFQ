@@ -134,13 +134,44 @@ export default async function Page({ params }: { params: Promise<{ request: stri
             ? null
             : `Current version ${current.ordinal}, published ${instant(current.publishedAt)}. Bidding closes ${instant(current.deadlineAt)}.`}
         </p>
+        {/*
+          THE NOTICE SAYS WHAT IS RECORDED, AND THE BEHAVIOUR WAS CHANGED TO MATCH IT RATHER THAN
+          THE OTHER WAY ROUND.
+
+          It used to say that taking a document records "an opaque token in a cookie and nothing
+          else about you". For a signed-in visitor that was false: the route read
+          `sessionTenant()`, which answers for any session and asks for no relation to the tender,
+          and wrote that organisation permanently into the buyer's downloader list. So a rival who
+          merely looked was disclosed to the buyer, in the one record this schema works hardest to
+          withhold, while this paragraph told them the opposite in bold.
+
+          Rewriting the sentence to admit the disclosure would have been accurate and would still
+          have published a rival's interest, which the spec does not permit — "Identifying yourself
+          is optional". So the route stopped recording an unrelated organisation, and this is the
+          sentence for what it does record. Both halves are true of the two audiences that exist:
+          somebody already part of this tender has identified itself to it, and everybody else is a
+          token.
+        */}
         <div className="note">
           <b>You do not need an account to read this.</b> This tender is advertised openly, so its
-          pack, its addenda and its disclosed clarification answers are served to anyone. Taking a
-          document records an opaque token in a cookie and nothing else about you — no name, no
-          address — and its only purpose is that the buyer can reach you directly if the tender is
-          amended. Publication to this page is the notice that counts; direct notice is the courtesy
-          on top of it, so come back here before you submit.
+          pack, its addenda and its disclosed clarification answers are served to anyone, with no
+          account and no registration.
+          <br />
+          <b>What taking a document records.</b> One row saying which file was taken and when,
+          against an opaque random token that this site puts in a cookie scoped to this tender — no
+          name, no address, nothing derived from either, and nothing that links you between
+          tenders. Its only purpose is that the buyer can reach you directly if the tender is
+          amended. That log is append-only: the buyer cannot prune it, which is what stops anyone
+          shrinking the list an amendment has to reach.
+          <br />
+          <b>The one exception, and it is not a stranger.</b> If you are signed in as the buying
+          organisation or as a supplier invited to this tender, the row names your organisation
+          instead of a token — you are already known to this tender and already owed direct notice.
+          Any other signed-in visitor is recorded as a token, exactly like a visitor with no
+          account: looking at a published pack does not tell the buyer who you are.
+          <br />
+          Publication to this page is the notice that counts; direct notice is the courtesy on top
+          of it, so come back here before you submit.
         </div>
       </section>
 

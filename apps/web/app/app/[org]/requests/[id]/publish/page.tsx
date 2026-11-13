@@ -77,6 +77,21 @@ export default async function Page({
           manifestRoot: latest.manifestRoot,
           ordinal: latest.ordinal,
           address: publicPackUri(publishRequest),
+          /*
+           * The closing date comes from here and from nowhere else, which is the fix this line is.
+           * It is the instant hashed into `manifestRoot` above and the one the public pack page
+           * prints as "Bidding closes"; `buildCreateParams` makes it the contract's `bidDeadline`,
+           * so the date a supplier reads and the date the contract enforces are one value. The
+           * publish form no longer asks for it.
+           *
+           * Seconds, floored, because that is the unit `RfqCreateParams` takes. Floored rather than
+           * rounded so that the chain's instant is never *later* than the published one: the
+           * contract must not accept a bid the pack declared late, because the pack is what every
+           * bidder was shown. The cost is a sub-second window at the very end of bidding, and it
+           * only exists for a stored instant carrying a fraction of a second — which this
+           * application cannot produce, since `datetime-local` has minute resolution.
+           */
+          deadlineAt: Math.floor(latest.deadlineAt.getTime() / 1000),
         };
 
   /**

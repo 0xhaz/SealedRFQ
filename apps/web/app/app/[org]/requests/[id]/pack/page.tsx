@@ -1,4 +1,5 @@
 import { requireOrgAdmin } from "@/lib/v2/tenant";
+import { chainTendersForRequest } from "@sealedrfq/db/chainTenders";
 import { downloadersFor } from "@sealedrfq/db/packAccess";
 import { clarificationsFor } from "@sealedrfq/db/packClarifications";
 import { addendaFor, effectivePackDocuments, packVersions } from "@sealedrfq/db/packs";
@@ -64,12 +65,20 @@ export default async function Page({
    * withdraws `SELECT (issued_by)` on that table from this role, so naming the column here would
    * fail closed with a `42501`. The same rows reach the public page through `publicAddenda`.
    */
-  const [documents, versions, register, downloaders, addenda] = await Promise.all([
+  const [documents, versions, register, downloaders, addenda, chainLinks] = await Promise.all([
     effectivePackDocuments(userId, orgId, id),
     packVersions(userId, orgId, id),
     clarificationsFor(userId, orgId, id),
     downloadersFor(userId, orgId, id),
     addendaFor(userId, orgId, id),
+    /*
+     * The sixth read, and it is here to keep a refusal from being a surprise. `issueAddendum`
+     * refuses a deadline move once a `chain_tenders` row exists, because the registry fixes
+     * `bidDeadline` at creation and an extension the contract will not honour is a false statement
+     * to every supplier. The data layer is the authority — hiding a control is not enforcement —
+     * and the form uses this to say so before the buyer types a date it cannot have.
+     */
+    chainTendersForRequest(userId, orgId, id),
   ]);
 
   /*
@@ -161,6 +170,15 @@ export default async function Page({
                 ordinal={latest.ordinal}
                 deadlineAt={instant(latest.deadlineAt)}
                 notifies={downloaders.length}
+                /*
+                 * 0027's provenance, read per addressee: `tokenReturned === false` is a token that
+                 * took one file and never came back, which is what an automated fetch looks like —
+                 * and also what a genuine supplier's first download looks like, which is why this
+                 * is a number beside the total and not a filter on it. Nobody is dropped from the
+                 * notification scope; the buyer is simply told how much of it is one-shot.
+                 */
+                oneShot={downloaders.filter((d) => d.tokenReturned === false).length}
+                onChain={chainLinks.length > 0}
               />
             </div>
           ) : (

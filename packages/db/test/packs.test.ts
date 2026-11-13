@@ -25,6 +25,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 process.env.DOCUMENT_DIR = mkdtempSync(join(tmpdir(), "pack-"));
 
 const {
+  ON_CHAIN_DEADLINE_FIXED,
   PackError,
   addPackDocument,
   effectivePackDocuments,
@@ -111,11 +112,28 @@ const addendumCount = async () => {
   return Number(rows[0].n);
 };
 
+/**
+ * Publish this tender to a chain, as `recordChainTender` would.
+ *
+ * Seeded with privilege rather than through that accessor, for the reason the rest of this file
+ * seeds with privilege: the fixture has to exist whether or not the policy admitted it, so a
+ * refusal under test cannot pass because nothing was written. The registry address and the hash are
+ * arbitrary and well-formed; the column CHECKs are what makes "well-formed" meaningful here.
+ */
+const publishToChain = (request = REQUEST) =>
+  admin.query(
+    `INSERT INTO chain_tenders
+       (request_id, org_id, chain_namespace, chain_id, registry, rfq_id, tender_id, tx_hash)
+     VALUES ($1, $2, 'eip155', 5042002, $3, 7, NULL, $4)`,
+    [request, ORG, `0x${"1a".repeat(20)}`, `0x${"2b".repeat(32)}`],
+  );
+
 beforeEach(async () => {
   if (!reachable) return;
   await admin.query(`
-    TRUNCATE pack_versions, addenda, pack_documents, request_responses, request_invitations,
-             requests, memberships, organizations, users RESTART IDENTITY CASCADE;
+    TRUNCATE chain_tenders, pack_versions, addenda, pack_documents, request_responses,
+             request_invitations, requests, memberships, organizations, users
+      RESTART IDENTITY CASCADE;
     INSERT INTO users (id, clerk_user_id) VALUES
       ('${BUYER}','u_buyer'), ('${SUPPLIER}','u_supplier'), ('${STRANGER}','u_stranger');
     INSERT INTO organizations (id, name, clerk_org_id, discoverable) VALUES
@@ -607,6 +625,80 @@ withDb("issuing an addendum", () => {
     );
     expect(await versionCount()).toBe(1);
     expect(await addendumCount()).toBe(0);
+  });
+
+  /**
+   * The deadline a tender has already committed to on chain cannot be extended by an addendum, and
+   * this is the uncomfortable refusal on this branch.
+   *
+   * `pack_versions.deadline_at` is hashed into the manifest root and is what a supplier reads as
+   * "Bidding closes". `RfqCreateParams.bidDeadline` is what ends `Phase.Bidding`, and the registry
+   * takes it once, at creation. So an addendum extending the pack's deadline on a tender that is
+   * already published would publish a closing date the contract will not honour — the same false
+   * statement the pack/chain split produced before `bidDeadline` was derived from the pack, arriving
+   * later and with the pack's own authority behind it.
+   *
+   * The counts are the assertion that makes it a refusal rather than a warning: no version, no
+   * addendum. A number consumed by a refused instrument would be an addendum nobody was ever sent.
+   */
+  it("refuses to move the deadline of a tender already published on chain", async () => {
+    await publishOne();
+    await publishToChain();
+    // The exported sentence rather than a pattern of it, so the test and the refusal cannot drift:
+    // it names what is frozen, what an addendum can still do, and the instrument that is left —
+    // which matters, because a refusal a buyer cannot act on is a dead end and this one has no
+    // field to go and correct.
+    await expect(issueAddendum(BUYER, ORG, { ...material, deadlineAt: LATER })).rejects.toThrow(
+      ON_CHAIN_DEADLINE_FIXED,
+    );
+    expect(ON_CHAIN_DEADLINE_FIXED).toMatch(/cannot be extended/);
+    expect(ON_CHAIN_DEADLINE_FIXED).toMatch(/cancel this tender and reissue it/);
+    expect(await versionCount()).toBe(1);
+    expect(await addendumCount()).toBe(0);
+  });
+
+  /**
+   * And the refusal is about the deadline alone, which is the half that keeps the instrument usable.
+   *
+   * A tender on chain still has to be amendable: a corrected drawing, a replaced schedule and a
+   * changed rubric are all material changes the chain has no opinion about — `metadataHash` is the
+   * root the tender was created with and stays so by design, because that is what its bidders were
+   * shown. Only the one value the contract enforces is frozen.
+   */
+  it("still carries documents and the rubric for a tender on chain", async () => {
+    await publishOne();
+    await publishToChain();
+    const issued = await issueAddendum(BUYER, ORG, { ...material, documents: [annex] });
+    expect(issued.ordinal).toBe(2);
+    const versions = await packVersions(BUYER, ORG, REQUEST);
+    expect(versions[1]).toMatchObject({ ordinal: 2, deadlineAt: DEADLINE });
+  });
+
+  /**
+   * A pack published here and not on chain can still be extended, because nothing is committed yet.
+   *
+   * This is the boundary of the refusal above and it is worth asserting rather than reasoning
+   * about: the publish flow reads the *current* version when the buyer finally signs, so an
+   * extension issued before that is simply the deadline that reaches the chain.
+   */
+  it("still moves the deadline while the tender is published here and nowhere else", async () => {
+    await publishOne();
+    const issued = await issueAddendum(BUYER, ORG, { ...material, deadlineAt: LATER });
+    expect(issued.ordinal).toBe(2);
+    const versions = await packVersions(BUYER, ORG, REQUEST);
+    expect(versions[1]).toMatchObject({ ordinal: 2, deadlineAt: LATER });
+  });
+
+  /**
+   * One tender's publication says nothing about another's, which is what the `request_id` term in
+   * the EXISTS is for. Without it the first tender to reach a chain would freeze every other
+   * tender's deadline in the workspace.
+   */
+  it("freezes only the tender that is on chain", async () => {
+    await publishOne();
+    await publishToChain(OTHER_REQUEST);
+    const issued = await issueAddendum(BUYER, ORG, { ...material, deadlineAt: LATER });
+    expect(issued.ordinal).toBe(2);
   });
 
   it("carries the previous deadline and rubric when the addendum does not change them", async () => {

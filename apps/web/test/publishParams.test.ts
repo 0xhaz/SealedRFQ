@@ -36,6 +36,15 @@ const request: PublishRequest = {
   inviteOnly: true,
 };
 
+/**
+ * The published pack's closing date, in unix seconds — the one deadline in this system.
+ *
+ * It is the pack's and not the form's, which is the fix these tests were rewritten for: the buyer
+ * used to type a closing date here as well as on the pack page, and the one typed here is the one
+ * the contract enforces. `form()` below no longer carries a `bid` field at all.
+ */
+const PACK_DEADLINE = NOW + 60 * 60;
+
 /** A pack root in the shape `pack_versions` hands one back: 0x and 64 lowercase hex. */
 const PACK_ROOT = `0x${"ab".repeat(32)}` as const;
 const OTHER_ROOT = `0x${"cd".repeat(32)}` as const;
@@ -56,7 +65,6 @@ const ORIGIN = "https://tenders.example.gov";
 const form = (over: Partial<PublishForm> = {}): PublishForm => ({
   budget: "5",
   deadlines: {
-    bid: toLocalInput(NOW + 3600),
     reveal: toLocalInput(NOW + 7200),
     award: toLocalInput(NOW + 10_800),
   },
@@ -75,7 +83,7 @@ const build = (over: Partial<PublishForm> = {}, extra?: Partial<Parameters<typeo
     policy: { minBuyerStakeBps: 500, minDepositBps: 200 },
     v1Qualifier: null,
     chainNow: NOW,
-    pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: publicPackUri(request, ORIGIN) },
+    pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: publicPackUri(request, ORIGIN) },
     ...extra,
   });
 
@@ -143,7 +151,7 @@ describe("the escrow a buyer is asked to sign for", () => {
       policy: { minBuyerStakeBps: 500, minDepositBps: 200 },
       v1Qualifier: null,
       chainNow: NOW,
-      pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: { uri: null, absent: "invite-only" } },
+      pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } },
     });
     expect(built.ok).toBe(true);
     if (!built.ok) return;
@@ -157,7 +165,7 @@ describe("the escrow a buyer is asked to sign for", () => {
       policy: { minBuyerStakeBps: 6000, minDepositBps: 200 },
       v1Qualifier: null,
       chainNow: NOW,
-      pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: { uri: null, absent: "invite-only" } },
+      pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } },
     });
     expect(built.ok).toBe(false);
     if (built.ok) return;
@@ -248,24 +256,93 @@ describe("invitations, which are a different list from the workspace's", () => {
 });
 
 describe("deadlines and windows, checked against chain time", () => {
-  it("refuses a bidding deadline already past on chain", () => {
-    const built = build({
-      deadlines: {
-        bid: toLocalInput(NOW - 60),
-        reveal: toLocalInput(NOW + 7200),
-        award: toLocalInput(NOW + 10_800),
-      },
-    });
-    expect(built.ok).toBe(false);
-    if (built.ok) return;
-    expect(built.error).toMatch(/must close in the future/);
+  /**
+   * THE CRITICAL FINDING, AS AN ASSERTION. The closing date on chain is the published pack's, not a
+   * figure typed on the publish form.
+   *
+   * Before this, `bidDeadline` came from `form.deadlines.bid` while the pack committed to
+   * `pack_versions.deadline_at`, and nothing compared them: a buyer could publish a pack closing on
+   * the 30th and escrow a tender refusing bids after the 20th. The public pack page printed one
+   * date, `RFQBase` enforced the other, and a supplier who relied on the published one paid a
+   * deposit to find out. There is one value now, and this is the test that would fail if a second
+   * input ever reappeared — `PublishForm` has no field it could come from.
+   */
+  it("takes the bidding deadline from the pack and not from the form", () => {
+    const built = build();
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.plan.params.bidDeadline).toBe(BigInt(PACK_DEADLINE));
   });
 
-  it("refuses an out-of-order timetable", () => {
+  /** Two packs with different closing dates give two tenders with different on-chain deadlines. */
+  it("follows the pack when the pack's deadline differs", () => {
+    const later = PACK_DEADLINE + 86_400;
+    const built = build(
+      { deadlines: { reveal: toLocalInput(later + 3600), award: toLocalInput(later + 7200) } },
+      {
+        pack: {
+          manifestRoot: PACK_ROOT,
+          ordinal: 2,
+          deadlineAt: later,
+          address: { uri: null, absent: "invite-only" },
+        },
+      },
+    );
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.plan.params.bidDeadline).toBe(BigInt(later));
+  });
+
+  /**
+   * A pack whose closing date has already gone is refused, and the refusal names the instrument
+   * that fixes it — which is an addendum on the pack page, because there is no field here.
+   */
+  it("refuses a pack whose closing date has already passed on chain", () => {
+    const built = build(
+      {},
+      {
+        pack: {
+          manifestRoot: PACK_ROOT,
+          ordinal: 1,
+          deadlineAt: NOW - 60,
+          address: { uri: null, absent: "invite-only" },
+        },
+      },
+    );
+    expect(built.ok).toBe(false);
+    if (built.ok) return;
+    expect(built.error).toMatch(/already passed/);
+    expect(built.error).toMatch(/addendum/);
+  });
+
+  /**
+   * A closing date that is not an instant is refused rather than coerced.
+   *
+   * `checkDeadlines` compares against `chainNow`, and `NaN` compares false both ways — so without
+   * this guard it would reach `BigInt(NaN)` and throw inside the component that is mid-publish,
+   * instead of becoming a refusal the buyer can read.
+   */
+  it("refuses a pack deadline that is not an instant, rather than throwing", () => {
+    for (const bad of [Number.NaN, 1.5, Number.POSITIVE_INFINITY]) {
+      const built = build(
+        {},
+        {
+          pack: {
+            manifestRoot: PACK_ROOT,
+            ordinal: 1,
+            deadlineAt: bad,
+            address: { uri: null, absent: "invite-only" },
+          },
+        },
+      );
+      expect(built.ok, String(bad)).toBe(false);
+    }
+  });
+
+  it("refuses an out-of-order timetable against the pack's closing date", () => {
     const built = build({
       deadlines: {
-        bid: toLocalInput(NOW + 7200),
-        reveal: toLocalInput(NOW + 3600),
+        reveal: toLocalInput(PACK_DEADLINE - 600),
         award: toLocalInput(NOW + 10_800),
       },
     });
@@ -284,7 +361,7 @@ describe("deadlines and windows, checked against chain time", () => {
     expect(built.ok).toBe(true);
     if (!built.ok) return;
     const p = built.plan.params;
-    expect(p.bidDeadline).toBe(BigInt(NOW + 3600));
+    expect(p.bidDeadline).toBe(BigInt(PACK_DEADLINE));
     expect(p.revealDeadline).toBe(BigInt(NOW + 7200));
     expect(p.awardDeadline).toBe(BigInt(NOW + 10_800));
     expect(p.bidDeadline < p.revealDeadline && p.revealDeadline < p.awardDeadline).toBe(true);
@@ -300,7 +377,7 @@ describe("what the on-chain record is made to commit to", () => {
       policy: { minBuyerStakeBps: 500, minDepositBps: 200 },
       v1Qualifier: null,
       chainNow: NOW,
-      pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: { uri: null, absent: "invite-only" } },
+      pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } },
     });
     expect(rfp.ok).toBe(true);
     if (!rfp.ok) return;
@@ -383,15 +460,15 @@ describe("the pack a published tender commits to", () => {
     // `buildManifest` lowercases once and `pack_versions` stores that form; re-casing it here would
     // be a second boundary with its own opinion, and the root a supplier compares against is the
     // one the database holds.
-    const built = build({}, { pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: { uri: null, absent: "invite-only" } } });
+    const built = build({}, { pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } } });
     expect(built.ok).toBe(true);
     if (!built.ok) return;
     expect(built.plan.params.metadataHash).toBe(PACK_ROOT);
   });
 
   it("gives two packs two different commitments", () => {
-    const a = build({}, { pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: { uri: null, absent: "invite-only" } } });
-    const b = build({}, { pack: { manifestRoot: OTHER_ROOT, ordinal: 1, address: { uri: null, absent: "invite-only" } } });
+    const a = build({}, { pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } } });
+    const b = build({}, { pack: { manifestRoot: OTHER_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } } });
     expect(a.ok && b.ok).toBe(true);
     if (!a.ok || !b.ok) return;
     expect(a.plan.params.metadataHash).not.toBe(b.plan.params.metadataHash);
@@ -411,6 +488,7 @@ describe("the pack a published tender commits to", () => {
         pack: {
           manifestRoot: bad as `0x${string}`,
           ordinal: 1,
+          deadlineAt: PACK_DEADLINE,
           address: { uri: null, absent: "invite-only" },
         },
       });
@@ -420,7 +498,7 @@ describe("the pack a published tender commits to", () => {
 
   it("points metadataURI at the published pack", () => {
     const built = build({}, {
-      pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: publicPackUri(openRequest, ORIGIN) },
+      pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: publicPackUri(openRequest, ORIGIN) },
     });
     expect(built.ok).toBe(true);
     if (!built.ok) return;
@@ -552,7 +630,7 @@ describe("the origin a pack url is built on", () => {
     expect(address).toEqual({ uri: null, absent: "origin-unset" });
     const built = build({}, {
       request: openRequest,
-      pack: { manifestRoot: PACK_ROOT, ordinal: 1, address },
+      pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address },
     });
     expect(built.ok).toBe(true);
     if (!built.ok) return;

@@ -38,6 +38,13 @@ import { PackError } from "./packs.js";
  * hold documents it never took, inside the record that decides who an addendum must reach. The
  * answer to that is rate limiting the route, not an UPDATE path here: a buyer that could prune this
  * log could shrink the set an addendum had to reach and then say it had reached everyone.
+ *
+ * Two things in this file exist to keep that log honest in the other direction, both added by 0027
+ * and both documented where they are: `token_presented`, so a buyer can tell an addressee that came
+ * back from one that fetched once, with **every** download still logged; and `relatedToRequest`,
+ * which is why a signed-in visitor with no part in the tender is logged as a token rather than as
+ * its organisation. Neither narrows the notification scope, which is the one thing this table may
+ * not lose.
  */
 
 /** A uuid, so a malformed id asks about something that cannot exist rather than raising a cast error. */
@@ -60,8 +67,30 @@ const ANON_TOKEN = /^[A-Za-z0-9_-]{16,128}$/;
 /** The `integer` column's ceiling, so a larger number is a refusal and not a 22003 from the driver. */
 const MAX_ORDINAL = 2 ** 31 - 1;
 
-/** One downloader, as the buyer must address them. Exactly one of the two is set. */
-export type Downloader = { orgId: string | null; anonToken: string | null };
+/**
+ * One downloader, as the buyer must address them. Exactly one of the first two is set.
+ *
+ * `tokenReturned` is the distinction 0027 adds, and it is per *addressee* rather than per fetch:
+ * true when any of this token's downloads presented a token it already held, false when every one
+ * of them minted a fresh one, and null when there is no token to present — a signed-in
+ * organisation, which has identified itself and so needs no proxy for "came back", or a row written
+ * before the column existed.
+ *
+ * WHAT IT IS FOR, and what it is not. A buyer looking at this list cannot tell a supplier that is
+ * pricing the work from a link preview, a scanner or a crawler, and `pack_downloads` has no prune
+ * path through this role, so the list only grows. A token that came back is a visitor that kept a
+ * cookie for a year and fetched again; a token that never did is one fetch by something that may
+ * not have been a person. It is a weak signal and that is deliberate — it must not become a strong
+ * one, because the strong versions are all fingerprints and 0025 refuses those by name. It is not a
+ * licence to drop anybody from the notification scope: `false` is also what a genuine supplier's
+ * first and only download looks like, and an addendum that does not reach a bidder is the failure
+ * every regime surveyed treats as fatal to the procurement.
+ */
+export type Downloader = {
+  orgId: string | null;
+  anonToken: string | null;
+  tokenReturned: boolean | null;
+};
 
 /**
  * A bidder records that it has seen one version of the pack.
@@ -200,6 +229,16 @@ export async function recordDownload(input: {
   packDocumentId: string;
   orgId?: string;
   anonToken?: string;
+  /**
+   * Whether `anonToken` arrived in a cookie rather than being minted on this request. Required with
+   * a token and refused without one — see `Downloader.tokenReturned` and 0027.
+   *
+   * A boolean and not an optional convenience: the caller is the only layer that knows, so a
+   * missing value cannot be inferred later and a default would be a claim. `tokenPresented: false`
+   * on every call would be a route that had stopped looking at the cookie jar, which is a bug this
+   * signature can at least make visible at the call site.
+   */
+  tokenPresented?: boolean;
 }): Promise<void> {
   if (typeof input?.requestId !== "string" || !UUID.test(input.requestId)) {
     throw new PackError("that is not a request id");
@@ -223,6 +262,25 @@ export async function recordDownload(input: {
   if (anonToken !== null && (typeof anonToken !== "string" || !ANON_TOKEN.test(anonToken))) {
     throw new PackError("that is not an opaque download token");
   }
+  /*
+   * The provenance flag belongs to the token and to nothing else, which is `pack_downloads_token_provenance`
+   * read in both directions. Guarded here rather than left to the CHECK for the reason every other
+   * guard in this file exists: a 23514 is a constraint name, and this one would arrive on a route
+   * serving a stranger who can do nothing about it. `undefined` and `null` are both "not given",
+   * as above, because one of these arrives from a route holding a cookie jar and the other from a
+   * caller that has none.
+   */
+  const tokenPresented = input.tokenPresented ?? null;
+  if (anonToken === null && tokenPresented !== null) {
+    throw new PackError(
+      "a download attributed to an organisation has no token, so nothing can be said about one",
+    );
+  }
+  if (anonToken !== null && typeof tokenPresented !== "boolean") {
+    throw new PackError(
+      "a download attributed to a token must say whether that token was presented or minted",
+    );
+  }
 
   /*
    * `withTenant(null, null)`, which is a transaction in which every policy that consults the
@@ -237,9 +295,10 @@ export async function recordDownload(input: {
   await withTenant(null, null, async (q) => {
     try {
       await q.query(
-        `INSERT INTO pack_downloads (request_id, pack_document_id, org_id, anon_token)
-         VALUES ($1, $2, $3, $4)`,
-        [input.requestId, input.packDocumentId, orgId, anonToken],
+        `INSERT INTO pack_downloads
+           (request_id, pack_document_id, org_id, anon_token, token_presented)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [input.requestId, input.packDocumentId, orgId, anonToken, tokenPresented],
       );
     } catch (e) {
       throw asDownloadError(e);
@@ -288,19 +347,91 @@ export async function downloadersFor(
   if (typeof requestId !== "string" || !UUID.test(requestId)) return [];
 
   const rows = await withTenant(userId, orgId, async (q) => {
-    const { rows } = await q.query<{ org_id: string | null; anon_token: string | null }>(
-      // Organisations first and then tokens, each in a stable order, so a buyer's list does not
-      // reshuffle between two reads of the same unchanged log.
-      `SELECT DISTINCT org_id, anon_token
+    const { rows } = await q.query<{
+      org_id: string | null;
+      anon_token: string | null;
+      token_returned: boolean | null;
+    }>(
+      /*
+       * `GROUP BY` rather than `SELECT DISTINCT`, because the list now carries one aggregate.
+       * `bool_or` is the whole of "did this addressee come back": true if any of its fetches
+       * presented a token it already held, false if every one minted a fresh one, and null when
+       * every row is null — an organisation, which has no token, or a row written before 0027. The
+       * grouping is over the same two columns the DISTINCT was over, so the set of addressees is
+       * unchanged; only the third value is new.
+       *
+       * Organisations first and then tokens, each in a stable order, so a buyer's list does not
+       * reshuffle between two reads of the same unchanged log.
+       */
+      `SELECT org_id, anon_token, bool_or(token_presented) AS token_returned
          FROM pack_downloads
         WHERE request_id = $1
+        GROUP BY org_id, anon_token
         ORDER BY org_id NULLS LAST, anon_token`,
       [requestId],
     );
     return rows;
   });
 
-  return rows.map((r) => ({ orgId: r.org_id, anonToken: r.anon_token }));
+  return rows.map((r) => ({
+    orgId: r.org_id,
+    anonToken: r.anon_token,
+    tokenReturned: r.token_returned,
+  }));
+}
+
+/**
+ * Has this organisation any part in this tender — as its buyer, or as an organisation invited to
+ * bid for it?
+ *
+ * ONE CALLER, AND IT IS NOT AN ENTITLEMENT TEST. The public download route asks this to decide
+ * *how to attribute* a download, and nothing else: whether the row it writes names the visitor's
+ * organisation or an opaque token. It cannot refuse a download, it cannot admit one, and the bytes
+ * are served either way — entitlement for a public pack document lives in `app.pack_is_public` and
+ * in the policies that call it, and `publicPack.ts` sets out at length why that rule is not
+ * restated anywhere. This asks a different question, about a *record*, and the answer the route
+ * takes from a false is the strictly less privileged one.
+ *
+ * WHY THE ROUTE NEEDS IT. `sessionTenant()` returns the active organisation of any signed-in
+ * session, with no relation to the tender required, and the route used to write that organisation
+ * into `pack_downloads` — a table with no UPDATE and no DELETE path through this role. So a rival
+ * who merely *looked* at an openly advertised pack was permanently disclosed to the buyer, inside
+ * the record that decides who an amendment must reach, while the page told them in bold that
+ * nothing but an opaque token was kept. The spec is specific: "Identifying yourself is optional and
+ * buys direct notice of addenda." For an organisation with no part in the tender it was neither
+ * optional nor disclosed, so the organisation is no longer recorded for one.
+ *
+ * WHY THESE TWO TERMS AND NOT A WIDER OR NARROWER SET. They are the two the `private` policy names
+ * as the pack's audience — "the owning organisation and the invited suppliers" — and they are the
+ * two the rest of this schema already uses to mean "has a part in this tender":
+ * `app.owns_request` and `app.invited_to_request`, both scoped to `app.active_org()` and both
+ * already asked by the policies on every pack table. Asking them rather than restating them is
+ * what keeps this from becoming a third definition of "a supplier on this tender" — there are
+ * already two, and the final review is right that they do not overlap on an open tender. This
+ * function does not settle that question; it declines to invent a third answer to it.
+ *
+ * WHAT IS LOST, said plainly: an invited supplier is still recorded as itself, because it is
+ * already known to this tender and direct notice is what the record is for; and a signed-in
+ * stranger is recorded as a token, so the buyer sees one more anonymous addressee instead of a
+ * name. That stranger was never in the notification scope the invitation list defines, and an
+ * addendum still reaches their token.
+ */
+export async function relatedToRequest(
+  userId: string,
+  orgId: string,
+  requestId: string,
+): Promise<boolean> {
+  // A malformed id is nobody's tender, and this is a question rather than a write: `false` is the
+  // answer that attributes the download to a token, which is the safe direction.
+  if (typeof requestId !== "string" || !UUID.test(requestId)) return false;
+
+  return withTenant(userId, orgId, async (q) => {
+    const { rows } = await q.query<{ related: boolean }>(
+      "SELECT app.owns_request($1) OR app.invited_to_request($1) AS related",
+      [requestId],
+    );
+    return rows[0]?.related === true;
+  });
 }
 
 /** The policy's own term, asked as a question so a refusal can be a sentence instead of a 42501. */

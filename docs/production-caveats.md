@@ -254,6 +254,35 @@ publish form refuses to proceed silently when a request is invite-only in the wo
 on-chain list is empty, and says why — which is the right behaviour, and also a statement that the
 two notions of "invited" are not connected.
 
+### 4.6 Once a tender is on chain, its closing date can never move again
+
+**The closing date is now one value, which closes a gap.** `pack_versions.deadline_at` is hashed
+into the manifest root and is what a supplier reads as "Bidding closes"; it is also what the publish
+flow puts on chain as `bidDeadline`, which is the value `RFQBase` actually enforces. Those used to be
+two separate inputs — one published, one typed again on the publish form — with nothing comparing
+them, so a tender could advertise one closing date and refuse bids at another. The publish form no
+longer asks for a closing date at all.
+
+**And this is the capability that costs.** `RFQRegistry` takes `bidDeadline` once, at creation, and
+there is no call that changes it. So once a tender has been published to a chain, **an addendum that
+moves the deadline is refused** — the data layer refuses it, with a sentence saying why, and the pack
+page removes the field and states the reason before a buyer types a date.
+
+That is a real restriction on an ordinary procurement act. The spec says "A deadline extension is
+itself a change and travels as an addendum", and the change tiers permit a later deadline as a
+material change; both remain true for a pack that is published here and not on chain, where an
+extension is simply the date that reaches the chain when the buyer signs. What is refused is an
+extension *after* the commitment, because the pack would then publish a closing date the contract
+will not honour: a bid arriving after the on-chain deadline is refused whatever the pack says, and a
+supplier relying on the published extension pays a deposit to discover it. A false statement to every
+bidder, with escrowed money behind it, is worse than a missing capability.
+
+**The instrument that is left is cancel and reissue**, which is what the `fundamental` tier already
+prescribes for a change this size — with one limitation worth stating beside it: there is no cancel
+*action* in this application, so a buyer in that position has to reach the registry's own cancel,
+which is available only while nobody has bid. Making the deadline extendable needs a contract change and is
+not an application fix.
+
 ---
 
 ## 5. Authority, signers and wallets
@@ -379,6 +408,34 @@ A supplier may ask a question on a tender anonymously, and the asker's address c
 any reader from the entry they are given. PII-1 in [`pii-sweep-report.md`](pii-sweep-report.md) has
 the mechanism; `apps/agent/test/clarificationAnonymity.test.ts` proves it. No V2 surface reads the
 endpoint, but the endpoint and its data are live on the deployed agent.
+
+### 7.4 The pack download log can be padded, by anybody, permanently
+
+`pack_downloads` is the addendum notification scope: when an amendment issues it must reach everyone
+who took the documents, not everyone who was invited. It is append-only on purpose — a buyer that
+could prune it could shrink the set an addendum had to reach and then say it had reached everyone —
+and the consequence is the same fact read the other way: **a row nobody can remove**. Each `GET` of
+a public download url writes one, there is no rate limiting anywhere in the application, and the
+public pack page hands out the request id and every document id. So a deliberate caller can make the
+list long enough to be unusable, and nothing through the application role can take any of it out.
+
+Two mitigations and their limits, so that nobody reads more into them than is there:
+
+- Three crawl controls (`rel="nofollow"` per link, the page's `noindex, nofollow`, and
+  `app/robots.txt`) cover the *compliant* fetcher, and only the last actually prevents a fetch. None
+  of them affects a caller that does not care.
+- Migration `0027` records, per row, whether the token was presented in a cookie or minted on that
+  request, and the buyer's pack page shows how many addressees took one file and never came back.
+  That **labels** padding; it does not bound it, and nobody may be dropped from the notification
+  scope on the strength of it, because a genuine supplier's first download looks exactly the same as
+  a crawler's only one.
+
+What is recorded, which the public page now states in the same terms: one row naming the file and
+the instant, against an opaque random token scoped to that one tender, for every visitor — including
+a signed-in visitor with no part in the tender. The exception is the buying organization and an
+organization invited to that tender, which are recorded by name: both are already known to the
+tender and already owed direct notice. Rate limiting the route, and streaming rather than buffering
+each blob, are both open.
 
 ---
 

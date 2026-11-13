@@ -126,9 +126,22 @@ const DRAFT_ANSWER = "The disclosed answer of the unpublished tender.";
 const SPEC_BYTES = Buffer.from("the specification, as published");
 /** The other tender's file, with real stored bytes, so serving it wrongly is observable as bytes. */
 const TWO_BYTES = Buffer.from("the pallet schedule, as published");
+/**
+ * The superseded file's bytes, stored, so the spec's own testing requirement is proved and not
+ * approximated.
+ *
+ * "A superseded document stays served after being replaced — the property the whole binding rests
+ * on." For the org-scoped reader `packs.test.ts` asserts the actual bytes. Here it used to assert
+ * only that the refusal was the *storage* one rather than a permission one, because this fixture
+ * never stored these bytes — which proves that the row was found and leaves the serving untested on
+ * the one audience where it is newest. The bytes are distinctive so the assertion is "this file came
+ * back" and not "something did".
+ */
+const OLD_BYTES = Buffer.from("the conditions of contract, version 1 — superseded");
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 const SPEC_SHA = sha(SPEC_BYTES);
 const TWO_SHA = sha(TWO_BYTES);
+const OLD_SHA = sha(OLD_BYTES);
 
 const DEADLINE = new Date("2026-12-01T12:00:00.000Z");
 const LATER = new Date("2026-12-20T12:00:00.000Z");
@@ -145,6 +158,7 @@ beforeEach(async () => {
   if (!reachable) return;
   await blobStore().put(SPEC_SHA, SPEC_BYTES);
   await blobStore().put(TWO_SHA, TWO_BYTES);
+  await blobStore().put(OLD_SHA, OLD_BYTES);
   await admin.query(`
     TRUNCATE pack_downloads, pack_acknowledgements, clarifications, pack_versions, addenda,
              pack_documents, request_responses, request_invitations, requests, memberships,
@@ -171,7 +185,7 @@ beforeEach(async () => {
       (id, request_id, org_id, kind, filename, content_sha256, byte_size, media_type, supersedes)
       VALUES
       ${doc(DOC_SPEC, OPEN, "spec.pdf", SPEC_SHA)},
-      ${doc(DOC_OLD, OPEN, "terms-v1.pdf", "b".repeat(64))},
+      ${doc(DOC_OLD, OPEN, "terms-v1.pdf", OLD_SHA)},
       ${doc(DOC_NEW, OPEN, "terms-v2.pdf", "c".repeat(64), DOC_OLD)},
       ${doc(DOC_SHUT, SHUT, "racking.pdf", "d".repeat(64))},
       ${doc(DOC_DRAFT, DRAFT, "forklift.pdf", "e".repeat(64))},
@@ -465,14 +479,28 @@ withDb("the download of one document of one tender", () => {
     await expect(publicPackDocumentBytes(OPEN, DOC_DRAFT)).rejects.toThrow("no such pack document");
   });
 
-  /** A superseded document stays downloadable: the property the whole binding rests on. */
+  /**
+   * A superseded document stays downloadable: the property the whole binding rests on, and the
+   * spec's own fourth testing bullet.
+   *
+   * ASSERTED AS BYTES, which is the difference from what this test used to do. It previously
+   * asserted that the refusal was the *storage* one rather than a permission one — true, and it
+   * only ever proved that the row was found. The property is that the file is still *served*, and
+   * `terms-v1.pdf` is not in the effective set, carries no version's root, and appears on no page:
+   * the only way to it is its own link. So the bytes are stored by the fixture now and the
+   * assertion is that they come back, to a reader with no account, byte for byte.
+   *
+   * The first line is half the assertion and not a preamble: the document has to be absent from the
+   * list and present at its link. A run where it is served *and* listed would mean supersession had
+   * stopped working, and would pass a bytes-only test.
+   */
   it("serves a superseded document to a reader with no account", async () => {
     expect((await publicPackDocuments(OPEN)).map((d) => d.id)).not.toContain(DOC_OLD);
-    // `terms-v1.pdf`'s bytes were never stored by this fixture, so the refusal here must be the
-    // storage one and not a permission one — which is itself the assertion: the row was found.
-    await expect(publicPackDocumentBytes(OPEN, DOC_OLD)).rejects.toThrow(
-      /stored file for that pack document could not be read/,
-    );
+    const served = await publicPackDocumentBytes(OPEN, DOC_OLD);
+    expect({ filename: served.filename, bytes: served.bytes.toString() }).toEqual({
+      filename: "terms-v1.pdf",
+      bytes: OLD_BYTES.toString(),
+    });
   });
 
   it("says one thing for every id it cannot serve", async () => {
@@ -921,6 +949,95 @@ withDb("the policies and the grants, not the accessors", () => {
       addenda: 1,
       disclosed: 1,
     });
+  });
+});
+
+/**
+ * A published public record cannot be withdrawn by one UPDATE — migration 0027's trigger.
+ *
+ * WHAT THIS DEFENDS. `app.pack_is_public`'s first term is `invite_only = false`, and
+ * `requests.invite_only` is buyer-writable: `requests_owner_write` is FOR ALL and `sealedrfq_app`
+ * holds a table-wide UPDATE. So before 0027 one statement by any member of the owning organisation
+ * made this tender's pack page answer 404 — and a 404 there is this system's deliberate answer for
+ * *no such tender*, which is why the publish flow refuses to write `metadataURI` for a tender this
+ * gate would not admit. After Task 12 that url is in contract storage, attached to escrowed money
+ * and not editable, so the retraction makes the chain say "no such tender" about a tender that is
+ * real, published and funded.
+ *
+ * It is the same argument 0026 makes for leaving `requests.status` out of the gate, applied to the
+ * column the gate is actually built on.
+ *
+ * Asserted as a statement through the application role rather than through an accessor, because
+ * nothing in `packages/db` writes this column at all: the rule is about what the *next* writer can
+ * do, which is the shape the other migration-level proofs in this file take.
+ */
+withDb("a published open tender cannot be closed back up", () => {
+  const retract = (request: string) =>
+    withTenant(BUYER, ORG, (q) =>
+      q.query("UPDATE requests SET invite_only = true WHERE id = $1", [request]),
+    );
+  const inviteOnly = async (request: string) => {
+    const { rows } = await admin.query("SELECT invite_only FROM requests WHERE id = $1", [request]);
+    return rows[0].invite_only as boolean;
+  };
+
+  it("refuses the retraction, and the pack stays served", async () => {
+    // `restrict_violation`, the code 0022 and 0024 already use for a refusal by evidence rather
+    // than by privilege: the owning organisation holds every privilege this statement needs.
+    await expect(retract(OPEN)).rejects.toMatchObject({ code: "23001" });
+    expect(await inviteOnly(OPEN)).toBe(false);
+    // The point of the rule rather than the rule itself: the page a stranger reads is still there.
+    expect(await publicTender(OPEN)).toMatchObject({ id: OPEN });
+    expect((await publicPackDocuments(OPEN)).length).toBeGreaterThan(0);
+  });
+
+  /**
+   * A draft is still the buyer's own. Nobody has been shown a root, 0022 still lets the whole
+   * request be deleted, and the pack page already serves nobody — so closing it up withdraws
+   * nothing. "Has a version" *is* "is published", the discriminator 0022, 0025 and 0026 all use.
+   */
+  it("allows it while the pack is unpublished", async () => {
+    await retract(DRAFT);
+    expect(await inviteOnly(DRAFT)).toBe(true);
+  });
+
+  /** Only one direction is frozen. Opening a tender up widens an audience and falsifies nothing. */
+  it("allows a published invite-only tender to be opened up", async () => {
+    await withTenant(BUYER, ORG, (q) =>
+      q.query("UPDATE requests SET invite_only = false WHERE id = $1", [SHUT]),
+    );
+    expect(await inviteOnly(SHUT)).toBe(false);
+    expect(await publicTender(SHUT)).toMatchObject({ id: SHUT });
+  });
+
+  /**
+   * THE REASON THIS IS A TRIGGER AND NOT A POLICY TERM, asserted rather than argued.
+   *
+   * A policy cannot see what changed: USING is evaluated against the old row and WITH CHECK against
+   * the new one, and neither expression can name the other. The closest a policy gets is a WITH
+   * CHECK over the new row alone — `NOT (invite_only AND app.pack_is_published(id))` — and these two
+   * statements are what it would have cost. `invite_only` defaults to true and nothing in the
+   * application sets it false, so *every* published tender in this database is invite-only and
+   * published: such a term would refuse every UPDATE to every one of them, and closing a tender
+   * would fail. A trigger sees `OLD` and `NEW`, and a transition is the only form this rule has.
+   */
+  it("leaves every other update to a published tender alone, invite-only ones included", async () => {
+    await withTenant(BUYER, ORG, (q) =>
+      q.query("UPDATE requests SET status = 'closed' WHERE id = $1", [OPEN]),
+    );
+    await withTenant(BUYER, ORG, (q) =>
+      q.query("UPDATE requests SET status = 'closed' WHERE id = $1", [SHUT]),
+    );
+    const { rows } = await admin.query(
+      "SELECT id, status, invite_only FROM requests WHERE id = ANY($1) ORDER BY id",
+      [[OPEN, SHUT]],
+    );
+    expect(rows).toEqual([
+      { id: OPEN, status: "closed", invite_only: false },
+      { id: SHUT, status: "closed", invite_only: true },
+    ]);
+    // And a closed tender's pack is still served, which 0026 decided on purpose.
+    expect(await publicTender(OPEN)).toMatchObject({ id: OPEN, status: "closed" });
   });
 });
 

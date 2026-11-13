@@ -19,45 +19,83 @@ describe("datetime round-trip", () => {
 
 describe("checkDeadlines", () => {
   const at = (mins: number) => toLocalInput(NOW + mins * 60);
-  const valid = { bid: at(60), reveal: at(120), award: at(180) };
+  /** The pack's closing date, which is an instant and not a field on any form. */
+  const BID = NOW + 60 * 60;
+  const valid = { reveal: at(120), award: at(180) };
 
   it("accepts a timetable in the right order", () => {
-    expect(checkDeadlines(valid, NOW)).toBeNull();
+    expect(checkDeadlines(valid, NOW, BID)).toBeNull();
   });
 
-  it("asks for all three when one is blank", () => {
-    expect(checkDeadlines({ ...valid, reveal: "" }, NOW)).toMatch(/all three/i);
+  it("asks for both when one is blank", () => {
+    expect(checkDeadlines({ ...valid, reveal: "" }, NOW, BID)).toMatch(/both dates/i);
   });
 
-  it("rejects a bidding date already past on-chain, and blames the clock", () => {
-    // The case a date picker makes worse: the browser offers a time that looks future to the user
-    // and is behind the chain, so the message has to name that possibility.
-    const msg = checkDeadlines({ ...valid, bid: at(-10) }, NOW);
-    expect(msg).toMatch(/future/i);
+  /**
+   * The closing date is the pack's, so its refusal names the pack's instrument.
+   *
+   * This is the one message on this form that must not tell the buyer to fix a field: there is no
+   * closing-date field any more. A published deadline moves by addendum, and a message that said
+   * "set a later date" would be pointing at an input that does not exist. The clock sentence stays
+   * because a device behind the network is still the likelier cause of a surprise here.
+   */
+  it("rejects a pack whose closing date has already passed on-chain, and names the addendum", () => {
+    const msg = checkDeadlines(valid, NOW, NOW - 600);
+    expect(msg).toMatch(/already passed/i);
+    expect(msg).toMatch(/addendum/i);
     expect(msg).toMatch(/clock/i);
   });
 
-  it("enforces the contract's ordering", () => {
-    expect(checkDeadlines({ ...valid, reveal: at(30) }, NOW)).toMatch(/after bidding/i);
-    expect(checkDeadlines({ ...valid, award: at(90) }, NOW)).toMatch(/after revealing/i);
+  it("enforces the contract's ordering against the pack's closing date", () => {
+    expect(checkDeadlines({ ...valid, reveal: at(30) }, NOW, BID)).toMatch(/after bidding/i);
+    expect(checkDeadlines({ ...valid, award: at(90) }, NOW, BID)).toMatch(/after revealing/i);
   });
 
   it("rejects equal timestamps, which the contract also refuses", () => {
-    expect(checkDeadlines({ bid: at(60), reveal: at(60), award: at(180) }, NOW)).not.toBeNull();
+    expect(checkDeadlines({ reveal: at(60), award: at(180) }, NOW, BID)).not.toBeNull();
+    expect(checkDeadlines({ reveal: at(120), award: at(120) }, NOW, BID)).not.toBeNull();
   });
 
   it("is judged against chain time, not the host clock", () => {
-    const soon = { bid: at(5), reveal: at(10), award: at(20) };
-    expect(checkDeadlines(soon, NOW)).toBeNull();
-    // Same inputs, but the chain is an hour ahead: now they are all in the past.
-    expect(checkDeadlines(soon, NOW + 3600)).not.toBeNull();
+    const soon = { reveal: at(10), award: at(20) };
+    expect(checkDeadlines(soon, NOW, NOW + 300)).toBeNull();
+    // Same inputs, but the chain is an hour ahead: the pack's closing date is now in the past.
+    expect(checkDeadlines(soon, NOW + 3600, NOW + 300)).not.toBeNull();
   });
 });
 
 describe("presets", () => {
+  /**
+   * Anchored on the pack's closing date rather than on chain time, which is what the presets now
+   * mean: the shape of the clock after bidding closes, not the whole clock.
+   *
+   * The second loop is the case that made the anchoring necessary. A pack closing in a fortnight
+   * with the "48 hours" preset measured from *now* would put revealing eleven days before bidding
+   * ended — refused, and reading to a buyer as the preset being broken.
+   */
   it("every preset produces a timetable the contract would accept", () => {
+    const BID = NOW + 60 * 60;
     for (const p of PRESETS) {
-      expect(checkDeadlines(applyPreset(p.offsets, NOW), NOW), p.label).toBeNull();
+      expect(checkDeadlines(applyPreset(p.offsets, BID), NOW, BID), p.label).toBeNull();
+    }
+  });
+
+  it("holds for a pack that closes far later than the preset's own bidding window", () => {
+    const BID = NOW + 60 * 86_400;
+    for (const p of PRESETS) {
+      expect(checkDeadlines(applyPreset(p.offsets, BID), NOW, BID), p.label).toBeNull();
+    }
+  });
+
+  /** The gaps are what a preset carries now, so they are what is preserved. */
+  it("keeps each preset's gaps when it slides to the pack's closing date", () => {
+    // Minute-aligned, because `toLocalInput` has minute resolution and a fractional minute here
+    // would be testing the input format rather than the arithmetic.
+    const BID = NOW + 205 * 60;
+    for (const p of PRESETS) {
+      const { reveal, award } = applyPreset(p.offsets, BID);
+      expect(toUnix(reveal), `${p.label} reveal`).toBe(BID + (p.offsets[1] - p.offsets[0]) * 60);
+      expect(toUnix(award), `${p.label} award`).toBe(BID + (p.offsets[2] - p.offsets[0]) * 60);
     }
   });
 

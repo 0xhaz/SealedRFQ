@@ -110,19 +110,54 @@ describe("the download route's organisation comes from the session", () => {
   it("produces an organisation id in one place, out of the verified session", () => {
     const src = code(ROUTE);
     expect(src).toContain("await sessionTenant()");
-    // Every line that mentions an organisation id, in order. A sixth one is a failure whatever it
-    // says, which is the point: this is the list a reviewer has to look at again.
+    // Every line that mentions an organisation id, in order. A seventh one is a failure whatever
+    // it says, which is the point: this is the list a reviewer has to look at again.
     const lines = src
       .split("\n")
       .map((l) => l.trim())
       .filter((l) => l.includes("orgId"));
     expect(lines).toEqual([
       "let orgId: string | null = null;",
-      "orgId = (await sessionTenant())?.orgId ?? null;",
-      "let downloader: { orgId: string } | { anonToken: string };",
+      // The assignment is now behind a relation test as well as behind the session, which is the
+      // fix for the false privacy notice: a signed-in visitor with no part in this tender is
+      // recorded as a token, not as its organisation. `relatedToRequest` decides what the row
+      // *says* and never whether the bytes are served — the policy has already served them.
+      "if (tenant !== null && (await relatedToRequest(tenant.userId, tenant.orgId, requestId))) {",
+      "orgId = tenant.orgId;",
+      "let downloader: { orgId: string } | { anonToken: string; tokenPresented: boolean };",
       "if (orgId !== null) {",
       "downloader = { orgId };",
     ]);
+  });
+
+  /**
+   * The organisation is recorded only for an organisation with a part in the tender, and the
+   * relation is asked of the database rather than worked out here.
+   *
+   * Held structurally for the same reason the rest of this block is: there is no database in this
+   * suite. What it can hold is that the *shape* survives — one call, inside the same `try`, with
+   * the session's own user and organisation and this url's request id, and the assignment inside
+   * its branch. `packages/db/test/packAccess.test.ts` is where the predicate's answers are proved.
+   *
+   * Why this matters enough for a tripwire: dropping the call restores the finding. Every
+   * signed-in visitor's organisation goes back into a buyer's permanent downloader list — a table
+   * with no UPDATE and no DELETE path through this role — and the paragraph on the page that says
+   * otherwise becomes false again. The page and the route have to agree about this, and only one
+   * of them can enforce it.
+   */
+  it("records a signed-in organisation only when it has a part in the tender", () => {
+    const src = code(ROUTE);
+    const block = src.slice(src.indexOf("let orgId"), src.indexOf("const jar = await cookies()"));
+    expect(block).toContain("const tenant = await sessionTenant();");
+    expect(block).toContain("relatedToRequest(tenant.userId, tenant.orgId, requestId)");
+    // Exactly one call site, and the assignment it guards.
+    expect(src.match(/relatedToRequest\(/g) ?? []).toHaveLength(1);
+    expect(block).toMatch(/\)\) \{\s*orgId = tenant\.orgId;\s*\}/);
+    // And the relation is not re-stated as a term of its own: the two predicates live in the
+    // database, where the pack policies already ask them.
+    for (const restated of [/request_invitations/, /owns_request/, /invited_to_request/]) {
+      expect([String(restated), restated.test(src)]).toEqual([String(restated), false]);
+    }
   });
 
   it("degrades to anonymous when the session cannot be resolved", () => {
@@ -222,6 +257,33 @@ describe("the download route's two load-bearing sequencing rules", () => {
     const block = src.slice(from, src.indexOf("return new Response(new Uint8Array"));
     expect(block).toContain("console.error(");
     expect(block).toMatch(/return refused\(503, NOT_RECORDED\);/);
+  });
+
+  /**
+   * Every download is logged, and the row says whether the token was presented or minted.
+   *
+   * THE SHAPE OF A DECLINED FIX, kept as a test because the declined version is the tempting one. A
+   * reviewer proposed that a tokenless `GET` write nothing, to stop a cookieless crawler padding
+   * the buyer's notification scope. That would also drop a supplier behind a privacy extension or
+   * a cookie-stripping proxy, who takes the documents and then never receives the addendum that
+   * amends them — the failure every regime surveyed treats as fatal. So both branches log, and the
+   * boolean is what the buyer reads instead.
+   *
+   * Asserted as "both branches carry a provenance and neither skips the call": a `recordDownload`
+   * inside either `if` arm, or a `return` before it, is what this would become if somebody
+   * reintroduced the gate.
+   */
+  it("logs both the minted and the presented token, and labels which", () => {
+    const src = code(ROUTE);
+    expect(src).toContain("downloader = { anonToken: minted, tokenPresented: false };");
+    expect(src).toContain("downloader = { anonToken: reused, tokenPresented: true };");
+    // One log call, after both branches, taking whichever downloader was built — so neither arm
+    // can be the one that does not log.
+    expect(src).toMatch(
+      /await recordDownload\(\{ requestId, packDocumentId: documentId, \.\.\.downloader \}\)/,
+    );
+    const built = src.slice(src.indexOf("let downloader"), src.indexOf("await recordDownload("));
+    expect(built).not.toContain("return");
   });
 
   it("logs the download in GET and not in HEAD", () => {

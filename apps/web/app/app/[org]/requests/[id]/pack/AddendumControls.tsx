@@ -61,17 +61,33 @@ const TIERS = Object.keys(TIER_CHOICES) as ChangeTier[];
  * efforts to reach every supplier that downloaded" is a duty the buyer cannot discharge without
  * knowing the number. It is read on the server from `downloadersFor`; this component only prints
  * it.
+ *
+ * `oneShot` is how many of those took one file and never came back, which 0027's `token_presented`
+ * is what makes answerable. It is printed beside the total and never subtracted from it: a genuine
+ * supplier's first download looks exactly the same as a crawler's only one, so this is context for
+ * a buyer reading the number and not a smaller number to notify.
+ *
+ * `onChain` is whether this tender has been published to a chain. It removes the deadline field,
+ * because the registry fixes `bidDeadline` when the tender is created and `issueAddendum` refuses
+ * to move it afterwards — an extension the contract will not honour would be a false closing date
+ * published to every supplier with the pack's own authority. The refusal stays in the data layer,
+ * which is the authority; this only keeps a buyer from typing a date that cannot be accepted, and
+ * says why.
  */
 export function IssueAddendum({
   requestId,
   ordinal,
   deadlineAt,
   notifies,
+  oneShot,
+  onChain,
 }: {
   requestId: string;
   ordinal: number;
   deadlineAt: string;
   notifies: number;
+  oneShot: number;
+  onChain: boolean;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -159,20 +175,35 @@ export function IssueAddendum({
         ))}
       </fieldset>
 
-      <div className="field full">
-        <label htmlFor="addendum-deadline">Move the deadline to</label>
-        <input
-          id="addendum-deadline"
-          type="datetime-local"
-          value={local}
-          onChange={(e) => setLocal(e.target.value)}
-        />
-        <span className="under-button">
-          {readable
-            ? `${readable} — your browser's time zone, sent and stored as that instant.`
-            : `Leave this empty to keep ${deadlineAt}. A published deadline can only be moved later: an earlier one is a different tender, not an extension, and the data layer refuses it.`}
-        </span>
-      </div>
+      {onChain ? (
+        <div className="field full">
+          <span className="field-label">The deadline</span>
+          <div className="note warn">
+            <b>This tender is published on chain, so its closing date can no longer move.</b> The
+            registry takes the bidding deadline when the tender is created and nothing on chain
+            changes it afterwards, so an addendum extending {deadlineAt} would publish a closing
+            date the contract will not honour — a bid arriving after it is refused whatever this
+            pack says. An addendum can still carry documents and move the rubric. If the tender
+            genuinely has to close later, that is a new tender: cancel this one and reissue it,
+            which is the instrument a fundamental change already takes.
+          </div>
+        </div>
+      ) : (
+        <div className="field full">
+          <label htmlFor="addendum-deadline">Move the deadline to</label>
+          <input
+            id="addendum-deadline"
+            type="datetime-local"
+            value={local}
+            onChange={(e) => setLocal(e.target.value)}
+          />
+          <span className="under-button">
+            {readable
+              ? `${readable} — your browser's time zone, sent and stored as that instant.`
+              : `Leave this empty to keep ${deadlineAt}. A published deadline can only be moved later: an earlier one is a different tender, not an extension, and the data layer refuses it. Once this tender is published on chain it cannot move at all.`}
+          </span>
+        </div>
+      )}
 
       <div className="field">
         <label htmlFor="addendum-kind">A document, if this addendum carries one</label>
@@ -202,7 +233,11 @@ export function IssueAddendum({
         new manifest root, and{" "}
         {notifies === 0
           ? "nobody has taken these documents yet, so there is no direct notice owed."
-          : `${notifies} ${notifies === 1 ? "addressee has" : "addressees have"} taken these documents and are owed direct notice.`}
+          : `${notifies} ${notifies === 1 ? "addressee has" : "addressees have"} taken these documents and are owed direct notice${
+              oneShot === 0
+                ? "."
+                : ` — ${oneShot} of them took one file and never came back, which is what an automated fetch looks like and also what a supplier's first download looks like. They are notified too.`
+            }`}
       </span>
 
       {issued && (
