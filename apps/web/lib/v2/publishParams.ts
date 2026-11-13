@@ -168,18 +168,70 @@ export function parseUsdc(text: string): bigint | null {
  */
 export type PublishPack = {
   manifestRoot: Hex;
-  /** The absolute url serving that pack to anybody, or null when nothing serves it. */
-  uri: string | null;
+  /** Which version that root belongs to, so the buyer can see what they are signing. */
+  ordinal: number;
+  /** Where that pack is served, or why it is served nowhere. */
+  address: PackAddress;
 };
 
+/** Why a tender carries no pack address. Two causes, and they are not interchangeable. */
+export type NoPackAddress =
+  /** The request is invite-only here, so 0026's public gate admits nobody to its pack page. */
+  | "invite-only"
+  /** No site origin is configured, so there is no host this build can honestly name. */
+  | "origin-unset";
+
 /**
- * The origin a published pack url is built on.
+ * An address, or the reason there is none — carried, not inferred from an empty string.
  *
- * The same value `app/layout.tsx` resolves `metadataBase` from, and deliberately not a second
- * variable: two origins would eventually disagree, and the one that reached the chain would be the
- * one nobody noticed was wrong.
+ * The cause travels with the value because there are two causes and a reader of `""` cannot tell
+ * them apart. The publish page states the cause to a buyer about to escrow money, and a page that
+ * derived "invite-only" from an empty string would state the wrong one the moment the other cause
+ * occurred. That is the same mistake as `form.get("type") === "RFQ" ? "RFQ" : "RFI"`, which this
+ * repo shipped: a value standing in for a decision that was never actually made.
  */
-export const PACK_PAGE_ORIGIN = process.env.NEXT_PUBLIC_SITE_URL ?? "https://www.sealedrfq.com";
+export type PackAddress = { uri: string; absent?: never } | { uri: null; absent: NoPackAddress };
+
+/**
+ * The configured origin, or null when there is not one — never a guess.
+ *
+ * `NEXT_PUBLIC_SITE_URL` is the same variable `app/layout.tsx:57` resolves `metadataBase` from, and
+ * deliberately not a second variable: two origins would eventually disagree and the one that
+ * reached the chain would be the one nobody noticed was wrong.
+ *
+ * WHAT IS NOT SHARED IS THAT CALL SITE'S TOLERANCE FOR THE VARIABLE BEING UNSET. `layout.tsx` falls
+ * back to `https://www.sealedrfq.com`, and for `metadataBase` that is the right trade: a wrong
+ * Open Graph origin is a bad preview card, fixed by a redeploy. `metadataURI` is immutable contract
+ * storage attached to escrowed money. A build with no origin configured — which is this repo today,
+ * since `apps/web/.env.local` does not set it — would otherwise write `https://www.sealedrfq.com/tender/<id>`
+ * onto a public chain for a tender that exists only in a developer's database, and that url 404s
+ * there. A 404 on that route is this system's answer for *no such tender*, so guessing the host
+ * produces exactly the false statement `publicPackUri` exists to avoid, just by a different route.
+ *
+ * So an unset variable refuses the *guess*, not the publish: no url, the root committed as always.
+ * Blocking a funded tender over a convenience field would be the wrong trade in the other direction.
+ *
+ * Note for whoever configures a deployment: `NEXT_PUBLIC_*` is inlined at build time, so setting
+ * this only in a runtime environment leaves the client bundle without it. The page reads it on the
+ * server and passes the result down, so the server's answer is the one that reaches the chain — but
+ * a deployment that wants a url on chain must set this at build time.
+ */
+export function siteOrigin(value: string | undefined): string | null {
+  if (value === undefined) return null;
+  // Trailing slashes stripped so the joined path never doubles one. Not coerced any further: an
+  // origin that does not parse is an origin this code does not have.
+  const trimmed = value.trim().replace(/\/+$/, "");
+  if (trimmed === "") return null;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  } catch {
+    return null;
+  }
+  return trimmed;
+}
+
+export const PACK_PAGE_ORIGIN = siteOrigin(process.env.NEXT_PUBLIC_SITE_URL);
 
 /**
  * Where this request's pack is served to a reader with no account — or null, when nowhere is.
@@ -197,6 +249,17 @@ export const PACK_PAGE_ORIGIN = process.env.NEXT_PUBLIC_SITE_URL ?? "https://www
  * for every tender — including for an invited supplier holding an account, because that route is
  * gated on the tender being open rather than on the reader being invited.
  *
+ * ONE RULE, TWO DEFINITIONS, AND THIS IS THE COPY. The first term of that gate is restated here in
+ * TypeScript; the caller supplies the second by building a `PublishPack` only where a version
+ * exists. Read `0026_public_pack_read.sql`'s "TWO MECHANISMS, ONE RULE" block before changing
+ * either end — it is the authority, this is a mirror of it, and the mirror writes permanent
+ * on-chain data. The proper fix is one predicate in `packages/db` that *calls*
+ * `app.pack_is_public` rather than re-stating it (a TypeScript restatement located in `packages/db`
+ * would still be two definitions); that is held for the whole-branch review, which is also holding
+ * the `invite_only` retraction question on the same gate. Until then: if that function's terms
+ * change, this comment and this function change with them, and the failure mode of forgetting is a
+ * url on a public chain that resolves for nobody, or an omission that was never necessary.
+ *
  * A 404 there is also the answer for a request id that matches nothing, which is deliberate (the
  * four absent states are made indistinguishable so that an unannounced tender's existence is not
  * leaked). So an on-chain url that resolves to one would be the chain saying "no such tender" about
@@ -207,10 +270,88 @@ export const PACK_PAGE_ORIGIN = process.env.NEXT_PUBLIC_SITE_URL ?? "https://www
  *
  * It reads `request.inviteOnly` and not the on-chain invite list: ticking "publish as a public
  * tender" empties the contract's invitee array and changes nothing 0026 looks at.
+ *
+ * `origin` is a parameter with a default so a test can exercise both branches of a build-time
+ * constant; every caller in the application takes the default.
  */
-export function publicPackUri(request: PublishRequest): string | null {
-  if (request.inviteOnly) return null;
-  return `${PACK_PAGE_ORIGIN}/tender/${request.id}`;
+export function publicPackUri(
+  request: PublishRequest,
+  origin: string | null = PACK_PAGE_ORIGIN,
+): PackAddress {
+  // Invite-only first, because it is the stronger absence: configuring an origin would not make
+  // this pack page serve anybody.
+  if (request.inviteOnly) return { uri: null, absent: "invite-only" };
+  if (origin === null) return { uri: null, absent: "origin-unset" };
+  return { uri: `${origin}/tender/${request.id}` };
+}
+
+/**
+ * The version a tender commits to: the highest ordinal, which is `matchManifest`'s `current`.
+ *
+ * Pure, and here rather than inline in the page, because this is the rule that decides which
+ * permanent root is written to a chain and its failure is silent — a tender committing to a
+ * superseded version looks exactly like one committing to the right one. `packVersions` already
+ * returns `ORDER BY ordinal`, so taking the last element would work today; it would also mean the
+ * commitment depended on a clause in a different package staying as it is. The maximum is picked
+ * explicitly for the same reason `matchManifest` picks its `current` that way.
+ *
+ * Generic over `{ ordinal: number }` rather than typed to `PackVersion` so this module stays free
+ * of a database import — it is bundled into a client component.
+ */
+export function currentPackVersion<V extends { ordinal: number }>(versions: V[]): V | null {
+  return versions.reduce<V | null>(
+    (best, v) => (best === null || v.ordinal > best.ordinal ? v : best),
+    null,
+  );
+}
+
+/** Which of the three refusals applies to this request, if any. */
+export type PublishRefusal = {
+  reason: "republished" | "unpublishable" | "no-pack";
+  error: string;
+};
+
+/**
+ * The missing-pack sentence, named once.
+ *
+ * `buildCreateParams` and `publishRefusal` both say it, because one enforces and the other decides
+ * what the page renders, and two copies of a sentence this specific would eventually differ in the
+ * one detail a buyer needed.
+ */
+export const NO_PACK =
+  "This request has no published document pack, and a tender commits to its pack. Assemble the documents on the request's document pack page and publish the pack first; the tender then carries that version's manifest root, which is what a bid cites and what proves afterwards what suppliers were asked to price.";
+
+/**
+ * The one definition of why a request cannot be published, in the order a buyer needs to hear it.
+ *
+ * It is one function because the publish page, the control inside it and `buildCreateParams` were
+ * each deciding this separately, and they disagreed: the page rendered "assemble and publish the
+ * document pack", with a link, *above* a control that was refusing for a different reason. An RFI
+ * has no pack and never needs one, so that buyer was sent to do work that still would not let them
+ * publish. A reason, not just a sentence, so the page can ask whether the missing pack is the
+ * *operative* refusal before offering the way out of it.
+ *
+ * The order is the argument. Already-published-on-this-registry is first because it is the
+ * strongest statement — the request may be perfectly publishable and still have nowhere for its
+ * link to go. `publishable` is second because an RFI or a draft is not a tender at all. The missing
+ * pack is last, and it is the only one of the three a buyer can act on.
+ */
+export function publishRefusal(input: {
+  request: PublishRequest;
+  /** The RFQ id this request already holds on this registry, or null. */
+  republishedAs: string | null;
+  hasPack: boolean;
+}): PublishRefusal | null {
+  if (input.republishedAs !== null) {
+    return {
+      reason: "republished",
+      error: `This request is already published on this registry as RFQ ${input.republishedAs}. Publishing again would escrow a second budget against a tender nothing here could record, so it is not offered.`,
+    };
+  }
+  const unpublishable = publishable(input.request);
+  if (unpublishable !== null) return { reason: "unpublishable", error: unpublishable };
+  if (!input.hasPack) return { reason: "no-pack", error: NO_PACK };
+  return null;
 }
 
 /** The one shape a bytes32 pack root may have. Refused, never coerced into. */
@@ -266,9 +407,6 @@ export function publishable(request: PublishRequest): string | null {
 export function buildCreateParams(input: PublishInput): PublishBuild {
   const { request, form, policy, chainNow, pack } = input;
 
-  const blocked = publishable(request);
-  if (blocked) return { ok: false, error: blocked };
-
   /*
    * NO PACK, NO TENDER — and this is stricter than the flow used to be, on purpose.
    *
@@ -281,14 +419,17 @@ export function buildCreateParams(input: PublishInput): PublishBuild {
    *
    * The refusal names the instrument and where it is, because a refusal a buyer cannot act on is a
    * dead end; the publish page withholds the control outright and links there.
+   *
+   * The sentence is `NO_PACK` — the same constant `publishRefusal` hands the page — so the page's
+   * words and this function's words cannot drift apart. The *check* is still written out here
+   * rather than delegated: one rule, one place that enforces it, so a mutation of this line cannot
+   * be masked by a second layer refusing for the same reason.
    */
-  if (pack === null) {
-    return {
-      ok: false,
-      error:
-        "This request has no published document pack, and a tender commits to its pack. Assemble the documents on the request's document pack page and publish the pack first; the tender then carries that version's manifest root, which is what a bid cites and what proves afterwards what suppliers were asked to price.",
-    };
-  }
+  const unpublishable = publishable(request);
+  if (unpublishable !== null) return { ok: false, error: unpublishable };
+
+  if (pack === null) return { ok: false, error: NO_PACK };
+
   if (!PACK_ROOT.test(pack.manifestRoot)) {
     return {
       ok: false,
@@ -390,8 +531,9 @@ export function buildCreateParams(input: PublishInput): PublishBuild {
         requiresProposal: request.type === "RFP",
         invitees: invited.addresses,
         requiresQualification: form.concordiumGate && v1QualifierSet,
-        // Empty is the honest value where no url resolves, not a default. `publicPackUri` says why.
-        metadataURI: pack.uri ?? "",
+        // Empty is the honest value where no url resolves, not a default. `publicPackUri` says why,
+        // and `pack.address.absent` says which of the two reasons applied.
+        metadataURI: pack.address.uri ?? "",
       },
     },
   };

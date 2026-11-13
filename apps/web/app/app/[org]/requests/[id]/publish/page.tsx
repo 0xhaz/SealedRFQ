@@ -3,7 +3,12 @@ import { PublishToArc } from "@/components/workspace/PublishToArc";
 import { CHAIN_ID } from "@/lib/chain";
 import { v2Contracts } from "@/lib/v2/arcEvidence";
 import { publishedOnRegistry } from "@/lib/v2/publishLinks";
-import { type PublishPack, publicPackUri, publishable } from "@/lib/v2/publishParams";
+import {
+  type PublishPack,
+  currentPackVersion,
+  publicPackUri,
+  publishRefusal,
+} from "@/lib/v2/publishParams";
 import { requireOrgAdmin } from "@/lib/v2/tenant";
 import { chainTendersForRequest } from "@sealedrfq/db/chainTenders";
 import { packVersions } from "@sealedrfq/db/packs";
@@ -45,34 +50,33 @@ export default async function Page({
     packVersions(userId, orgId, id),
   ]);
 
+  const publishRequest = {
+    id: request.id,
+    title: request.title,
+    type: request.type,
+    status: request.status,
+    inviteOnly: request.invite_only,
+  };
+
   /*
    * The pack the tender will commit to: the newest published version, by ordinal.
    *
    * A row in `pack_versions` exists only because somebody published, so "has a version" *is* "is
    * published" — the discriminator the data layer, migration 0022 and both pack pages already use,
-   * and no second flag here to fall out of step with it. The newest by ordinal and not the last
-   * element, for the reason `matchManifest` picks its "current" the same way.
+   * and no second flag here to fall out of step with it.
    *
-   * Highest ordinal rather than the first: an addendum mints a new version covering the amended
-   * pack, and the tender must commit to the pack as it stands when the money is escrowed, not to
-   * whatever it looked like before the amendments.
+   * `currentPackVersion` is a function in `lib/v2/publishParams.ts` and not a `reduce` here because
+   * it decides which permanent root goes on a chain: of every rule this page applies it is the one
+   * whose failure is silent, so it lives where a unit test and a mutation can reach it.
    */
-  const latest = versions.reduce<(typeof versions)[number] | null>(
-    (best, v) => (best === null || v.ordinal > best.ordinal ? v : best),
-    null,
-  );
+  const latest = currentPackVersion(versions);
   const pack: PublishPack | null =
     latest === null
       ? null
       : {
           manifestRoot: latest.manifestRoot,
-          uri: publicPackUri({
-            id: request.id,
-            title: request.title,
-            type: request.type,
-            status: request.status,
-            inviteOnly: request.invite_only,
-          }),
+          ordinal: latest.ordinal,
+          address: publicPackUri(publishRequest),
         };
 
   /**
@@ -94,28 +98,18 @@ export default async function Page({
   );
 
   /**
-   * Three refusals, in the order the buyer most needs to hear them.
+   * Which refusal applies, decided once.
    *
-   * `republish` is first because it is the strongest statement: the request may be perfectly
-   * publishable and still have nowhere for its link to go. `publishable` is second because an RFI
-   * or a draft is not a tender at all, and telling such a request to go and publish a pack would
-   * send the buyer to do work that would still not let them publish. The missing pack is last, and
-   * it is the one a buyer can act on, so the panel below it carries the link rather than only the
-   * sentence.
+   * It carries a `reason` and not only a sentence, because the panel below offers a way out of
+   * exactly one of the three and must not offer it for the other two. This page previously asked
+   * only "is the pack missing?" and so told a buyer on an RFI to go and publish a pack — above a
+   * control that was refusing because an RFI binds nobody and will never be published at all.
    */
-  const blocked =
-    (republish
-      ? `This request is already published on this registry as RFQ ${republish.rfqId}. Publishing again would escrow a second budget against a tender nothing here could record, so it is not offered.`
-      : publishable({
-          id: request.id,
-          title: request.title,
-          type: request.type,
-          status: request.status,
-          inviteOnly: request.invite_only,
-        })) ??
-    (pack === null
-      ? "This request has no published document pack, so there is nothing for the tender to commit to. Publish the pack first — the link to it is just above this panel."
-      : null);
+  const refusal = publishRefusal({
+    request: publishRequest,
+    republishedAs: republish ? String(republish.rfqId) : null,
+    hasPack: pack !== null,
+  });
 
   return (
     <>
@@ -132,10 +126,14 @@ export default async function Page({
       <div className="grid">
         <div className="col">
           {/*
-            The refusal with somewhere to go. `blocked` is a string and `PublishToArc` renders it as
-            one, so the route out of this dead end lives here, where a link can be a link.
+            The refusal with somewhere to go, and ONLY where it is the operative one.
+            `PublishToArc` renders `refusal` as a string, so the route out of this dead end lives
+            here, where a link can be a link — but `reason === "no-pack"` is what gates it, not
+            `pack === null`. An RFI has no pack and never needs one; a draft has no pack and is not
+            a tender yet. Both of those are refused for a reason this link does not address, and
+            offering it anyway puts a call to action above a control that is saying something else.
           */}
-          {pack === null && !republish && (
+          {refusal?.reason === "no-pack" && (
             <div className="note warn">
               <b>This request has no published document pack.</b> A tender commits to its pack —{" "}
               <code>metadataHash</code> on chain is the pack version's manifest root, which is what a
@@ -154,17 +152,7 @@ export default async function Page({
               The links beside this are the ones already recorded.
             </div>
           )}
-          <PublishToArc
-            request={{
-              id: request.id,
-              title: request.title,
-              type: request.type,
-              status: request.status,
-              inviteOnly: request.invite_only,
-            }}
-            pack={pack}
-            refusal={blocked ?? undefined}
-          />
+          <PublishToArc request={publishRequest} pack={pack} refusal={refusal?.error} />
         </div>
         <div className="right">
           <ChainTenderLinks
@@ -195,9 +183,23 @@ export default async function Page({
               provably not. Issue an addendum and the root changes; a tender already published keeps
               the root it was created with, because that is what its bidders were shown.
             </div>
+            {/*
+              The cause comes from `pack.address.absent`, not from the url being empty. There are
+              two reasons a tender carries no address and they call for different sentences; a page
+              that read the cause off the value would state the wrong one as fact to a buyer about
+              to escrow money.
+            */}
             {pack !== null && (
               <div className="note">
-                {pack.uri === null ? (
+                {pack.address.uri !== null ? (
+                  <>
+                    <b>The pack's address goes on chain too.</b>{" "}
+                    <span className="mono-sm">{pack.address.uri}</span> — an absolute url, because
+                    whoever reads it off the chain has no idea which host this application runs on.
+                    It serves the documents, the addenda and the disclosed clarification register to
+                    anyone, with no account.
+                  </>
+                ) : pack.address.absent === "invite-only" ? (
                   <>
                     <b>No pack address goes on chain for this tender.</b> This request is
                     invite-only here, so its pack page serves nobody — not even an invited supplier
@@ -208,11 +210,12 @@ export default async function Page({
                   </>
                 ) : (
                   <>
-                    <b>The pack's address goes on chain too.</b>{" "}
-                    <span className="mono-sm">{pack.uri}</span> — an absolute url, because whoever
-                    reads it off the chain has no idea which host this application runs on. It
-                    serves the documents, the addenda and the disclosed clarification register to
-                    anyone, with no account.
+                    <b>No pack address goes on chain, because this build has no configured
+                    address.</b>{" "}
+                    <code>NEXT_PUBLIC_SITE_URL</code> is not set, so there is no host this
+                    application can honestly name — and a guessed host written into contract storage
+                    cannot be corrected afterwards. The root is committed as always; set that
+                    variable at build time if this deployment should advertise its pack page.
                   </>
                 )}
               </div>

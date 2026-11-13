@@ -13,13 +13,17 @@ import { hashText } from "@/lib/docHash";
 import { parseEther } from "viem";
 import { toLocalInput } from "../lib/deadlines";
 import {
+  NO_PACK,
   PACK_PAGE_ORIGIN,
   type PublishForm,
   type PublishRequest,
   buildCreateParams,
+  currentPackVersion,
   parseUsdc,
   publicPackUri,
+  publishRefusal,
   publishable,
+  siteOrigin,
 } from "../lib/v2/publishParams";
 
 const NOW = 1_800_000_000;
@@ -38,6 +42,16 @@ const OTHER_ROOT = `0x${"cd".repeat(32)}` as const;
 
 /** An openly-advertised request, the only kind whose pack page serves anybody. */
 const openRequest: PublishRequest = { ...request, inviteOnly: false };
+
+/**
+ * An origin, passed explicitly.
+ *
+ * `NEXT_PUBLIC_SITE_URL` is unset under vitest exactly as it is unset in this repo's
+ * `.env.local`, so `PACK_PAGE_ORIGIN` is null here — which is itself one of the two branches under
+ * test. Both branches are therefore reached by passing the origin rather than by stubbing an
+ * environment variable that is inlined at build time.
+ */
+const ORIGIN = "https://tenders.example.gov";
 
 const form = (over: Partial<PublishForm> = {}): PublishForm => ({
   budget: "5",
@@ -61,7 +75,7 @@ const build = (over: Partial<PublishForm> = {}, extra?: Partial<Parameters<typeo
     policy: { minBuyerStakeBps: 500, minDepositBps: 200 },
     v1Qualifier: null,
     chainNow: NOW,
-    pack: { manifestRoot: PACK_ROOT, uri: publicPackUri(request) },
+    pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: publicPackUri(request, ORIGIN) },
     ...extra,
   });
 
@@ -129,7 +143,7 @@ describe("the escrow a buyer is asked to sign for", () => {
       policy: { minBuyerStakeBps: 500, minDepositBps: 200 },
       v1Qualifier: null,
       chainNow: NOW,
-      pack: { manifestRoot: PACK_ROOT, uri: null },
+      pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: { uri: null, absent: "invite-only" } },
     });
     expect(built.ok).toBe(true);
     if (!built.ok) return;
@@ -143,7 +157,7 @@ describe("the escrow a buyer is asked to sign for", () => {
       policy: { minBuyerStakeBps: 6000, minDepositBps: 200 },
       v1Qualifier: null,
       chainNow: NOW,
-      pack: { manifestRoot: PACK_ROOT, uri: null },
+      pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: { uri: null, absent: "invite-only" } },
     });
     expect(built.ok).toBe(false);
     if (built.ok) return;
@@ -286,7 +300,7 @@ describe("what the on-chain record is made to commit to", () => {
       policy: { minBuyerStakeBps: 500, minDepositBps: 200 },
       v1Qualifier: null,
       chainNow: NOW,
-      pack: { manifestRoot: PACK_ROOT, uri: null },
+      pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: { uri: null, absent: "invite-only" } },
     });
     expect(rfp.ok).toBe(true);
     if (!rfp.ok) return;
@@ -369,15 +383,15 @@ describe("the pack a published tender commits to", () => {
     // `buildManifest` lowercases once and `pack_versions` stores that form; re-casing it here would
     // be a second boundary with its own opinion, and the root a supplier compares against is the
     // one the database holds.
-    const built = build({}, { pack: { manifestRoot: PACK_ROOT, uri: null } });
+    const built = build({}, { pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: { uri: null, absent: "invite-only" } } });
     expect(built.ok).toBe(true);
     if (!built.ok) return;
     expect(built.plan.params.metadataHash).toBe(PACK_ROOT);
   });
 
   it("gives two packs two different commitments", () => {
-    const a = build({}, { pack: { manifestRoot: PACK_ROOT, uri: null } });
-    const b = build({}, { pack: { manifestRoot: OTHER_ROOT, uri: null } });
+    const a = build({}, { pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: { uri: null, absent: "invite-only" } } });
+    const b = build({}, { pack: { manifestRoot: OTHER_ROOT, ordinal: 1, address: { uri: null, absent: "invite-only" } } });
     expect(a.ok && b.ok).toBe(true);
     if (!a.ok || !b.ok) return;
     expect(a.plan.params.metadataHash).not.toBe(b.plan.params.metadataHash);
@@ -393,23 +407,31 @@ describe("the pack a published tender commits to", () => {
 
   it("refuses a root that is not a 32-byte hash, rather than signing it", () => {
     for (const bad of ["", "0x", PACK_ROOT.slice(0, -2), `${PACK_ROOT}ab`, "not a hash"]) {
-      const built = build({}, { pack: { manifestRoot: bad as `0x${string}`, uri: null } });
+      const built = build({}, {
+        pack: {
+          manifestRoot: bad as `0x${string}`,
+          ordinal: 1,
+          address: { uri: null, absent: "invite-only" },
+        },
+      });
       expect(built.ok).toBe(false);
     }
   });
 
   it("points metadataURI at the published pack", () => {
-    const built = build({}, { pack: { manifestRoot: PACK_ROOT, uri: publicPackUri(openRequest) } });
+    const built = build({}, {
+      pack: { manifestRoot: PACK_ROOT, ordinal: 1, address: publicPackUri(openRequest, ORIGIN) },
+    });
     expect(built.ok).toBe(true);
     if (!built.ok) return;
     expect(built.plan.params.metadataURI).toMatch(/\/tender\//);
   });
 
   it("publishes an absolute url, because a chain reader has no idea which host this is", () => {
-    const uri = publicPackUri(openRequest);
-    expect(uri).toBe(`${PACK_PAGE_ORIGIN}/tender/${openRequest.id}`);
+    const address = publicPackUri(openRequest, ORIGIN);
+    expect(address.uri).toBe(`${ORIGIN}/tender/${openRequest.id}`);
     // The whole point: a stranger reading `RFQCreated` can paste this into a browser.
-    expect(new URL(uri as string).protocol).toMatch(/^https?:$/);
+    expect(new URL(address.uri as string).protocol).toMatch(/^https?:$/);
   });
 
   it("publishes no url for a tender whose pack page serves nobody", () => {
@@ -423,7 +445,7 @@ describe("the pack a published tender commits to", () => {
      * The root is the commitment; the url is a convenience, and an unresolvable convenience is
      * worse than an honestly absent one.
      */
-    expect(publicPackUri(request)).toBeNull();
+    expect(publicPackUri(request, ORIGIN)).toEqual({ uri: null, absent: "invite-only" });
     const built = build({ invitees: "", publishPublicly: true });
     expect(built.ok).toBe(true);
     if (!built.ok) return;
@@ -435,6 +457,142 @@ describe("the pack a published tender commits to", () => {
   it("does not confuse the on-chain invite list with the workspace's", () => {
     // Publishing a workspace-invite-only request as an open on-chain tender does not make its pack
     // page serve anybody: 0026 reads `requests.invite_only`, which that tick does not change.
-    expect(publicPackUri({ ...request, inviteOnly: true })).toBeNull();
+    expect(publicPackUri({ ...request, inviteOnly: true }, ORIGIN).uri).toBeNull();
+  });
+});
+
+/**
+ * An unset origin takes the same honest-silence path as an invite-only tender.
+ *
+ * `layout.tsx` falls back to `https://www.sealedrfq.com` for `metadataBase`, and for an Open Graph
+ * origin that is the right trade — a wrong one is a bad preview card, fixed by a redeploy. This
+ * field is immutable contract storage attached to escrowed money, and a build with no configured
+ * origin (this repo today) would otherwise commit a url to a host where that tender does not
+ * exist, which is the same false "no such tender" statement the invite-only branch exists to
+ * avoid. So the variable is shared with `metadataBase` and its tolerance is not.
+ */
+describe("the origin a pack url is built on", () => {
+  it("is whatever the guard returns, with no fallback bolted on afterwards", () => {
+    /*
+     * Written against the composition rather than against the ambient environment, so it holds
+     * whether or not whoever runs this has the variable set — and it fails the moment a `??` is
+     * added between the guard and the constant, which is the one mistake that would put a guessed
+     * host back on the publish path.
+     */
+    expect(PACK_PAGE_ORIGIN).toBe(siteOrigin(process.env.NEXT_PUBLIC_SITE_URL));
+  });
+
+  it("is null when nothing configured one, rather than a guessed host", () => {
+    expect(siteOrigin(undefined)).toBeNull();
+    expect(siteOrigin("")).toBeNull();
+    expect(siteOrigin("   ")).toBeNull();
+  });
+
+  it("refuses a value that is not an http origin rather than concatenating it", () => {
+    for (const bad of ["sealedrfq.com", "ftp://sealedrfq.com", "javascript:alert(1)", "/tender"]) {
+      expect(siteOrigin(bad)).toBeNull();
+    }
+  });
+
+  it("takes a configured origin, and does not double the path separator", () => {
+    expect(siteOrigin("https://tenders.example.gov")).toBe("https://tenders.example.gov");
+    expect(siteOrigin("https://tenders.example.gov/")).toBe("https://tenders.example.gov");
+    expect(siteOrigin("  https://tenders.example.gov//  ")).toBe("https://tenders.example.gov");
+    // A base path is kept: dropping it would point the url at a host that serves something else.
+    expect(siteOrigin("https://example.gov/procurement")).toBe("https://example.gov/procurement");
+  });
+
+  it("publishes no url when no origin is configured, and commits the root anyway", () => {
+    const address = publicPackUri(openRequest, null);
+    expect(address).toEqual({ uri: null, absent: "origin-unset" });
+    const built = build({}, {
+      request: openRequest,
+      pack: { manifestRoot: PACK_ROOT, ordinal: 1, address },
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.plan.params.metadataURI).toBe("");
+    expect(built.plan.params.metadataHash).toBe(PACK_ROOT);
+  });
+
+  it("names the cause, so the page never tells a buyer the wrong one", () => {
+    // Two causes, one empty string on chain. A page deriving the cause from `""` would say
+    // "invite-only" about a build that simply has no configured address.
+    expect(publicPackUri(request, null).absent).toBe("invite-only");
+    expect(publicPackUri(openRequest, null).absent).toBe("origin-unset");
+    expect(publicPackUri(openRequest, ORIGIN).absent).toBeUndefined();
+  });
+});
+
+/**
+ * Which version a tender commits to.
+ *
+ * Of every rule the publish path applies, this is the one whose failure is silent and permanent: a
+ * tender committing to a superseded root looks exactly like one committing to the right root, and
+ * nothing in the product compares the chain against `pack_versions`. It was written inline in a
+ * page, where no test could reach it, which is why it is a function.
+ */
+describe("the pack version a tender commits to", () => {
+  it("is the highest ordinal, whatever order the rows arrive in", () => {
+    const rows = [{ ordinal: 2 }, { ordinal: 5 }, { ordinal: 3 }];
+    expect(currentPackVersion(rows)).toEqual({ ordinal: 5 });
+    expect(currentPackVersion([...rows].reverse())).toEqual({ ordinal: 5 });
+  });
+
+  it("is not the last row, which is only the highest because of an ORDER BY elsewhere", () => {
+    // `packVersions` orders by ordinal today. The commitment must not depend on a clause in
+    // another package staying as it is.
+    expect(currentPackVersion([{ ordinal: 9 }, { ordinal: 1 }])).toEqual({ ordinal: 9 });
+  });
+
+  it("is null for a request with no published version, which is the refusal's trigger", () => {
+    expect(currentPackVersion([])).toBeNull();
+  });
+
+  it("keeps the whole row, not just the ordinal", () => {
+    expect(currentPackVersion([{ ordinal: 1, manifestRoot: PACK_ROOT }])).toEqual({
+      ordinal: 1,
+      manifestRoot: PACK_ROOT,
+    });
+  });
+});
+
+/**
+ * Which refusal applies, and therefore which way out the page offers.
+ *
+ * This was decided in three places that disagreed. The publish page asked only "is the pack
+ * missing?" before rendering "assemble and publish the document pack" with a link — above a
+ * control refusing because the request was an RFI, which never needs a pack and will never be
+ * published at all. A reason, not just a sentence, so the page can ask whether the missing pack is
+ * the operative refusal.
+ */
+describe("which refusal a buyer is shown", () => {
+  const refuse = (over: Partial<Parameters<typeof publishRefusal>[0]> = {}) =>
+    publishRefusal({ request, republishedAs: null, hasPack: true, ...over });
+
+  it("admits a publishable request with a pack", () => {
+    expect(refuse()).toBeNull();
+  });
+
+  it("names the missing pack, with the sentence buildCreateParams also uses", () => {
+    expect(refuse({ hasPack: false })).toEqual({ reason: "no-pack", error: NO_PACK });
+  });
+
+  it("tells an RFI that it binds nobody, and does not send it to build a pack", () => {
+    const r = refuse({ request: { ...request, type: "RFI" }, hasPack: false });
+    expect(r?.reason).toBe("unpublishable");
+    expect(r?.error).toMatch(/binds nobody/);
+  });
+
+  it("tells a draft it is a draft, and does not send it to build a pack", () => {
+    const r = refuse({ request: { ...request, status: "draft" }, hasPack: false });
+    expect(r?.reason).toBe("unpublishable");
+    expect(r?.error).toMatch(/Only an open request/);
+  });
+
+  it("puts an existing tender on this registry above everything else", () => {
+    const r = refuse({ republishedAs: "42", request: { ...request, type: "RFI" }, hasPack: false });
+    expect(r?.reason).toBe("republished");
+    expect(r?.error).toContain("RFQ 42");
   });
 });

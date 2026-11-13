@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const authMock = vi.hoisted(() => vi.fn());
 const sessionTenant = vi.hoisted(() => vi.fn());
 const recordChainTender = vi.hoisted(() => vi.fn());
+const packVersions = vi.hoisted(() => vi.fn());
 const revalidatePath = vi.hoisted(() => vi.fn());
 
 const FakeChainTenderError = vi.hoisted(() => class ChainTenderError extends Error {});
@@ -24,18 +25,31 @@ vi.mock("@sealedrfq/db/chainTenders", () => ({
   recordChainTender,
   ChainTenderError: FakeChainTenderError,
 }));
+vi.mock("@sealedrfq/db/packs", () => ({ packVersions }));
 vi.mock("next/cache", () => ({ revalidatePath }));
 
 import { recordPublishedRfqAction } from "@/app/app/[org]/requests/[id]/publishActions";
 import { CHAIN_ID } from "@/lib/chain";
 import v2 from "@/lib/deployments/5042002-v2.json";
 
+const ROOT = `0x${"cd".repeat(32)}`;
+
 const input = {
   requestId: "11111111-1111-1111-1111-111111111111",
   rfqId: "7",
   tenderId: "7",
   txHash: `0x${"ab".repeat(32)}`,
+  manifestRoot: ROOT,
 };
+
+/** One published version, as `packVersions` returns them. */
+const version = (ordinal: number, manifestRoot: string) => ({
+  ordinal,
+  manifestRoot,
+  deadlineAt: new Date(0),
+  rubricHash: `0x${"11".repeat(32)}`,
+  publishedAt: new Date(0),
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -47,6 +61,8 @@ beforeEach(() => {
   });
   authMock.mockResolvedValue({ has: () => true });
   recordChainTender.mockResolvedValue(undefined);
+  // By default the version the tender committed to is still the current one.
+  packVersions.mockResolvedValue([version(1, ROOT)]);
 });
 
 describe("who may record a link", () => {
@@ -118,6 +134,68 @@ describe("malformed input is refused before the database sees it", () => {
   it("refuses something that is not a transaction hash", async () => {
     expect((await recordPublishedRfqAction({ ...input, txHash: "0xabc" })).ok).toBe(false);
     expect(recordChainTender).not.toHaveBeenCalled();
+  });
+
+  it("refuses something that is not a manifest root", async () => {
+    for (const manifestRoot of ["", "0x", ROOT.slice(0, -2), `${ROOT}cd`, "not a root"]) {
+      expect((await recordPublishedRfqAction({ ...input, manifestRoot })).ok).toBe(false);
+    }
+    expect(recordChainTender).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The version race, which nothing else in the product would ever notice.
+ *
+ * `issueAddendum` mints a new version while the publish form sits open, so a tender can escrow
+ * money against a superseded root. The transaction has landed by the time this runs, so this does
+ * not prevent it — it makes it known, which is the difference between a wrong permanent statement
+ * and a wrong permanent statement nobody can discover. `describeBinding` compares a bid against
+ * `pack_versions` and never against the chain, and `chain_tenders` has no column for the root.
+ */
+describe("whether the tender committed to the version that is current now", () => {
+  it("says nothing when the committed root is still the current version's", async () => {
+    expect(await recordPublishedRfqAction(input)).toEqual({ ok: true });
+  });
+
+  it("reports a stale commitment, and still reports success", async () => {
+    const newer = `0x${"ef".repeat(32)}`;
+    packVersions.mockResolvedValue([version(1, ROOT), version(2, newer)]);
+    const r = await recordPublishedRfqAction(input);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    // Not an error: the money has moved and the link is written. There is nothing to retry.
+    expect(recordChainTender).toHaveBeenCalled();
+    // Named first, so a run with the check removed reads as "reported clean" rather than as a
+    // type error about what `toContain` was handed.
+    expect(r.staleCommitment).toBeDefined();
+    expect(r.staleCommitment).toContain("version 2");
+    expect(r.staleCommitment).toContain(newer);
+  });
+
+  it("compares the highest ordinal, not the last row handed back", async () => {
+    const newer = `0x${"ef".repeat(32)}`;
+    packVersions.mockResolvedValue([version(2, newer), version(1, ROOT)]);
+    const r = await recordPublishedRfqAction(input);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.staleCommitment).toContain("version 2");
+  });
+
+  it("does not care how the two roots were cased", async () => {
+    packVersions.mockResolvedValue([version(1, ROOT.toUpperCase().replace("0X", "0x"))]);
+    const r = await recordPublishedRfqAction(input);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.staleCommitment).toBeUndefined();
+  });
+
+  it("says so rather than staying silent when no version is readable at all", async () => {
+    packVersions.mockResolvedValue([]);
+    const r = await recordPublishedRfqAction(input);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.staleCommitment).toMatch(/no longer readable/);
   });
 });
 

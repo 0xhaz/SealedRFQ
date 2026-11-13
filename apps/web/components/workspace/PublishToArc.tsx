@@ -64,6 +64,10 @@ type Published = {
   tenderId: bigint | null;
   /** Set when the gate was asked for and its transaction did not land. */
   gateFailure?: string;
+  /** The manifest root this transaction committed, kept so the recording can check it. */
+  manifestRoot: `0x${string}`;
+  /** Set when the recording found that root is no longer the current version's. */
+  staleCommitment?: string;
 };
 
 type ChainFacts = {
@@ -226,6 +230,9 @@ export function PublishToArc({
       rfqId: p.rfqId.toString(),
       tenderId: p.tenderId === null ? null : p.tenderId.toString(),
       txHash: p.txHash,
+      // The root this transaction actually committed, so the server can compare it against the
+      // version that is current now. The form may have been open while an addendum landed.
+      manifestRoot: p.manifestRoot,
     };
     const recorded = await recordPublishedRfqAction(input);
     if (!recorded.ok) {
@@ -233,6 +240,9 @@ export function PublishToArc({
       setPhase("unrecorded");
       return false;
     }
+    // A stale commitment is reported with the success, not instead of it: the tender is published
+    // and recorded, and what is wrong cannot be retried.
+    setPublished({ ...p, staleCommitment: recorded.staleCommitment });
     setPhase("done");
     router.refresh();
     return true;
@@ -306,7 +316,13 @@ export function PublishToArc({
         }
       }
 
-      const p: Published = { rfqId, txHash, tenderId, gateFailure };
+      const p: Published = {
+        rfqId,
+        txHash,
+        tenderId,
+        gateFailure,
+        manifestRoot: params.metadataHash,
+      };
       setPublished(p);
       await record(p);
     } catch (e) {
@@ -353,6 +369,11 @@ export function PublishToArc({
               transaction and it did not land: {published.gateFailure}. Any invited address can bid
               until it does, and the recorded link says so rather than claiming a gate that is not
               set.
+            </div>
+          )}
+          {published.staleCommitment && (
+            <div className="note warn" role="alert">
+              <b>The tender committed to a superseded pack version.</b> {published.staleCommitment}
             </div>
           )}
         </>
@@ -535,16 +556,27 @@ export function PublishToArc({
                   {plan.plan.gate ? " · Concordium-verified only" : ""}
                 </b>
               </div>
+              {/*
+                The ordinal is shown, not just the root, because a buyer cannot read a hash and
+                check it is the right one — and the version is the thing that can be wrong. An
+                addendum issued in another tab mints a new version while this form sits open, and
+                the tender would commit to the one this page loaded. A number beside the root is
+                what makes that visible to a human before they sign.
+              */}
               <div className="kv">
-                <span>Commits to pack version root</span>
+                <span>Commits to pack version</span>
+                <b>{pack === null ? "—" : pack.ordinal}</b>
+              </div>
+              <div className="kv">
+                <span>That version's root</span>
                 <b className="mono-sm">{plan.plan.params.metadataHash}</b>
               </div>
               <div className="kv">
                 <span>Pack address on chain</span>
                 <b className="mono-sm">
-                  {plan.plan.params.metadataURI === ""
-                    ? "none — this request is invite-only, so its pack page serves nobody"
-                    : plan.plan.params.metadataURI}
+                  {pack === null || pack.address.uri === null
+                    ? "none — see the note beside this"
+                    : pack.address.uri}
                 </b>
               </div>
               <div className="note">
@@ -552,8 +584,14 @@ export function PublishToArc({
                 scoring rubric. It is what a bid cites, so afterwards "which version did this bid
                 price?" is a string comparison rather than your word against a supplier's. The
                 address beside it is a convenience and the root is the commitment — which is why a
-                tender whose pack page serves nobody carries the root and no address, rather than a
-                url that would resolve to a page saying no such tender exists.
+                tender with no public address carries the root and no url, rather than one that
+                would resolve to a page saying no such tender exists.
+              </div>
+              <div className="note">
+                If somebody issues an addendum on this request while this page is open, the version
+                above stops being the current one and this form will not know. Reload before you
+                sign if that is possible here; the recording step checks afterwards and will tell
+                you if it happened.
               </div>
             </>
           )}

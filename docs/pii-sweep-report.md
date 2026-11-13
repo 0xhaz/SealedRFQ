@@ -274,11 +274,16 @@ publishes a hash; `revealBid` publishes the price the reveal exists to publish. 
 path records a `bytes32` nullifier — HMAC over a server-held secret, scoped per tender, one-way, so
 the on-chain value does not identify a supplier and does not link across tenders.
 
-Two residues are worth naming rather than calling clean. The on-chain **invitee list is addresses in
-clear**, so a gated tender's invitation list is public and permanent; and `metadataHash` commits to
-`requestCommitment(request.id, request.title)`, which means the workspace request **id and title**
-are hashed onto a public chain. A hash is not a disclosure, but a short guessable title is subject
-to a dictionary attack by anybody who can enumerate request ids. Both go in the caveats.
+One residue is worth naming rather than calling clean: the on-chain **invitee list is addresses in
+clear**, so a gated tender's invitation list is public and permanent. It goes in the caveats.
+
+A second residue recorded by this sweep has since been **closed**. `metadataHash` used to commit to
+`requestCommitment(request.id, request.title)`, hashing the workspace request's **id and title**
+onto a public chain — a hash is not a disclosure, but a short guessable title was subject to a
+dictionary attack by anybody who could enumerate request ids. That field now commits to the
+document pack's manifest root, which is a hash over file content hashes, a date and the rubric, and
+no request title reaches the chain. `metadataURI`, where it is set at all, is the request's own
+public pack url — a `gen_random_uuid` and nothing about the buyer.
 
 ---
 

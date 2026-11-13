@@ -189,23 +189,45 @@ derived from anything the buyer chose:
 | `transitWindow` | `0` | Fixed |
 | `milestoneBps` | `[10000]` | Always a single milestone for the whole value. The milestone escrow model exists in the contracts and the application never uses more than one stage of it |
 | `bidMode` | `0` (sealed) | Fixed, which is the right default for this product |
-| `metadataURI` | `""` | **Empty.** See §4.3 |
+| `metadataURI` | the pack page's url, or `""` | Set from the pack — `<site>/tender/<request id>` for an openly-advertised tender, and empty where no url would resolve. See §4.3 |
 
-### 4.3 A published tender points at no document
+### 4.3 A published tender commits to its pack, and usually does not point at it
 
-`metadataURI` is the empty string and `metadataHash` commits to
-`hash(requestCommitment(request.id, request.title))` — the workspace request's id and title.
+**This section described an open gap and the gap is closed.** `metadataHash` is no longer a hash
+over the request's id and title; it is the **manifest root of the pack version the tender commits
+to** — one hash over the effective documents, the closing date and the rubric, the same value a bid
+cites. A request with no published pack is refused rather than given an invented commitment, and
+`requestCommitment` no longer exists. So a supplier can now prove which pack a bid was priced
+against, and a buyer can prove what it published.
 
-A supplier reading the chain therefore finds a tender with a budget, deadlines and a deposit, and
-**no way to discover what is being bought.** The hash commits to a title they cannot see and
-certainly not to a specification. Anything a bidder needs has to reach them out of band. For a
-sealed-bid mechanism whose integrity argument is that the terms were fixed before bidding, this is
-the gap with the widest practical consequence on the publish path.
+What remains, stated narrowly:
 
-Two smaller residues on the same subject, from the sweep: the on-chain **invitee list is addresses
-in clear**, so a gated tender's invitation list is public and permanent; and because `metadataHash`
-commits to a request title, a **short or guessable title is subject to a dictionary attack** by
-anyone who can enumerate request ids.
+- **The url is usually absent, and that is deliberate rather than unfinished.** `metadataURI` is
+  only set where the pack page would actually serve the reader: migration 0026 admits a stranger to
+  `/tender/<id>` only for a request that is **not** `invite_only`, and `invite_only` defaults to
+  true with nothing in the application setting it false. For every tender today the field is
+  therefore `""`. The alternative was a url resolving to a 404, which on that route is the same
+  answer as *no such tender* — a false statement about a funded tender, written permanently. The
+  commitment is made either way. It is also `""` when `NEXT_PUBLIC_SITE_URL` is unset at build
+  time, because a guessed host in immutable storage is the same false statement by another route.
+- **A commitment is not a disclosure.** A supplier who does not already hold the pack cannot derive
+  it from the root, so for an invite-only tender the documents still have to reach bidders through
+  the workspace or out of band. What the chain now gives them is the means to *check* what they
+  were given, not the means to find it.
+- **Nothing records which version a tender committed to.** `chain_tenders` has no column for the
+  root, so if an addendum is issued while a tender is being signed, the tender can commit to a
+  superseded version. The recording step compares the committed root against the current version
+  immediately afterwards and tells the buyer, which makes that case known rather than silent — but
+  it is not persisted, and the chain's claim cannot be amended.
+- **The url points at an HTML page, and this repo's only reader of the field wants JSON.**
+  `apps/agent`'s `loadMetadata` fetches `metadataURI` expecting JSON; for an open tender it will
+  get HTML, throw, and fall back to the default rubric with a warning. It fails safe, but a JSON
+  view of the pack is what one would want to have pointed at and the value is permanent.
+
+One smaller residue on the same subject, from the sweep: the on-chain **invitee list is addresses in
+clear**, so a gated tender's invitation list is public and permanent. (The other — that a short
+request title was subject to a dictionary attack because `metadataHash` committed to it — is closed
+by the change above: no title is hashed onto the chain any more.)
 
 ### 4.4 There is a window in which a gated tender is ungated
 
@@ -442,9 +464,11 @@ Not yet, and the shortest honest list of what would have to change first:
 
 1. **Fix CI** so the contracts are built and the property tests run (§8.1). Everything below is
    worth less while nobody knows whether the escrow invariants hold.
-2. **Publish a specification with the tender.** A tender that points at no document (§4.3) cannot
-   be bid on in good faith, and a `rubricHash` placeholder means the award has no fixed rubric
-   behind it.
+2. **Give an invited supplier a way to reach the pack the tender commits to.** The tender now
+   commits to its pack's manifest root, but for an invite-only tender — which is every tender today
+   — it carries no url, because the pack page is open to all or to none (§4.3). A bidder can check
+   a pack it was given and cannot find one it was not. And a `rubricHash` placeholder means the
+   award has no fixed rubric behind it.
 3. **Decide what `verification_status` means, and have something set it** — an issuer, a date,
    evidence, an expiry — or stop rendering it as company verification (§3.1).
 4. **Make the signer nomination load-bearing** (§5.1), and establish that a bidder address is
