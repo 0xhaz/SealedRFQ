@@ -217,36 +217,66 @@ describe("the public tender surface restates no entitlement rule", () => {
   });
 
   /**
-   * NO `dangerouslySetInnerHTML` ANYWHERE ON THIS PAGE — a structural tripwire, and it is weaker
-   * than the thing it stands in for. Read the limitation before trusting it.
+   * THE DESCRIPTION REACHES THE READER AS TEXT, AND THAT IS ASSERTED AS A *USAGE* RATHER THAN AS A
+   * LIST OF FORBIDDEN SINKS. Read why, because the first version of this test was the list alone and
+   * three plausible edits walked straight past it.
    *
-   * WHAT IT GUARANTEES: that nobody reaches for React's one escape hatch on this file. The
-   * description is buyer-authored free text up to 4,000 characters, served to readers with no
-   * account, with no sanitiser anywhere in this repository and no redaction path once published.
-   * React escapes interpolated text by default, so `{tender.description}` is safe as written; the
-   * only way to make it unsafe is to opt out, and the realistic route is somebody wanting Markdown
-   * or line breaks in a buyer's scope and reaching for `dangerouslySetInnerHTML` to get them. This
-   * test is the refusal that waits for that commit.
+   * The field is buyer-authored free text up to 4,000 characters, served to readers with no account,
+   * with no sanitiser anywhere in this repository and no redaction path once published. React escapes
+   * an interpolated string, so `{tender.description}` in a text node is safe exactly as written. The
+   * question a test can usefully ask is therefore not "did somebody name a sink?" but "is this value
+   * still in the one position where React's escaping applies?"
    *
-   * WHAT IT DOES NOT GUARANTEE, said plainly because the plan's test specification asked for a
-   * rendered assertion and this is not one: it never renders anything. There is no jsdom and no
-   * React Testing Library in this suite, so `<img src=x onerror=…>` in a description is not put
-   * through a renderer and the escaping is not *observed* anywhere — it is inherited from React and
-   * asserted by the absence of the opt-out. A hazard that escapes some other way (a `<script>`
-   * written into the page by hand, a third-party component that unescapes its children, an
-   * `innerHTML` assignment in a client component) is not covered by the absence of this one
-   * identifier, which is why two of those three are on the list below as well. Closing the gap
-   * properly means a renderer in this suite, and that is a dependency decision rather than a line
-   * in a test.
+   * WHAT THE SINK LIST MISSED, all three of which pass a four-identifier ban:
    *
-   * The raw-file assertion is the stripper self-check this file uses everywhere else: the page
-   * discusses this rule in its own comments, so `read` must find it and `code` must not. If the
-   * comment stripper ever breaks, this fails loudly rather than passing on prose.
+   *   * ATTRIBUTE POSITION. `<a href={tender.description}>` names no sink — and still contains the
+   *     literal `{tender.description}` that the order test above greps for, so both tests stayed
+   *     green while React happily rendered a `javascript:` href.
+   *   * A CHILD COMPONENT. `<Scope text={tender.description} />`, where `Scope` opts out in its own
+   *     file. This test reads one file; the sink was never going to be in it.
+   *   * A MARKDOWN RENDERER. `<ReactMarkdown rehypePlugins={[rehypeRaw]}>` — the exact "somebody
+   *     wants Markdown in a buyer's scope" edit this test's own prose named as the realistic hazard —
+   *     contains none of the four strings.
+   *
+   * SO THE LOAD-BEARING ASSERTIONS ARE THE FIRST TWO BELOW. Exactly one occurrence, and it is not
+   * preceded by `=`. One occurrence is what makes "the one position" a meaningful phrase: a second
+   * use is a second thing to reason about, and `description: tender.description` in
+   * `generateMetadata` — which nothing else guards — lands here too. Not-preceded-by-`=` closes the
+   * attribute route and the component-prop route together, because a prop *is* an attribute.
+   *
+   * The sink list is kept, and the markdown identifiers are now in it, because it says something the
+   * usage assertions cannot: those two hold that the value is a text child, and a component that
+   * unescapes its *children* would satisfy them. That is the one walk left, and it needs a named
+   * component to carry it, so the list names the ones somebody would actually reach for.
+   *
+   * WHAT NONE OF THIS GUARANTEES, said plainly because the plan asked for a rendered assertion and
+   * this is not one: nothing here renders anything. There is no jsdom and no React Testing Library in
+   * this suite, so `<img src=x onerror=…>` is never put through a renderer and the escaping is
+   * inherited from React rather than observed. A component in another file that unescapes its
+   * children, reached through a name not on the list below, is not covered. Closing that properly
+   * means a renderer in this suite, which is a dependency decision rather than a line in a test.
    */
-  it("never hands buyer-authored prose to an HTML sink", () => {
+  it("uses the description exactly once, as a text node, and names no HTML sink", () => {
+    // Stripper self-check, not a behaviour assertion: the page argues this rule in its own comments,
+    // so `read` must find the identifier and `code` must not. See the note on `code` above.
     expect(read(PAGE)).toContain("dangerouslySetInnerHTML");
+
     const src = code(PAGE);
-    for (const sink of [/dangerouslySetInnerHTML/, /innerHTML/, /<script/i, /new Function\(/]) {
+    // One use, so "the one position" below is the whole story.
+    expect(src.match(/tender\.description/g)).toHaveLength(1);
+    // Text-node position: never the right-hand side of an attribute or a prop.
+    expect(src).not.toMatch(/=\s*\{?\s*tender\.description/);
+    expect(src).toMatch(/(^|[^=])\{tender\.description\}/);
+
+    for (const sink of [
+      /dangerouslySetInnerHTML/,
+      /innerHTML/,
+      /<script/i,
+      /new Function\(/,
+      /rehype/i,
+      /remark/i,
+      /ReactMarkdown/,
+    ]) {
       expect([String(sink), sink.test(src)]).toEqual([String(sink), false]);
     }
   });

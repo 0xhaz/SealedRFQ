@@ -539,6 +539,19 @@ withDb("an id that is not an id", () => {
  * (The symmetric hole — `invite_only` is buyer-writable too, so a published public pack is
  * retractable by one UPDATE with no record — is real, is not this task's to close, and has been
  * sent to the whole-branch review. Nothing here guards it, deliberately.)
+ *
+ * `description` IS THE THIRD COLUMN IN THAT PARAGRAPH, SINCE 0032. It has been buyer-writable since
+ * 0028 created it — same policy, same table-wide grant from 0002, and the only trigger on this table
+ * is `requests_published_pack_stays_public`, which is `BEFORE UPDATE OF invite_only` and sees nothing
+ * else. What 0032 changed is not the reachability but the blast radius: until the description was on
+ * the notice, rewriting it misled nobody without an account, and from 0032 one UPDATE silently
+ * falsifies the public record of what bidders were asked to price — with no addendum minted and no
+ * version to cite, which is the whole apparatus that exists to make that change visible.
+ *
+ * It goes to the same place as `invite_only` rather than being closed here, and the reason is the
+ * instrument: all three columns want ONE freeze over what a published tender's notice may still
+ * change, and closing one of them in this task would leave two mechanisms for one rule. Nothing here
+ * guards it, deliberately, and that is a decision rather than an oversight.
  */
 withDb("a cancelled tender's published pack is still served", () => {
   it("serves the tender, and says it is cancelled rather than hiding it", async () => {

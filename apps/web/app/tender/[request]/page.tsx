@@ -215,6 +215,13 @@ export default async function Page({ params }: { params: Promise<{ request: stri
             in a buyer's scope and reaching for the escape hatch to get it. `pre-wrap` is here so
             that the paragraphs a buyer typed into a textarea survive without needing one.
 
+            THE PANEL CARRIES THE REQUIREMENT AND NOTHING ELSE. It had a closing `.note` restating
+            that the documents are gated and that the addenda should be read first; both are already
+            said in the `desk-head` note above and the documents panel immediately below, so it was
+            the third appearance of one clause in one page — in the panel whose whole argument is
+            that every other panel here explains the gate and none of them said what the tender was
+            for. If it needs a sentence of its own again, check the two places that already have it.
+
             No `tender.description &&`. The column is `NOT NULL` with
             `CHECK (length(btrim(description)) BETWEEN 1 AND 4000)` since 0028, so there is no empty
             case to branch on — and a truthiness test would silently hide the one field this page
@@ -226,12 +233,6 @@ export default async function Page({ params }: { params: Promise<{ request: stri
             </div>
             <div className="panel-body" style={{ whiteSpace: "pre-wrap" }}>
               {tender.description}
-            </div>
-            <div className="note">
-              This is the scope as the buyer stated it, and it is the whole of the requirement that
-              is public. The documents a bid is priced against — the specification, the conditions,
-              the pricing schedule — are behind registration, below. Read the addenda before you
-              decide: an addendum may have changed what is being asked since this was written.
             </div>
           </div>
 
