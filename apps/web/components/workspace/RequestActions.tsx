@@ -48,6 +48,12 @@ export function RequestActions(props: {
   const [inviteId, setInviteId] = useState("");
   const [answer, setAnswer] = useState("");
   const [tenderTitle, setTenderTitle] = useState(`${props.title} (tender)`);
+  /*
+   * Empty, not prefilled from the RFI. The tender's scope is what suppliers will price, which is
+   * what the RFI's answers were gathered to make writable — and nothing in the product can update
+   * a request's description afterwards, so a prefilled guess would be permanent.
+   */
+  const [tenderScope, setTenderScope] = useState("");
 
   if (props.isOwner) {
     return (
@@ -135,10 +141,21 @@ export function RequestActions(props: {
                   that does.
                 </span>
               </div>
-              <button type="button" className="btn-primary" disabled={busy}
+              <div className="field full">
+                <label htmlFor="tenderScope">Scope</label>
+                <textarea id="tenderScope" rows={4} maxLength={4000} value={tenderScope}
+                  onChange={(e) => setTenderScope(e.target.value)} />
+                <span className="field-hint">
+                  Written fresh, not carried over: the RFI asked what was possible, and the tender
+                  asks for a price on what the answers showed is. Write it now — a request's scope
+                  cannot be changed once it exists.
+                </span>
+              </div>
+              <button type="button" className="btn-primary"
+                disabled={busy || !tenderTitle.trim() || !tenderScope.trim()}
                 onClick={() =>
                   run(
-                    () => convertAction(props.requestId, tenderTitle),
+                    () => convertAction(props.requestId, tenderTitle, tenderScope),
                     (id) => router.push(`/app/${org}/requests/${id}`),
                   )
                 }>

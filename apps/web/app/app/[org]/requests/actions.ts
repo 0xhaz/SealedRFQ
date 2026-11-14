@@ -137,14 +137,37 @@ export async function respondAction(
 /**
  * Turn an RFI into a tender. Produces a new request rather than editing this one, because
  * suppliers answered the RFI knowing it bound them to nothing.
+ *
+ * The scope is asked for rather than carried over. The RFI's scope is the question; the tender's is
+ * what suppliers will price, and the RFI's answers are what makes the second one writable. It also
+ * could not be corrected afterwards if it were wrong: nothing in the product can update a
+ * request's `description`.
+ *
+ * `title`'s `|| "Untitled tender"` fallback is left as it was, deliberately and under protest —
+ * see the note below it. Changing it is not this task's business, but it should not be read as a
+ * pattern to copy.
  */
-export async function convertAction(rfiId: string, title: string): Promise<ActionResult> {
+export async function convertAction(
+  rfiId: string,
+  title: string,
+  description: string,
+): Promise<ActionResult> {
   try {
     const { userId, orgId, orgSegment } = await requireTenant();
+    const scope = description.trim();
+    // Refused, not defaulted. There is no text that would be honest here, and no later screen on
+    // which a buyer could notice a guess and correct it.
+    if (!scope)
+      return { ok: false, error: "a tender needs a scope; say what suppliers will price" };
     const { tender } = await convertToTender(userId, orgId, {
       rfiId,
       type: "RFQ",
+      // A silent fallback, unlike the scope beside it. It predates this task and is the same shape
+      // of defect — a field filled in on the buyer's behalf with no error — but it is reachable
+      // only from a surface that requires a non-empty title, and narrowing it is a change to the
+      // convert flow rather than to the two fields this task restores.
       title: title.trim() || "Untitled tender",
+      description: scope,
     });
     revalidatePath(`/app/${orgSegment}/inbox`);
     return { ok: true, id: tender.id };

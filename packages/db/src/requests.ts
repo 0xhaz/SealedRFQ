@@ -32,7 +32,7 @@ export type RequestRow = {
   invite_only: boolean;
 };
 
-/** 0028's CHECK, in the one place that can turn a violation into a sentence. */
+/** 0028's upper bound, kept beside the code that explains it. */
 const DESCRIPTION_MAX = 4000;
 
 /**
@@ -51,6 +51,24 @@ const TRANSITIONS: Record<RequestStatus, RequestStatus[]> = {
 };
 
 export class WorkflowError extends Error {}
+
+/**
+ * 0028's CHECK, said once, in the one place that can turn a violation into a sentence.
+ *
+ * Both writers of this table go through it, because both have a buyer at the other end: the
+ * constraint message a driver raises names a constraint, and the person reading it is deciding what
+ * to type. 0028 remains the gate — this is only the wording, and it sits in front of the gate
+ * rather than instead of it.
+ */
+function requireDescription(raw: string): string {
+  const description = raw.trim();
+  if (!description) throw new WorkflowError("a request needs a scope; say what you are asking for");
+  if (description.length > DESCRIPTION_MAX)
+    throw new WorkflowError(
+      `a scope is at most ${DESCRIPTION_MAX} characters; this one is ${description.length}. The detail belongs in the document pack.`,
+    );
+  return description;
+}
 
 /**
  * `inviteOnly` is required and has no default, and that is the point of the parameter rather than a
@@ -75,17 +93,7 @@ export async function createRequest(
     inviteOnly: boolean;
   },
 ): Promise<RequestRow> {
-  /*
-   * Trimmed and checked before the insert, so the refusal is a sentence a buyer can act on instead
-   * of a constraint violation. 0028 holds the same rule and is the one that binds — this is the
-   * message, not the gate, and the gate stays in the database where every writer meets it.
-   */
-  const description = input.description.trim();
-  if (!description) throw new WorkflowError("a request needs a scope; say what you are asking for");
-  if (description.length > DESCRIPTION_MAX)
-    throw new WorkflowError(
-      `a scope is at most ${DESCRIPTION_MAX} characters; this one is ${description.length}. The detail belongs in the document pack.`,
-    );
+  const description = requireDescription(input.description);
 
   // The organization being created for is the one acted as, so RLS checks the membership.
   return withTenant(userId, input.orgId, async (q) => {
@@ -165,25 +173,42 @@ export async function respond(
  * and rewriting it in place would retroactively change what they agreed to. The new request carries
  * `parent_rfi_id` so the lineage is recoverable, and the RFI moves to `converted` so it stops
  * taking answers.
+ *
+ * THE DESCRIPTION IS REQUIRED HERE AND IS NOT INHERITED FROM THE RFI, and the reason is a fact
+ * about this codebase rather than a preference.
+ *
+ * It was inherited at first, on the argument that the tender asks about the thing the RFI asked
+ * about and that a buyer who wanted different words would edit the draft. There is no such edit.
+ * The only `UPDATE requests` statements anywhere in the product are `SET status` — neither `title`
+ * nor `description` can be changed by any surface — so an inherited scope is **permanent** on the
+ * tender it becomes, and the buyer would find that out after publishing it.
+ *
+ * And the two scopes are not the same text anyway. An RFI asks what is possible; the tender asks
+ * for a price on something specific, which is what the RFI's answers were for. Carrying the
+ * question across as if it were the specification is the quiet version of the mistake this whole
+ * task is about: a field filled in on the buyer's behalf, plausibly, with nothing to say it was
+ * not their choice.
+ *
+ * `invite_only` is still inherited, and the asymmetry is deliberate: visibility is a decision the
+ * RFI already made and the tender can still change (0027 only freezes it after publication), while
+ * the scope is prose that cannot be changed at all.
  */
 export async function convertToTender(
   userId: string,
   orgId: string,
-  input: { rfiId: string; type: "RFQ" | "RFP"; title: string },
+  input: { rfiId: string; type: "RFQ" | "RFP"; title: string; description: string },
 ): Promise<{ tender: RequestRow; rfi: RequestRow }> {
+  const description = requireDescription(input.description);
+
   return withTenant(userId, orgId, async (q) => {
     const rfi = await loadOwned(q, input.rfiId);
     if (rfi.type !== "RFI") throw new WorkflowError("only an RFI can be converted");
     assertTransition(rfi.status, "converted");
 
-    // The description comes across with `invite_only`, which this insert has always carried: the
-    // tender asks about the thing the RFI asked about, and inventing a blank scope for it would
-    // fail 0028's CHECK on a path the buyer has no field to fill. Rewording it is an edit to a
-    // draft, which is what the converted tender is until someone opens it.
     const { rows: created } = await q.query<RequestRow>(
       `INSERT INTO requests (org_id, type, title, description, parent_rfi_id, invite_only, status)
        VALUES ($1, $2, $3, $4, $5, $6, 'draft') RETURNING *`,
-      [rfi.org_id, input.type, input.title, rfi.description, rfi.id, rfi.invite_only],
+      [rfi.org_id, input.type, input.title, description, rfi.id, rfi.invite_only],
     );
     const { rows: closed } = await q.query<RequestRow>(
       "UPDATE requests SET status = 'converted' WHERE id = $1 RETURNING *",

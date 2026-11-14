@@ -24,14 +24,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const sessionTenant = vi.hoisted(() => vi.fn());
 const createRequest = vi.hoisted(() => vi.fn());
+const convertToTender = vi.hoisted(() => vi.fn());
 const revalidatePath = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/v2/tenant", () => ({ sessionTenant }));
-vi.mock("@sealedrfq/db/requests", () => ({ createRequest }));
+vi.mock("@sealedrfq/db/requests", () => ({ createRequest, convertToTender }));
 vi.mock("@sealedrfq/db/workspace", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath }));
 
-import { createRequestAction } from "@/app/app/[org]/requests/actions";
+import { convertAction, createRequestAction } from "@/app/app/[org]/requests/actions";
 
 const USER = "11111111-1111-4111-8111-111111111111";
 const ORG = "22222222-2222-4222-8222-222222222222";
@@ -60,6 +61,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   sessionTenant.mockResolvedValue({ userId: USER, orgId: ORG, orgSegment: "acme", role: "admin" });
   createRequest.mockResolvedValue({ id: "r1" });
+  convertToTender.mockResolvedValue({ tender: { id: "t1" }, rfi: { id: "rfi1" } });
 });
 
 describe("the scope a request now carries", () => {
@@ -120,5 +122,35 @@ describe("the visibility a buyer must choose", () => {
     const r = await createRequestAction(form({ ...COMPLETE, visibility: "PUBLIC" }));
     expect(r.ok).toBe(false);
     expect(createRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe("the scope a converted tender states for itself", () => {
+  const RFI = "33333333-3333-4333-8333-333333333333";
+
+  it("passes the scope the buyer wrote for the tender", async () => {
+    await expect(
+      convertAction(RFI, "Scanners, tendered", "200 USB-C scanners, Rotterdam."),
+    ).resolves.toEqual({ ok: true, id: "t1" });
+    expect(convertToTender).toHaveBeenCalledWith(
+      USER,
+      ORG,
+      expect.objectContaining({ description: "200 USB-C scanners, Rotterdam." }),
+    );
+  });
+
+  it("refuses a conversion with no scope rather than reusing the RFI's", async () => {
+    /*
+     * Inheriting was the first implementation. It cannot be corrected afterwards — the only
+     * `UPDATE requests` statements in the product are `SET status`, so a request's description is
+     * permanent once written — and the two scopes are different texts anyway: the RFI asks what is
+     * possible, the tender asks for a price on what the answers showed is.
+     */
+    const r = await convertAction(RFI, "Scanners, tendered", "   ");
+    expect(r).toEqual({
+      ok: false,
+      error: "a tender needs a scope; say what suppliers will price",
+    });
+    expect(convertToTender).not.toHaveBeenCalled();
   });
 });

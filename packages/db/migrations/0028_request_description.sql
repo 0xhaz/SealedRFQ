@@ -20,6 +20,27 @@
 -- still have nothing to say. A column the product must fill is a column the database should refuse
 -- to leave empty.
 
+-- ONE TRANSACTION, BECAUSE THE INTERMEDIATE STATE IS THE DEFECT THIS FILE CLOSES.
+--
+-- `scripts/migrate.sh` pipes each file to `psql` with `ON_ERROR_STOP=1` and **no**
+-- `--single-transaction`, so without this wrapper each of the four statements below commits on its
+-- own. If the backfill or the CHECK then failed, `description text NOT NULL DEFAULT ''` would be
+-- committed and durable: a column on which `INSERT INTO requests (...)` with no description is
+-- legal and silently blank, which is precisely the state the rest of this file exists to make
+-- impossible. The ledger would also hold no row for `0028` — the script records the filename only
+-- after `psql` exits clean — so the next run would re-enter at `ADD COLUMN`, fail on "column
+-- already exists", and the schema would sit half-applied until someone repaired it by hand.
+--
+-- Every statement here is transactional DDL in PostgreSQL (`ALTER TABLE ... ADD COLUMN`,
+-- `ADD CONSTRAINT`, `ALTER COLUMN ... DROP DEFAULT` and a plain `UPDATE`), so the wrapper changes
+-- the failure behaviour and nothing else: same statements, same order, same end state.
+--
+-- It makes this the first migration in the directory to wrap. `0021`–`0027` do not, which is worth
+-- saying plainly so that nobody reads the absence of `BEGIN` elsewhere as a considered house style
+-- — it is not one, and the multi-statement files among them carry the same exposure this wrapper
+-- removes. New multi-statement migrations should wrap.
+BEGIN;
+
 -- The two-step, because NOT NULL needs a value for the rows already here and the CHECK must not be
 -- satisfiable by the value that was used to add it.
 --
@@ -81,10 +102,37 @@ ALTER TABLE requests ADD CONSTRAINT requests_description_states_something
 
 -- The default goes now. From here an INSERT that names no description fails, which is what makes
 -- `createRequest`'s new required parameter a rule rather than a convention — and it is the half of
--- `invite_only`'s history this file is trying not to repeat. `invite_only` still has its `true`
--- default and keeps it: 0027's trigger and `app.pack_is_public` both read the column on rows this
--- migration must not touch, and an open tender is a decision the *form* must force, which is where
--- Task 1 forces it. A description, by contrast, has no safe default at all.
+-- `invite_only`'s history this file is trying not to repeat.
+--
+-- `invite_only` KEEPS ITS `true` DEFAULT, AND THE REASON IS NOT A GOOD ONE. It is scheduling.
+--
+-- An earlier draft of this comment claimed the default had to stay because 0027's trigger and
+-- `app.pack_is_public` read the column. That is wrong, and a later reader should not be misled by
+-- it: dropping a default rewrites no row and changes no read. It only forces a future INSERT to
+-- name the column, and 0027's trigger fires on `UPDATE OF invite_only` while `app.pack_is_public`
+-- reads a stored value — neither can tell whether a default exists.
+--
+-- The actual reason is that roughly ten `packages/db/test/*` fixtures insert into `requests`
+-- without naming `invite_only` and lean on the default. Dropping it would break all of them a
+-- second time in one change, which is a fair reason to defer and no reason at all to pretend the
+-- constraint was technical.
+--
+-- SO THE TWO COLUMNS THIS TASK TOUCHES ARE PROTECTED ASYMMETRICALLY, DELIBERATELY, AND THIS IS THE
+-- RECORD OF IT. Every path through the library names both: `createRequest` and `convertToTender`
+-- are the only non-test `INSERT INTO requests` sites and both take the values as required
+-- parameters, so no application caller can be silent about either. What differs is the raw-SQL
+-- writer — a seed script, a fixture, a psql session:
+--
+--   * omits `description` → the INSERT fails loudly, here, at the NOT NULL.
+--   * omits `invite_only` → gets a closed tender and no error, exactly as before.
+--
+-- The second is the original defect in miniature, surviving at one remove. Dropping that default
+-- needs its own migration once the fixtures name the column, and it is a migration rather than an
+-- edit to this file because the applied databases already have the default: changing this line
+-- after the fact would make the file and the databases disagree, which is the one thing the
+-- append-only rule exists to prevent.
+--
+-- A description, by contrast, has no safe default at all, which is why that one goes now.
 ALTER TABLE requests ALTER COLUMN description DROP DEFAULT;
 
 -- NO GRANT, AND THIS IS A FINDING RATHER THAN AN OMISSION. Read it before adding one.
@@ -122,3 +170,5 @@ ALTER TABLE requests ALTER COLUMN description DROP DEFAULT;
 -- function with a column list, in `publicPack.ts`, and adding `description` to that list is a
 -- separate, deliberate act — which is the right shape, because publishing a column is a decision
 -- and should not be a side effect of creating one.
+
+COMMIT;

@@ -116,6 +116,7 @@ withDb("converting an RFI into a tender", () => {
       rfiId: rfi.id,
       type: "RFQ",
       title: "Route optimisation, tendered",
+      description: "Licences and integration for 40 vehicles, priced per vehicle per month.",
     });
 
     // A new document, not the old one rewritten: suppliers answered the RFI knowing it bound them
@@ -143,15 +144,26 @@ withDb("converting an RFI into a tender", () => {
       rfiId: rfi.id,
       type: "RFQ",
       title: "T",
+      description: "Priced on what the RFI's answers showed was possible.",
     });
     expect(tender.status).toBe("draft");
   });
 
   it("refuses to convert twice", async () => {
     const rfi = await openRfi();
-    await convertToTender(BUYER, ORG_BUYER, { rfiId: rfi.id, type: "RFQ", title: "first" });
+    await convertToTender(BUYER, ORG_BUYER, {
+      rfiId: rfi.id,
+      type: "RFQ",
+      title: "first",
+      description: "The first attempt.",
+    });
     await expect(
-      convertToTender(BUYER, ORG_BUYER, { rfiId: rfi.id, type: "RFQ", title: "second" }),
+      convertToTender(BUYER, ORG_BUYER, {
+        rfiId: rfi.id,
+        type: "RFQ",
+        title: "second",
+        description: "The second attempt.",
+      }),
     ).rejects.toThrow(/converted request is final/);
   });
 
@@ -164,7 +176,12 @@ withDb("converting an RFI into a tender", () => {
       inviteOnly: true,
     });
     await expect(
-      convertToTender(BUYER, ORG_BUYER, { rfiId: rfq.id, type: "RFQ", title: "nope" }),
+      convertToTender(BUYER, ORG_BUYER, {
+        rfiId: rfq.id,
+        type: "RFQ",
+        title: "nope",
+        description: "Not convertible.",
+      }),
     ).rejects.toThrow(/only an RFI can be converted/);
   });
 
@@ -173,14 +190,24 @@ withDb("converting an RFI into a tender", () => {
     await invite(BUYER, ORG_BUYER, rfi.id, ORG_A);
     await respond(SUP_A, { requestId: rfi.id, orgId: ORG_A, body: "our approach" });
     await expect(
-      convertToTender(SUP_A, ORG_A, { rfiId: rfi.id, type: "RFQ", title: "hijack" }),
+      convertToTender(SUP_A, ORG_A, {
+        rfiId: rfi.id,
+        type: "RFQ",
+        title: "hijack",
+        description: "Someone else's tender.",
+      }),
     ).rejects.toThrow(/not yours to change/);
   });
 
   it("stops the RFI taking further answers", async () => {
     const rfi = await openRfi();
     await invite(BUYER, ORG_BUYER, rfi.id, ORG_A);
-    await convertToTender(BUYER, ORG_BUYER, { rfiId: rfi.id, type: "RFQ", title: "T" });
+    await convertToTender(BUYER, ORG_BUYER, {
+      rfiId: rfi.id,
+      type: "RFQ",
+      title: "T",
+      description: "Priced on what the RFI's answers showed was possible.",
+    });
     await expect(
       respond(SUP_A, { requestId: rfi.id, orgId: ORG_A, body: "too late" }),
     ).rejects.toThrow(/converted request takes no responses/);
@@ -255,16 +282,39 @@ withDb("the notice a request carries", () => {
     expect((await getRequest(BUYER, ORG_BUYER, r.id))?.invite_only).toBe(false);
   });
 
-  it("carries the RFI's description into the tender it converts to", async () => {
-    // `convertToTender` already inherits `invite_only` from the RFI, and the description is the
-    // same kind of fact: the tender asks about the thing the RFI asked about. A buyer who wants to
-    // reword it edits the tender, which is a draft until they open it.
+  it("refuses a conversion that states no scope, rather than reusing the RFI's", async () => {
+    /*
+     * The inherited scope was the first implementation and it was wrong. The only `UPDATE requests`
+     * statements in the product are `SET status`, so neither `title` nor `description` can be
+     * changed by any surface — an inherited scope is permanent on the tender it becomes, and the
+     * buyer would discover that after publishing. An RFI asks what is possible; the tender asks for
+     * a price on what the answers showed is. Different questions, so the tender states its own.
+     */
+    const rfi = await openRfi();
+    await expect(
+      convertToTender(BUYER, ORG_BUYER, {
+        rfiId: rfi.id,
+        type: "RFQ",
+        title: "Route optimisation, tendered",
+        description: "   ",
+      }),
+    ).rejects.toThrow(/needs a scope/);
+  });
+
+  it("gives the tender the scope it was handed, not the RFI's", async () => {
     const rfi = await openRfi();
     const { tender } = await convertToTender(BUYER, ORG_BUYER, {
       rfiId: rfi.id,
       type: "RFQ",
       title: "Route optimisation, tendered",
+      description: "Licences and integration for 40 vehicles, priced per vehicle per month.",
     });
-    expect(tender.description).toBe(rfi.description);
+    expect(tender.description).toBe(
+      "Licences and integration for 40 vehicles, priced per vehicle per month.",
+    );
+    expect(tender.description).not.toBe(rfi.description);
+    // Visibility still comes across: it is a decision the RFI made and the tender can still change
+    // until the pack is published, which is the asymmetry worth pinning.
+    expect(tender.invite_only).toBe(rfi.invite_only);
   });
 });
