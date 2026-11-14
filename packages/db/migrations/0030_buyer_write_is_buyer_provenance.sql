@@ -1,0 +1,137 @@
+-- Close the hole 0029 found and could not close: the buyer can still write a self-registration.
+--
+-- 0029 added `invitations_supplier_registers` with four terms, one of which is
+-- `NOT app.owns_request(request_id)`, and then recorded — correctly — that the term refused
+-- nothing. This file is the fix that paragraph names, and it makes that term load-bearing.
+--
+-- THE PARAGRAPH IN 0029 THAT STOPS BEING TRUE, quoted so a grep for it lands here. 0029 says:
+--
+--     "deleting `NOT app.owns_request(...)` from the expression below changes the set of rows the
+--      database accepts by exactly nothing"
+--
+--     "The refusal a user actually meets is in `registerInterest`, which asks `app.owns_request`
+--      and raises a sentence. That is an application-level rule and the file that holds it says so."
+--
+-- Both sentences were accurate when 0029 ran and are false from this file onward. 0029 is not edited
+-- to say so: it is applied to both databases and committed, and an applied migration's text staying
+-- byte-identical to what ran is the property that makes "which files has this database seen?" answer
+-- "which SQL has this database seen?". 0028 made the same call about a line in its own file — "it is
+-- a migration rather than an edit to this file because the applied databases already have the
+-- default: changing this line after the fact would make the file and the databases disagree, which
+-- is the one thing the append-only rule exists to prevent." So the correction lives here, in the file
+-- that causes it, and 0029's own "WHY NOT FIX IT HERE" paragraph points at it.
+--
+-- WHAT WAS WRONG, AND IT WAS A PREMISE ABOUT RLS RATHER THAN A TYPO.
+--
+-- The rule 0029 was written under was "leave `invitations_buyer_write` untouched; a reviewer must be
+-- able to read either policy without reasoning about the other". That is backwards for row-level
+-- security, and `pg_policy.polpermissive` is where it shows: both INSERT policies on this table are
+-- permissive, so they OR. Two permissive policies CANNOT be read independently when the question is
+-- what the database refuses — a term in one is only a refusal if no other policy admits the same
+-- row. Independent reading is a property of RESTRICTIVE policies (`AS RESTRICTIVE`, which AND
+-- together), and neither of these is one.
+--
+-- So 0004's policy, which is the bare term
+--
+--     invitations_buyer_write (INSERT): app.owns_request(request_id)
+--
+-- with no mention of `org_id` and none of `source`, admitted every row on a request the session
+-- owns — including the buyer's own organisation with `source = 'self'`, which is a tender's owner
+-- writing itself into its own guest list as a supplier who turned up. The buyer would then satisfy
+-- `app.invited_to_request` on its own tender, sit in its own addendum notification scope, and hold
+-- an acknowledgement obligation to itself.
+--
+-- 0004's term is right about WHOSE tender and silent about WHAT KIND OF ROW, which was unobjectionable
+-- while there was one kind.
+
+-- ============================================================================================
+-- The narrowing
+-- ============================================================================================
+--
+-- `source = 'buyer'` and nothing else changes. `app.owns_request(request_id)` stays exactly as 0004
+-- wrote it, so who may invite is untouched; only what they may write is narrowed to the one kind of
+-- row an invitation is.
+--
+-- A REPLACED POLICY RATHER THAN A SECOND ONE, which is the opposite of what 0029 did and for the
+-- reason 0029's own shape demonstrates. A second permissive policy can only ever ADD an audience —
+-- that is what OR means — so no policy added beside 0004 could have removed the buyer's
+-- `source = 'self'` row. The only two forms that could are narrowing 0004 itself and adding a
+-- RESTRICTIVE policy. Narrowing is chosen because the rule belongs in the sentence it qualifies: a
+-- reader asking "what may the buyer write?" should find the whole answer in one policy, not an
+-- expression in 0004 minus an expression in a file three migrations later. A restrictive policy would
+-- also apply to `invitations_supplier_registers`, which would mean writing `source = 'buyer' OR NOT
+-- app.owns_request(...)` and thereby putting both parties' rules in one place — exactly the compound
+-- expression 0026 and 0029 avoided.
+--
+-- DROP-then-CREATE and not `ALTER POLICY`. `ALTER POLICY ... WITH CHECK` would work, and this form
+-- puts the whole new expression in the file rather than a fragment, so `pg_get_expr` on the result
+-- can be compared against the text here. The runner wraps every file in one transaction
+-- (`--single-transaction`), so there is no instant at which this table has no buyer INSERT policy
+-- visible to another session.
+--
+-- WHY THIS BREAKS NO EXISTING CALLER, verified against the live schema and the whole tree rather
+-- than assumed:
+--
+--   * `source` DEFAULTS TO `'buyer'` — confirmed as `'buyer'::text` in `information_schema.columns`
+--     on both databases before this file was written. 0029 chose that default precisely because it
+--     is the restrictive one for the supplier's policy; it is now also the permissive one for the
+--     buyer's, which is the same fact read from the other side. Every INSERT that does not name the
+--     column therefore satisfies the new term.
+--   * THE ONLY APPLICATION-ROLE BUYER-INVITE PATH IS `requests.invite()`
+--     (`packages/db/src/requests.ts:140`), which inserts `(request_id, org_id)` and does not name
+--     `source`. Its one caller is `inviteFromDirectoryAction` in
+--     `apps/web/app/app/[org]/directory/actions.ts`, which passes nothing through to the column.
+--     `grep -rn request_invitations` over the tree finds no other INSERT by the application role:
+--     every other hit is a TRUNCATE or a fixture INSERT in `packages/db/test/*`, and those run as
+--     the table owner, for which policies are not evaluated at all.
+--   * `participation.registerInterest` names `'self'` explicitly and is refused by this policy, by
+--     design, and admitted by `invitations_supplier_registers` instead.
+--
+-- If a future caller ever needs the buyer to record something other than an invitation on this
+-- table, it needs a value in `request_invitations_source_known` and a term here, in that order.
+DROP POLICY invitations_buyer_write ON request_invitations;
+
+CREATE POLICY invitations_buyer_write ON request_invitations
+  FOR INSERT WITH CHECK (
+    app.owns_request(request_id)
+    AND source = 'buyer'
+  );
+
+-- ============================================================================================
+-- The four-way matrix this closes, which is the whole statement of the rule
+-- ============================================================================================
+--
+--   | actor    | source    | tender           | outcome                                          |
+--   |----------|-----------|------------------|--------------------------------------------------|
+--   | buyer    | 'buyer'   | its own          | admitted — invitations_buyer_write               |
+--   | buyer    | 'self'    | its own          | REFUSED by both — the hole, closed here          |
+--   | supplier | 'self'    | open, published  | admitted — invitations_supplier_registers (0029) |
+--   | supplier | 'buyer'   | anything         | REFUSED by both                                  |
+--
+-- Each quarter has its own test in `packages/db/test/participation.test.ts`, written as raw SQL
+-- under `withTenant` rather than through an accessor, because the accessors cannot reach three of
+-- the four: `registerInterest` always writes `'self'` for the acting organisation and `invite`
+-- always writes the default. A quarter no test can reach is a quarter that can be deleted without
+-- anything going red, which is how 0029 shipped a term that refused nothing.
+--
+-- `NOT app.owns_request(request_id)` IN 0029 IS NOW LOAD-BEARING, and the shape of why is worth
+-- being precise about, because the obvious description of it is wrong.
+--
+-- Row 2 is refused by two terms in two different policies: this file's `source = 'buyer'` and
+-- 0029's `NOT app.owns_request(...)`. That is NOT defence in depth. Permissive policies OR, so a
+-- row is refused only when EVERY policy refuses it, which makes each of those two terms
+-- INDIVIDUALLY NECESSARY rather than redundant — delete either one and row 2 is admitted by the
+-- policy whose term survived. Two conditions that must both hold are the opposite arrangement from
+-- two layers either of which suffices, and only the first kind can be mutation-proved one term at a
+-- time. Each is, in the report for this change.
+--
+-- The same reasoning read forwards is why 0029's term was decorative before this file: with 0004
+-- unqualified, `invitations_buyer_write` admitted row 2 on its own, so 0029's term was a condition
+-- on a policy that did not have to be satisfied. Nothing about the term changed. What changed is
+-- that there is no longer another policy willing to admit the row without it.
+--
+-- The guard in `registerInterest` stays, and its job changes rather than disappearing. It is no
+-- longer the only thing refusing the buyer; it is what turns the refusal into a sentence a buyer can
+-- read. Without it, a buyer pressing "register" on its own tender would get the module's generic
+-- 42501 mapping — "no such tender, or it is not open for registration" — about a tender it is
+-- looking at, which is the one state that sentence must not be used for.

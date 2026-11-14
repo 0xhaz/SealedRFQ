@@ -38,13 +38,22 @@ import { withTenant } from "./index.js";
  * in front of the rule, which is a way to make the test that proves the rule keep passing after the
  * rule is gone.
  *
- * The fourth is the buyer exclusion, and it is enforced *here* because the database cannot enforce
- * it without changing a policy that is out of this change's scope. `invitations_buyer_write` (0004)
- * admits any row on a request the session owns, permissive policies OR together, so the buyer's own
- * `source = 'self'` row on its own tender is admitted whatever `invitations_supplier_registers`
- * says. 0029's comment records that in full, including why narrowing 0004 is a migration of its
- * own. Until then the guard below is the only thing refusing it, and that is written down rather
- * than implied.
+ * The fourth, the buyer exclusion, is pre-checked, and it is the one case where the pre-check earns
+ * its place for exactly the reason the other three do not: it is the one state that must NOT be
+ * answered with the refusal above. `REFUSED` says "no such tender, or it is not open for
+ * registration" to somebody who cannot see the tender; said to a buyer looking at its own tender it
+ * is simply false, and false in the direction that sends them hunting for a publication problem
+ * they do not have.
+ *
+ * WHAT THE GUARD IS NOT, since it was briefly the only gate and a reader of the git history will
+ * find it described that way. As of 0030 the database refuses the buyer's own `source = 'self'` row
+ * twice over — `invitations_buyer_write` requires `source = 'buyer'` and
+ * `invitations_supplier_registers` requires `NOT app.owns_request(...)` — so the guard produces the
+ * sentence and no longer carries the rule. When 0029 landed it did carry the rule, because 0004's
+ * policy was the bare term `app.owns_request(request_id)` and permissive policies OR, so the buyer's
+ * row was admitted whatever 0029 said. 0030 is the file that fixed it and the place the reasoning
+ * lives; `test/participation.test.ts`'s matrix block is where the database's own refusal is tested
+ * with this guard out of the path.
  */
 
 /**
@@ -105,10 +114,10 @@ export async function registerInterest(
   return withTenant(userId, orgId, async (q) => {
     try {
       /*
-       * The one check that is here rather than in the policy. See the module docstring: 0004's
-       * buyer policy admits this row no matter what 0029 says, so without this guard a buyer
-       * clicking "register" on its own tender would join its own guest list and then appear in its
-       * own addendum notification scope.
+       * The one pre-check in this module, and it is here for the sentence rather than for the rule.
+       * Two policy terms refuse this row underneath (0029 and 0030); what they cannot do is tell a
+       * buyer looking at its own tender something other than "no such tender". See the module
+       * docstring.
        */
       if (await owns(q, requestId)) {
         throw new ParticipationError(

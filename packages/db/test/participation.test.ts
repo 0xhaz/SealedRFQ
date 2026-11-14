@@ -191,12 +191,12 @@ withDb("what registration refuses", () => {
   /**
    * The buying organisation is not a participant on its own tender.
    *
-   * This refusal is the application's, and 0029 says so in as many words: `invitations_buyer_write`
-   * admits *any* row on a request the session owns, permissive policies OR together, and that
-   * policy is explicitly out of this task's scope. So the `NOT app.owns_request(request_id)` term
-   * in `invitations_supplier_registers` keeps the new policy from admitting the buyer on its own
-   * account, and the guard in `registerInterest` is what actually refuses. Both are mutated in the
-   * report; neither alone makes this test fail.
+   * Two independent refusals as of 0030, and this test sees only the outer one. The guard in
+   * `registerInterest` is what produces the sentence; the database refuses the row underneath it
+   * twice over — `invitations_buyer_write` now requires `source = 'buyer'` and
+   * `invitations_supplier_registers` requires `NOT app.owns_request(...)`. The matrix block below
+   * is where the database's own refusal is tested, with the accessor and its guard out of the path
+   * entirely, because a test that goes through the guard cannot tell the three layers apart.
    */
   it("refuses the buying organisation on its own tender", async () => {
     await expect(registerInterest(BUYER, ORG, OPEN)).rejects.toThrow(ParticipationError);
@@ -286,6 +286,96 @@ withDb("what registration refuses", () => {
       registerInterest(SUPPLIER, SUPPLIER_ORG, "bbbbbbbb-0000-0000-0000-00000000dead"),
     ).rejects.toThrow(ParticipationError);
     expect(await participants()).toEqual([]);
+  });
+});
+
+/**
+ * Who may write which kind of row, as the database answers it, with no accessor in the way.
+ *
+ * FOUR CELLS AND ALL FOUR ARE HERE, which is the lesson of the term 0029 shipped that refused
+ * nothing. Both INSERT policies on this table are permissive, so they OR, and a term in one is a
+ * refusal only if no other policy admits the same row — the two cannot be read independently. The
+ * matrix is the only form in which the pair can be stated truthfully:
+ *
+ *   buyer    + 'buyer' + its own tender          → admitted  (invitations_buyer_write)
+ *   buyer    + 'self'  + its own tender          → refused   (both policies, independently)
+ *   supplier + 'self'  + an open published one   → admitted  (invitations_supplier_registers)
+ *   supplier + 'buyer' + anything                → refused   (both policies, independently)
+ *
+ * RAW SQL UNDER `withTenant` RATHER THAN THROUGH AN ACCESSOR, for every cell including the two that
+ * are admitted. `registerInterest` always writes `'self'` for the acting organisation and `invite`
+ * always takes the default, so three of the four cells are unreachable through the library, and the
+ * one reachable refusal goes through an application guard that would mask whatever the policies did.
+ * These statements are what the policies see.
+ */
+withDb("who may write which kind of row", () => {
+  const insert = (userId: string, actingOrg: string, requestId: string, row: [string, string]) =>
+    withTenant(userId, actingOrg, (q) =>
+      q.query("INSERT INTO request_invitations (request_id, org_id, source) VALUES ($1, $2, $3)", [
+        requestId,
+        row[0],
+        row[1],
+      ]),
+    );
+
+  it("admits the buyer inviting a supplier to its own tender", async () => {
+    await insert(BUYER, ORG, SHUT, [SUPPLIER_ORG, "buyer"]);
+    expect(await participants()).toEqual([
+      { request_id: SHUT, org_id: SUPPLIER_ORG, source: "buyer" },
+    ]);
+  });
+
+  /**
+   * The hole 0030 closes, tested where it actually is.
+   *
+   * 0004's policy was the bare term `app.owns_request(request_id)` — right about whose tender,
+   * silent about what kind of row — so the owner of a tender could write itself into its own guest
+   * list as a supplier that turned up, satisfy `app.invited_to_request` on its own tender, and land
+   * in its own addendum notification scope holding an acknowledgement obligation to itself.
+   */
+  it("refuses the buyer writing a self-registration on its own tender", async () => {
+    await expect(insert(BUYER, ORG, OPEN, [ORG, "self"])).rejects.toThrow();
+    expect(await participants()).toEqual([]);
+  });
+
+  it("admits a supplier registering itself on an open published tender", async () => {
+    await insert(SUPPLIER, SUPPLIER_ORG, OPEN, [SUPPLIER_ORG, "self"]);
+    expect(await participants()).toEqual([
+      { request_id: OPEN, org_id: SUPPLIER_ORG, source: "self" },
+    ]);
+  });
+
+  /** The same row as the raw forgery test above, restated here so the matrix is complete in one place. */
+  it("refuses a supplier writing a buyer invitation", async () => {
+    await expect(insert(SUPPLIER, SUPPLIER_ORG, OPEN, [SUPPLIER_ORG, "buyer"])).rejects.toThrow();
+    expect(await participants()).toEqual([]);
+  });
+
+  /**
+   * Both terms that refuse row 2, asserted against the catalog.
+   *
+   * Not because they are layers — they are not. Permissive policies OR, so row 2 is refused only
+   * while BOTH policies refuse it, which makes `source = 'buyer'` in one and
+   * `NOT app.owns_request(...)` in the other individually necessary: delete either and the other
+   * policy's surviving term admits the row. The test above proves that behaviourally one mutation at
+   * a time; this one pins the arrangement itself, including `polpermissive`, because the whole
+   * mistake 0030 corrects was a rule written as though these two policies could be read
+   * independently.
+   */
+  it("keeps both terms that refuse it, in the catalog", async () => {
+    const { rows } = await admin.query<{ polname: string; check: string; permissive: boolean }>(
+      `SELECT polname, pg_get_expr(polwithcheck, polrelid) AS check, polpermissive AS permissive
+         FROM pg_policy WHERE polrelid = 'request_invitations'::regclass AND polcmd = 'a'
+        ORDER BY polname`,
+    );
+    expect(rows.map((r) => r.polname)).toEqual([
+      "invitations_buyer_write",
+      "invitations_supplier_registers",
+    ]);
+    // Permissive, so they OR: the reason all four cells need testing and neither term is spare.
+    expect(rows.every((r) => r.permissive)).toBe(true);
+    expect(rows[0].check).toContain("source = 'buyer'::text");
+    expect(rows[1].check).toContain("NOT app.owns_request(request_id)");
   });
 });
 
