@@ -143,9 +143,12 @@ export async function respondAction(
  * could not be corrected afterwards if it were wrong: nothing in the product can update a
  * request's `description`.
  *
- * `title`'s `|| "Untitled tender"` fallback is left as it was, deliberately and under protest —
- * see the note below it. Changing it is not this task's business, but it should not be read as a
- * pattern to copy.
+ * Both fields are refused when absent. The title read `title.trim() || "Untitled tender"`, which
+ * is the same defect as the RFP-to-RFI ternary this file already carries a comment about: a value
+ * nobody chose, written with no error, on a field there is no way to change afterwards. On a public
+ * notice it is worse than a wrong value, because "Untitled tender" is what a supplier scanning a
+ * board reads first and it tells them nothing — and `requests.title` has no `UPDATE` path either,
+ * so it would stay that way through publication and onto the chain.
  */
 export async function convertAction(
   rfiId: string,
@@ -154,19 +157,18 @@ export async function convertAction(
 ): Promise<ActionResult> {
   try {
     const { userId, orgId, orgSegment } = await requireTenant();
+    // Refused, not defaulted, in the same order and the same words `createRequestAction` uses.
+    // There is no text that would be honest for either, and no later screen on which a buyer could
+    // notice a guess and correct it.
+    const heading = title.trim();
+    if (!heading) return { ok: false, error: "a tender needs a title" };
     const scope = description.trim();
-    // Refused, not defaulted. There is no text that would be honest here, and no later screen on
-    // which a buyer could notice a guess and correct it.
     if (!scope)
       return { ok: false, error: "a tender needs a scope; say what suppliers will price" };
     const { tender } = await convertToTender(userId, orgId, {
       rfiId,
       type: "RFQ",
-      // A silent fallback, unlike the scope beside it. It predates this task and is the same shape
-      // of defect — a field filled in on the buyer's behalf with no error — but it is reachable
-      // only from a surface that requires a non-empty title, and narrowing it is a change to the
-      // convert flow rather than to the two fields this task restores.
-      title: title.trim() || "Untitled tender",
+      title: heading,
       description: scope,
     });
     revalidatePath(`/app/${orgSegment}/inbox`);

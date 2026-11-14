@@ -34,8 +34,42 @@ for m in migrations/*.sql; do
     continue
   fi
   echo "  apply   $name"
-  $C < "$m"
-  $C -c "INSERT INTO schema_migrations (filename) VALUES ('$name');" >/dev/null
+  # The migration and its ledger row go in as ONE transaction.
+  #
+  # These were two psql invocations — the file, then a separate INSERT — and a migration is not
+  # atomic with the record that it ran. Two failures came out of that gap, and neither needs
+  # anything exotic to reach:
+  #
+  #   * A multi-statement file that fails halfway commits the statements before the failure. A
+  #     half-applied schema is bad on its own, and worse when the half that landed is the permissive
+  #     half: 0028 adds `description NOT NULL DEFAULT ''` and then removes the default, so a failure
+  #     between the two leaves a column that silently accepts a blank scope — the exact thing the
+  #     file exists to forbid.
+  #   * A failure or a process death *between* the two invocations applies the schema and records
+  #     nothing. The next run has no ledger row, re-applies the file, and dies on "relation already
+  #     exists" — stuck until someone repairs it by hand and decides, without evidence, how much of
+  #     it had run.
+  #
+  # `--single-transaction` closes both, for every file rather than for whichever one remembered to
+  # say BEGIN. The schema change and `schema_migrations` now commit together or not at all, so the
+  # ledger cannot disagree with the database.
+  #
+  # WHY THE FILES MUST NOT WRAP THEMSELVES. An explicit `COMMIT` inside a file ends this outer
+  # transaction early, and the ledger INSERT then runs on its own afterwards — which is worse than
+  # either arrangement, because it looks atomic and is not. So "wrap the migration" and "wrap the
+  # runner" are alternatives, not layers, and this is the one that covers all 28 files. No migration
+  # in `migrations/` contains `BEGIN` or `COMMIT`; keep it that way.
+  #
+  # A PIPE RATHER THAN A HEREDOC, and this is not a style choice: an unquoted heredoc expands the
+  # body, and these files are full of `$$`-quoted function bodies (0007, 0019, 0026, 0027), which
+  # the shell would replace with its own PID. `cat` hands psql the bytes on disk.
+  #
+  # Nothing in `migrations/` is non-transactional — no `CREATE INDEX CONCURRENTLY`, no `VACUUM`, no
+  # `ALTER TYPE ... ADD VALUE` — so there is no file this wrapper cannot hold. A future migration
+  # that needs one of those cannot run under this loop and must say so loudly rather than quietly
+  # being wrapped.
+  { cat "$m"; printf "\nINSERT INTO schema_migrations (filename) VALUES ('%s');\n" "$name"; } \
+    | $C --single-transaction
 done
 
 # LOGIN is granted after the migrations so the application's connection owns nothing and cannot

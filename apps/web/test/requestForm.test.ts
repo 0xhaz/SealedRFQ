@@ -139,6 +139,20 @@ describe("the scope a converted tender states for itself", () => {
     );
   });
 
+  it("refuses a conversion with no title rather than heading the notice 'Untitled tender'", async () => {
+    /*
+     * This read `title.trim() || "Untitled tender"`. Same defect as the RFP-to-RFI ternary: a value
+     * nobody chose, written with no error, on a field with no UPDATE path anywhere in the product —
+     * so it would head the public notice through publication and onto the chain.
+     *
+     * The call assertion comes first on purpose: if this regresses, the failure names the title it
+     * invented rather than only reporting that it succeeded.
+     */
+    const r = await convertAction(RFI, "   ", "200 USB-C scanners, Rotterdam.");
+    expect(convertToTender).not.toHaveBeenCalled();
+    expect(r).toEqual({ ok: false, error: "a tender needs a title" });
+  });
+
   it("refuses a conversion with no scope rather than reusing the RFI's", async () => {
     /*
      * Inheriting was the first implementation. It cannot be corrected afterwards — the only
