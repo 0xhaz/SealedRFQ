@@ -58,8 +58,10 @@ Each was settled in conversation and is recorded here so it is not re-litigated.
 1. **A buyer chooses open or invited for every request, as a required field.** No default. The
    column `requests.invite_only` exists, defaults `true`, and nothing in the product has ever set
    it — that is the defect.
-2. **Document packs are readable with no account.** Anonymous, logged by opaque cookie token.
-   Already built and verified live.
+2. **A public notice, a gated pack.** The request — including a **description that does not yet
+   exist** — is readable with no account, as are the pack's version history and its addenda. The
+   **documents themselves, and the clarification register, require a registered company.** This
+   supersedes the anonymous-download model that is currently built.
 3. **A supplier registers their company to participate, and registration is automatic** — no buyer
    acceptance. A buyer who could decline registrations on an open tender could exclude quietly,
    which is the thing open tendering exists to prevent.
@@ -74,21 +76,62 @@ Each was settled in conversation and is recorded here so it is not re-litigated.
 8. **The bidding wallet is a company-owned contract wallet (a Safe), reused across every tender.**
    Staff turnover changes its owners, not its address. The consequence — every bid that company
    places is publicly linked on chain — is accepted.
+9. **An addendum's `summary` needs a guardrail at the point of writing.** It is permanent,
+   world-readable, buyer-authored free text with no redaction path.
+
+## The access model
+
+| Object | Public | Registered | Why |
+|---|---|---|---|
+| Request: type, title, **description**, category, region, deadline | ✅ | | The notice. A supplier must be able to tell whether a tender is for them before spending anything. |
+| `pack_versions`: ordinal, manifest root, deadline, published-at | ✅ | | The root is already on chain as `metadataHash`; the closing date is notice-level. |
+| `addenda`: number, summary, issued-at | ✅ | | **Staleness visibility.** A supplier assessing the notice must be able to see the requirement has moved, even behind a gated pack. |
+| `pack_documents` and their bytes | | ✅ | The pack is the thing registration buys. |
+| Clarification register | | ✅ | A conversation among participants. A public Q&A about documents nobody public can read is incoherent. |
+| Download log | buyer only | | Unchanged. |
+
+**`requests` has no `description` column** — `id, org_id, type, status, title, parent_rfi_id,
+invite_only, created_at`. The V1 form carried *"Scope / Problem statement"* and it was deleted with
+everything else in `bd1f801`. The notice cannot exist without reinstating it.
+
+### What this supersedes
+
+The anonymous-download apparatus built in Tasks 8 and 11b becomes unreachable: `anon_token`,
+`tokenCookiePath`, the `HEAD`-that-logs-nothing handler, and the robots rules that stop a crawler
+forging rows. That code is correct and recently reviewed; it simply stops having callers once every
+downloader is a registered organisation.
+
+Two problems it existed to solve dissolve rather than move:
+
+- **Phantom rows.** No anonymous `GET` means no crawler, link-preview fetcher or antivirus prefetch
+  can forge permanent entries in the buyer's notification scope. The condition is removed, not
+  mitigated.
+- **Addendum reachability.** Everyone holding documents is a registered organisation with a
+  `contact_email`, so there is no unreachable participant to design around.
+
+### The legal caveat
+
+The research could not resolve *"whether NDA-gating a pack is compatible with the EU duty of free
+access from the notice date… no authority was found either way."* This spec targets private-sector
+procurement, where registration-gated documents are the norm. If public-sector is ever targeted, the
+question returns and the answer may be that documents must be free from the notice date.
 
 ## The supplier journey
 
 | Stage | Identity required | State today |
 |---|---|---|
 | Find a tender | none | **missing** — board deleted, `listRfqs` orphaned |
-| Read and download the pack | none | **built**, live |
+| Read the notice and the addendum history | none | **partly built** — no `description` to show |
 | Register the company to participate | account + organisation | **missing** — one policy blocks it |
+| Download the pack | registered participant | built, but **currently ungated** |
 | Ask a clarification | registered participant | **built**, unreachable |
 | Acknowledge a pack version | registered participant | **built**, unreachable |
 | Qualify to bid | verified credential | built on chain, **wrong subject** |
 | Bid | qualified seat holder | **missing** — form deleted |
 | Award and settle | full identity | out of scope (sub-projects 3, 5) |
 
-Anonymity has a ceiling, and the ceiling is where obligation starts.
+Anonymity has a ceiling. It is set at the notice: enough to decide whether a tender is worth
+pursuing, and no further without saying who you are.
 
 ## Visibility, and the two lists that are not joined
 
@@ -287,13 +330,21 @@ named here so it is not quietly lost when the nullifier moves.
 
 ## Open questions
 
-1. **How does an anonymous downloader learn of an addendum?** A cookie token is not an address.
-   Either the page states the burden is theirs, or registration becomes the price of being reached.
-2. **Does the board read the chain or the database?** The orphaned `listRfqs` reads the registry and
-   needs no account; the database path can show titles the chain does not carry.
-3. **Where does the salt live?** See the custody section: a Safe survives staff turnover, a
+1. **Does the board read the chain or the database?** The orphaned `listRfqs` reads the registry and
+   needs no account; the database path can show the title and description the chain does not carry.
+   Under the access model above the notice is public either way, so this is a question about source
+   of truth rather than about visibility.
+2. **Where does the salt live?** See the custody section: a Safe survives staff turnover, a
    browser-held salt does not.
+3. **What shape is an addendum's guardrail?** A warning at the point of writing, in the voice the
+   publish page already uses, is the minimum. Making the addendum **structural first** — what moved:
+   documents, deadline, rubric — with prose as an explicitly optional addition would mean the
+   required part cannot carry a name by accident.
 
-*Resolved while drafting:* whether a revoked signer's committed bid stands. It does — revoking a
-signer off chain changes nothing the registry can see, and under company-Safe custody the seat does
-not move at all. The real hazard was reassignment after a commitment, which is now refused.
+*Resolved while drafting:*
+
+- **Whether a revoked signer's committed bid stands.** It does — revoking a signer off chain changes
+  nothing the registry can see, and under company-Safe custody the seat does not move at all. The
+  real hazard was reassignment after a commitment, which is now refused.
+- **How an anonymous downloader learns of an addendum.** They do not exist under the access model:
+  downloading requires a registered organisation, which is reachable.
