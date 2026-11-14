@@ -71,6 +71,9 @@ Each was settled in conversation and is recorded here so it is not re-litigated.
    company moves it to another. Two members bidding the same tender is fraud and must be
    impossible, not merely discouraged.
 7. **`ConcordiumQualifier` is redeployed** to make 5 and 6 expressible.
+8. **The bidding wallet is a company-owned contract wallet (a Safe), reused across every tender.**
+   Staff turnover changes its owners, not its address. The consequence — every bid that company
+   places is publicly linked on chain — is accepted.
 
 ## The supplier journey
 
@@ -196,6 +199,61 @@ wallet (`wallet_links`, challenge-verified), and the organisation nominates it a
 approval scope, spending limits and an expiry (`organization_signers`). `agent_delegations` is the
 same shape for agents, down to `tender_scope`.
 
+### Custody: the wallet belongs to the company, not the staff member
+
+`wallet_links.account_type` is already `eoa | contract`, and the code anticipates the reason:
+*"(a Safe) that ECDSA recovery alone would reject"* — contract wallets are verified by EIP-1271
+rather than plain recovery.
+
+**The bidding wallet is a company-owned Safe.** Staff leaving means removing an owner key; the
+address does not change. The bid, the deposit, the qualification and the award check all stay where
+they are, and per-person accountability survives because the Safe records which owner signed.
+
+This removes most of what delegation was for. The seat does not move when staff change, so there is
+no reassignment to strand a committed bid. `reassign` remains necessary only for a deliberate change
+of bidding wallet, and `organization_signers` continues to govern who inside the company may operate
+the Safe — off chain, which is where an internal control belongs.
+
+**A shared EOA key is explicitly rejected.** It buys the same continuity and gives up everything the
+identity layer exists for: no per-person attribution on chain, and anyone who ever held the key holds
+it forever, so revocation is impossible rather than merely unrecorded.
+
+**One Safe is reused across tenders.** The per-tender nullifier prevents *credential* linkage across
+tenders; a reused address defeats that at the *address* layer, publicly and permanently. That is
+accepted, and it is consistent with revealing `legalName` at bid time — identity is already
+surrendered at the tender boundary. The residual worth naming: a **losing** bidder's participation
+becomes visible to everyone, across every tender, so competitors can map which work a company
+chases. A Safe per tender would preserve unlinkability at the cost of multiplying custody.
+
+### The seat is frozen once it has committed
+
+Verified against the contracts: `revealBid` does **not** call `_screenBidder` — it checks the phase,
+the commitment, double-reveal, price and proposal only. `_screenBidder` runs on `_commit` and on the
+open-mode `placeBid`. But award calls `requireQualified(winner, rfqId)`.
+
+So qualification is checked **at commit and again at award, never at reveal**. Moving the seat after
+a commitment therefore strands the bid: the committer can still reveal, can still win on price, and
+then **award reverts `NotQualified`** because the qualification belongs to another address. The
+company submits the best bid and cannot be awarded it.
+
+`reassign` must therefore be refused once the current seat holder has committed on that tender. The
+registry knows `_bids[rfqId][holder].commitHash != 0`; the qualifier is a separate contract and
+cannot see bids, so the new qualifier takes a registry reference and checks. An application-level
+refusal would be bypassable by whoever holds `QUALIFIER_ROLE`, which is exactly the rule that gets
+skipped once, in a hurry, by someone who means well.
+
+The same mechanism has a quieter form: qualifications carry `expiresAt` and award re-checks, so a
+qualification that **lapses** between commit and award strands the bid identically. The registry
+comments say that re-check is deliberate — it forces a refresh against a recent certificate.
+
+### What a Safe does not solve: the salt
+
+The commitment is over a salt that never leaves the browser that made it. A Safe fixes custody of
+the **key**; it does nothing for the **salt**. If the person who committed leaves and the salt goes
+with them, the bid is unrevealable and the deposit forfeit — the failure the roleplay already
+documents for a lost salt. A company bidding seriously needs the salt held where the company can
+reach it, and that is an application concern this spec does not design.
+
 ### Redeploy
 
 `setQualifierV2(ConcordiumQualifier q) external onlyRole(Roles.ADMIN)` — **one admin transaction on
@@ -229,10 +287,13 @@ named here so it is not quietly lost when the nullifier moves.
 
 ## Open questions
 
-1. **Does a revoked signer's already-committed bid stand?** The bid is on chain from a wallet; the
-   authority behind it is off chain and revocable. If the seat moves after a commitment, whose bid
-   is it?
-2. **How does an anonymous downloader learn of an addendum?** A cookie token is not an address.
+1. **How does an anonymous downloader learn of an addendum?** A cookie token is not an address.
    Either the page states the burden is theirs, or registration becomes the price of being reached.
-3. **Does the board read the chain or the database?** The orphaned `listRfqs` reads the registry and
+2. **Does the board read the chain or the database?** The orphaned `listRfqs` reads the registry and
    needs no account; the database path can show titles the chain does not carry.
+3. **Where does the salt live?** See the custody section: a Safe survives staff turnover, a
+   browser-held salt does not.
+
+*Resolved while drafting:* whether a revoked signer's committed bid stands. It does — revoking a
+signer off chain changes nothing the registry can see, and under company-Safe custody the seat does
+not move at all. The real hazard was reassignment after a commitment, which is now refused.
