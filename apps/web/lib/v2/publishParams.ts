@@ -287,7 +287,14 @@ export function siteOrigin(value: string | undefined): string | null {
 export const PACK_PAGE_ORIGIN = siteOrigin(process.env.NEXT_PUBLIC_SITE_URL);
 
 /**
- * Where this request's pack is served to a reader with no account — or null, when nowhere is.
+ * Where this request's **notice** is served to a reader with no account — or null, when nowhere is.
+ *
+ * It said "pack", which stopped being true in 0031. The url points at `/tender/<id>`, and that page
+ * serves the tender's own facts, its published version history and its addenda to anybody; the
+ * documents and the clarification register are served to the companies registered on the tender and
+ * are not on it. The gate below is unchanged — `app.pack_is_public` is still what decides whether
+ * there is anything there at all — so this is a correction to what the url *reaches*, not to when it
+ * exists. The publish page states the same thing to the buyer beside the `metadataURI`.
  *
  * ABSOLUTE, NOT RELATIVE. `metadataURI` goes into contract storage and into the `RFQCreated` event,
  * and it is read by indexers and by people who have never seen this application and have no idea

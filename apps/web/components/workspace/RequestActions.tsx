@@ -133,12 +133,13 @@ export function RequestActions(props: {
             <div style={{ marginTop: 18 }}>
               <div className="field full">
                 <label htmlFor="tenderTitle">Convert to a tender</label>
-                <input id="tenderTitle" value={tenderTitle}
+                <input id="tenderTitle" maxLength={200} value={tenderTitle}
                   onChange={(e) => setTenderTitle(e.target.value)} />
                 <span className="field-hint">
                   This creates a new request and leaves the RFI as it was. The people who answered
                   did so knowing it bound them to nothing, so it is not rewritten into something
-                  that does.
+                  that does. At most 200 characters: the title becomes a public notice's heading and
+                  there is no way to change it later.
                 </span>
               </div>
               <div className="field full">

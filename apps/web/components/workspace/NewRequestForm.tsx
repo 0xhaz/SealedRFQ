@@ -80,11 +80,13 @@ export function NewRequestForm({
             id="title"
             name="title"
             required
+            maxLength={200}
             placeholder="Route-optimisation software for a 40-vehicle fleet"
           />
           <span className="field-hint">
             What you are asking about, specifically enough that a supplier can tell whether it is
-            for them.
+            for them. At most 200 characters: this is the heading of a public notice and it cannot
+            be changed afterwards, so the detail goes in the scope below.
           </span>
         </div>
 
@@ -131,9 +133,21 @@ export function NewRequestForm({
             />
             <span>
               <b>Open — any registered company may bid</b>
+              {/*
+                "you cannot decline it" was the first wording and it claimed more than the system
+                enforces. Registration is automatic and nothing in this application lets a buyer
+                refuse or remove one — that part is true and is the design's own decision, because
+                "a buyer who could decline registrations on an open tender could exclude quietly,
+                which is the thing open tendering exists to prevent". What is not true is the
+                absolute: `invitations_buyer_revoke` (0004) is `app.owns_request(request_id)` with
+                no term about what kind of row, so the owning organisation's connection may DELETE a
+                self-registered participant. No surface does, and this one must not tell a buyer
+                they are held to a rule the database does not hold them to.
+              */}
               <em>
                 The notice is public and anyone can read it. A company registers to get the
-                documents, and registration is automatic — you cannot decline it.
+                documents, and registration is automatic — there is no acceptance step here and
+                nothing in this application for you to decline one with.
               </em>
             </span>
           </label>

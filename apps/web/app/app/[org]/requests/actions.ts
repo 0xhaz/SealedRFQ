@@ -30,6 +30,10 @@ const fail = (e: unknown): ActionResult => ({
 export async function createRequestAction(form: FormData): Promise<ActionResult> {
   try {
     const { userId, orgId, orgSegment } = await requireTenant();
+    // Trimmed here only to tell an all-whitespace input from an absent field, exactly as the scope
+    // is below: `requireTitle` holds the 1–200 rule and 0033 holds the constraint. The length was
+    // unbounded at all three layers until 0033 — on the field that is the public notice's `<h1>`,
+    // its `<title>` and its metadata, with no UPDATE path to correct a mistake.
     const title = String(form.get("title") ?? "").trim();
     if (!title) return { ok: false, error: "a request needs a title" };
 
@@ -149,6 +153,11 @@ export async function respondAction(
  * notice it is worse than a wrong value, because "Untitled tender" is what a supplier scanning a
  * board reads first and it tells them nothing — and `requests.title` has no `UPDATE` path either,
  * so it would stay that way through publication and onto the chain.
+ *
+ * That argument covers the *unbounded* title as well as the blank one and was applied only to the
+ * blank one. 0033 closes the other half: `requireTitle` bounds it at 1–200 in `requests.ts` and
+ * `requests_title_states_something` bounds it in the database, so a 60,000-character heading is now
+ * refused with a sentence rather than published permanently.
  */
 export async function convertAction(
   rfiId: string,

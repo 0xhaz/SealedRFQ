@@ -169,15 +169,47 @@ export default async function Page({
                 requestId={request.id}
                 ordinal={latest.ordinal}
                 deadlineAt={instant(latest.deadlineAt)}
-                notifies={downloaders.length}
                 /*
-                 * 0027's provenance, read per addressee: `tokenReturned === false` is a token that
-                 * took one file and never came back, which is what an automated fetch looks like —
-                 * and also what a genuine supplier's first download looks like, which is why this
-                 * is a number beside the total and not a filter on it. Nobody is dropped from the
-                 * notification scope; the buyer is simply told how much of it is one-shot.
+                 * THE NOTIFICATION SCOPE IS THE PARTICIPANT LIST AND NOT THE DOWNLOAD LOG, AND THIS
+                 * LINE USED TO BE THE OTHER WAY ROUND.
+                 *
+                 * It was `downloaders.length` — a count of `pack_downloads` rows — which was the
+                 * right set before 0031 and is the wrong one after it. Under the anonymous-download
+                 * model a supplier could hold the documents while appearing nowhere on the invitee
+                 * list, so the log was the only record of who an addendum had to reach. 0031 made
+                 * every reader of a document a registered organisation, and the design says the
+                 * problem "dissolves rather than moves" because "everyone holding documents is a
+                 * registered organisation with a `contact_email`". The route's own docstring says
+                 * the log "stops being the notification scope … and becomes evidence of *which
+                 * file* a bidder took".
+                 *
+                 * What that left was the worst arrangement of it: nothing called the download route
+                 * through any surface, so `pack_downloads` gained no rows, so the number was 0 for
+                 * every tender and a buyer issuing an addendum was told "there is no direct notice
+                 * owed" while every registered participant was owed exactly that.
+                 *
+                 * `invited_count` is the count of `request_invitations` rows, which is the table
+                 * `app.invited_to_request` tests and the one registration writes to. It is read on
+                 * the buyer's own connection, where `invitations_visibility` admits every row of its
+                 * own tender, so it is the whole participant list and not a visible slice of it.
+                 * This also fixes the understatement that pre-dates the branch: an invited supplier
+                 * who never downloaded was never in the log either, and was owed notice all along.
                  */
-                oneShot={downloaders.filter((d) => d.tokenReturned === false).length}
+                notifies={request.invited_count}
+                /*
+                 * And the log is still read, for the narrower job it now has. `downloaders.length`
+                 * is how many of those participants have actually taken at least one file —
+                 * evidence of what a bidder was shown, which is a different question from who must
+                 * be told. It is never subtracted from the scope: a participant who has not
+                 * downloaded yet is owed the addendum precisely because they have not.
+                 *
+                 * `oneShot` is gone with the model it belonged to. It counted addressees whose
+                 * every fetch minted a fresh anonymous token, and `tokenReturned` is null for an
+                 * organisation-attributed row — which since 0031 is the only kind there is — so
+                 * `tokenReturned === false` cannot occur for any new row and the sentence it drove
+                 * was permanently unreachable copy about visitors who can no longer exist.
+                 */
+                taken={downloaders.length}
                 onChain={chainLinks.length > 0}
               />
             </div>

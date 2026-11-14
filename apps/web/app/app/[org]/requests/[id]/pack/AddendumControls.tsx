@@ -55,17 +55,27 @@ const TIERS = Object.keys(TIER_CHOICES) as ChangeTier[];
 /**
  * Issue an addendum against a published pack.
  *
- * `notifies` is how many addressees the buyer currently owes direct notice to — the organisations
- * and anonymous tokens that took the documents. It is shown beside the button because publication
- * to the pack page is the primary notification and direct notice the secondary, and "reasonable
- * efforts to reach every supplier that downloaded" is a duty the buyer cannot discharge without
- * knowing the number. It is read on the server from `downloadersFor`; this component only prints
- * it.
+ * `notifies` is how many companies the buyer currently owes direct notice to: the organisations on
+ * this tender's participant list, which is `request_invitations` — the table registration writes to
+ * and `app.invited_to_request` tests. It is shown beside the button because publication to the pack
+ * page is the primary notification and direct notice the secondary, and "reasonable efforts to
+ * reach every supplier" is a duty the buyer cannot discharge without knowing the number.
  *
- * `oneShot` is how many of those took one file and never came back, which 0027's `token_presented`
- * is what makes answerable. It is printed beside the total and never subtracted from it: a genuine
- * supplier's first download looks exactly the same as a crawler's only one, so this is context for
- * a buyer reading the number and not a smaller number to notify.
+ * IT USED TO BE THE DOWNLOAD LOG, AND THAT IS THE CORRECTION WORTH READING. The prop was fed from
+ * `downloadersFor` — a count of `pack_downloads` rows — which was the right set while a supplier
+ * could hold the documents anonymously and appear nowhere on the invitee list. 0031 ended that: the
+ * documents are served only to registered companies, so the participant list contains every holder
+ * of a document, and the design says the reachability problem "dissolves rather than moves". With
+ * no surface calling the download route, the old number was 0 for every tender and this control
+ * told a buyer amending a published requirement that no notice was owed while every registered
+ * participant was owed it.
+ *
+ * `taken` is how many of those companies have actually taken at least one file. That is what the
+ * log is for now — evidence of which file a bidder was shown — and it is printed beside the scope
+ * and never subtracted from it: a participant who has not downloaded yet is owed the addendum
+ * precisely because they have not seen the pack. It replaces `oneShot`, which counted addressees
+ * whose every fetch minted a fresh anonymous token and could not be non-zero for an
+ * organisation-attributed row.
  *
  * `onChain` is whether this tender has been published to a chain. It removes the deadline field,
  * because the registry fixes `bidDeadline` when the tender is created and `issueAddendum` refuses
@@ -79,14 +89,14 @@ export function IssueAddendum({
   ordinal,
   deadlineAt,
   notifies,
-  oneShot,
+  taken,
   onChain,
 }: {
   requestId: string;
   ordinal: number;
   deadlineAt: string;
   notifies: number;
-  oneShot: number;
+  taken: number;
   onChain: boolean;
 }) {
   const router = useRouter();
@@ -244,11 +254,11 @@ export function IssueAddendum({
         An addendum that changes nothing is refused. Issuing one mints version {ordinal + 1} and a
         new manifest root, and{" "}
         {notifies === 0
-          ? "nobody has taken these documents yet, so there is no direct notice owed."
-          : `${notifies} ${notifies === 1 ? "addressee has" : "addressees have"} taken these documents and are owed direct notice${
-              oneShot === 0
-                ? "."
-                : ` — ${oneShot} of them took one file and never came back, which is what an automated fetch looks like and also what a supplier's first download looks like. They are notified too.`
+          ? "no company is registered on this tender yet, so there is no direct notice owed."
+          : `${notifies} ${notifies === 1 ? "company is" : "companies are"} registered on this tender and ${notifies === 1 ? "is" : "are"} owed direct notice${
+              taken === 0
+                ? " — none of them has taken a document yet, which is why the amended pack is what they will read first."
+                : ` — ${taken} of them ${taken === 1 ? "has" : "have"} already taken at least one document, so for ${taken === 1 ? "that one" : "those"} the addendum changes a pack they have read.`
             }`}
       </span>
 

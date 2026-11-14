@@ -1,0 +1,68 @@
+-- A bound on the title, which is now the public notice's heading and had none anywhere.
+--
+-- 0028 gave `description` a bound at the data layer and `requests.ts` gave it one in front of that,
+-- so a buyer typing a 60,000-character scope is refused with a sentence. `title` went onto the same
+-- world-readable page in the same plan with no bound at any layer: not in the server action, which
+-- only asks `if (!title)`; not in `requests.ts`, which has `requireDescription` and had no
+-- `requireTitle`; and not in this table, which carried
+-- `requests_description_states_something` and nothing about `title`.
+--
+-- WHY THAT MATTERS MORE THAN IT DID BEFORE THIS PLAN. Since 0032 the title is the notice's `<h1>`,
+-- the `<title>` tag and the text of `generateMetadata`'s description. It is also as permanent as
+-- the scope: the only `UPDATE requests` statements in the product are `SET status`, so neither
+-- column has an UPDATE path and a mistake in either cannot be corrected by any surface. The ruling
+-- that refused `title.trim() || "Untitled tender"` made the argument this file finishes — "a public
+-- notice heading nobody chose" — and applied it only to the blank case. A 60,000-character heading
+-- is also a heading nobody chose, and it reaches a stranger first.
+--
+-- 1 TO 200 AFTER `btrim`, AND THE TWO HALVES HAVE DIFFERENT JOBS.
+--
+-- The lower bound is the `description` rule for the same reason: whitespace is what an empty input
+-- actually submits, so `length(title) > 0` would admit "   " and the notice would carry a blank
+-- heading with the constraint satisfied. `btrim` makes the check ask the question a reader of the
+-- page would ask. This half is new to the database and not new to the product — the server action
+-- has refused an empty title since the form was rebuilt — which is exactly the arrangement 0028
+-- argues for: the application turns it into a sentence and the database makes it a rule.
+--
+-- The upper bound is 200 rather than 4000, and the difference from `description` is the point
+-- rather than an inconsistency. A scope is prose and 4000 characters is "room for a real scope and
+-- not room for a pasted pack"; a title is a heading, and a heading long enough to hold a scope is a
+-- heading that has stopped being one. 200 is this schema's existing number for a one-line
+-- human-authored string — `presentation_challenges.purpose` (0006) is `BETWEEN 1 AND 200` — and the
+-- longest title in either database is 51 characters.
+--
+-- `text` rather than `varchar(200)`, as 0028 chose for the same reason: the limit is a rule about
+-- this field and belongs next to the whitespace rule rather than split between a type and a
+-- constraint.
+--
+-- VALIDATED, NOT `NOT VALID`, AND HERE IS WHAT WAS DONE ABOUT THE ROWS ALREADY PRESENT: nothing,
+-- because nothing needed doing. Checked before writing this file — `sealedrfq` holds three
+-- requests whose trimmed titles are 51, 41 and 26 characters, and `sealedrfq_test` holds one of 18.
+-- Every row satisfies the constraint as written, so there is no row to exempt, no backfill to
+-- justify and no reason to leave the planner a constraint it cannot trust. Unlike 0028 there is no
+-- `NOT NULL` to add and no `DEFAULT` to drop: `title` has been `NOT NULL` since 0001 and has never
+-- had a default, so the one statement below is the whole change.
+ALTER TABLE requests ADD CONSTRAINT requests_title_states_something
+  CHECK (length(btrim(title)) BETWEEN 1 AND 200);
+
+-- NO GRANT, for the reason 0028 and 0029 both verified and wrote down: 0002 ran
+-- `GRANT SELECT ON ALL TABLES IN SCHEMA public` and the equivalent for INSERT, UPDATE and DELETE,
+-- so `sealedrfq_app` holds relation-level privileges on `requests` rather than a column list, and a
+-- relation-level privilege covers every column of the relation. Nothing here creates a column in
+-- any case. A constraint is not a privilege and there is nothing to grant on one.
+--
+-- AND NOTHING IN AN EARLIER MIGRATION IS CORRECTED BY THIS ONE. That sentence is here because the
+-- three files before this one each carry a correction and a reader will look for one: 0030 corrects
+-- 0029, 0031 corrects 0026, 0032 corrects 0031. This file corrects no applied statement and quotes
+-- no false sentence, because none of `0021`–`0032` ever claimed `title` was bounded — the defect
+-- was a silence, not a wrong statement, and a silence is closed by adding the rule rather than by
+-- withdrawing a claim.
+--
+-- WHERE THE OTHER TWO LAYERS ARE, so that whoever loosens one finds the others. `requireTitle` in
+-- `packages/db/src/requests.ts` turns this constraint into a sentence a buyer can act on, in front
+-- of the gate rather than instead of it, and is reached by both writers of this table
+-- (`createRequest`, `convertToTender`). The two forms that collect a title — the new-request form
+-- and the RFI conversion panel — carry `maxLength={200}`, which is a convenience and not a rule:
+-- a browser truncates silently at that length, which is why the refusal above exists underneath it.
+-- `packages/db/test/requests.test.ts` proves this constraint by dropping it and watching an
+-- over-long title land.

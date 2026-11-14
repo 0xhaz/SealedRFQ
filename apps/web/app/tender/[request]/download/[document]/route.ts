@@ -46,7 +46,10 @@ import { PackError, packDocumentBytes } from "@sealedrfq/db/packs";
  * nothing left to leak.
  *
  * TWO METHODS, AND ONLY ONE OF THEM WRITES — unchanged by 0031 and still necessary. `GET` serves the
- * bytes and logs the download. `HEAD` answers the same headers and logs **nothing**, because a `HEAD`
+ * bytes and logs the download. `HEAD` answers the same headers for the same row and logs
+ * **nothing**, which is also why it is the one method that cannot enforce the (request, document)
+ * pairing: that rule lives on the log write. The `HEAD` docstring sets out what follows and why the
+ * claim about parity was corrected rather than the behaviour. `HEAD` logs nothing because a `HEAD`
  * transfers no bytes and a `pack_downloads` row asserting a download that did not happen is a false
  * statement in an evidentiary table with no UPDATE and no DELETE path through this role, so the
  * statement is permanent and nobody can withdraw it. Next answers `HEAD` from `GET` when no `HEAD` is
@@ -104,7 +107,9 @@ const NOT_RECORDED = "That download could not be recorded, so nothing was served
  *   "no such pack document on that tender"              — the composite foreign key. The document is
  *     real and readable and belongs to a *different* tender than the url names. This is where the
  *     (request, document) pairing is enforced now that the read takes a document id alone; see the
- *     sequencing note in `GET`.
+ *     sequencing note in `GET`. It is therefore reachable from `GET` only — `HEAD` writes no row, so
+ *     it never evaluates this refusal, which the `HEAD` docstring states as the one place the two
+ *     methods' statuses differ.
  *   "that tender has no published pack, so there is nothing to download" — the log's own policy. The
  *     url names a tender with no published pack, or none at all, while the document belongs to a
  *     tender this organisation can read.
@@ -255,12 +260,20 @@ export async function GET(
      * evidence base. So this one fetch is refused and a retry is the right thing to do, which is why
      * it is a 503.
      *
-     * AND THE CLAIM IS NARROWER THAN "A DISPUTED BID IS ARGUED FROM IT", which is what this comment
-     * used to say and is not something the code supports: `downloadersFor` has no production caller
-     * and nothing in `apps/web` reads `pack_downloads` at all. The honest sentence is that the log is
-     * an append-only record with no reader yet, kept because evidence has to exist before anybody
-     * needs it — which is still sufficient reason to refuse, and is a claim that does not depend on a
-     * surface nobody has built.
+     * AND THE LOG HAS A READER, WHICH THIS COMMENT PREVIOUSLY DENIED. It said: "`downloadersFor` has
+     * no production caller and nothing in `apps/web` reads `pack_downloads` at all." That is false.
+     * `app/app/[org]/requests/[id]/pack/page.tsx` imports `downloadersFor` at line 3, calls it at
+     * line 72 and feeds the result into the addendum control as a user-visible number. The false
+     * premise was not harmless: it was used to re-justify this 503 as protecting "an append-only
+     * record with no reader yet", and because a log with no reader can say nothing stale, nobody
+     * checked what its reader was saying — which is how the buyer's addendum control came to compute
+     * its notification scope from this table and tell a buyer no notice was owed while registered
+     * participants were owed it.
+     *
+     * The honest claim is narrower than "a disputed bid is argued from it" and wider than "nobody
+     * reads it": this log is the record of what each bidder was shown and when, it is read by the
+     * buyer's own pack page, and a silent permanent hole in it is the thing this arm refuses to
+     * create.
      *
      * Two follow-ups recorded rather than taken here: this arm is a `console.error` and ought to be
      * something an operator is paged on; and if a durable queue ever exists, "serve and enqueue the
@@ -286,9 +299,39 @@ export async function GET(
  * so every `HEAD` probe would otherwise write a permanent row claiming a download that transferred
  * nothing.
  *
- * It still resolves the session and still performs the entitlement read, because a `HEAD` must give
- * the same status and the same `Content-Length` as the `GET` it precedes, and both come from the row
- * and its bytes. A caller with no session gets the same redirect to the notice, for the same reason.
+ * It still resolves the session and still performs the entitlement read, so every refusal the
+ * *read* decides is identical to `GET`'s: no session is the same redirect, and a document id that is
+ * not a uuid, that matches nothing, or that this organisation may not read is the same single 404
+ * with the same sentence. The `Content-Length` and the filename come from the row and its bytes, so
+ * they match too.
+ *
+ * **ONE REFUSAL `HEAD` DOES NOT REACH, AND THE PARITY CLAIM IS CORRECTED RATHER THAN RESTORED.**
+ * This docstring said "a `HEAD` must give the same status and the same `Content-Length` as the `GET`
+ * it precedes", flatly, and that has been false since the (request, document) pairing moved onto the
+ * log write. `packDocumentBytes` takes a document id alone; the pairing is enforced by
+ * `pack_downloads_document_same_request`, a composite foreign key on `recordDownload`'s insert; and
+ * `HEAD` must not write a row. So:
+ *
+ *   `GET  /tender/<B>/download/<docA>` → 404.
+ *   `HEAD /tender/<B>/download/<docA>` → 200, with the real `content-length` and filename of
+ *   document A, for any participant of A, under any request segment at all.
+ *
+ * WHY THE CLAIM MOVED AND NOT THE CODE. Restoring the pairing means a second check — either a
+ * `HEAD`-only one, which is precisely the divergence the single shared `resolveSession` exists to
+ * prevent and would leave the two methods asking different questions, or a `requestId` argument on
+ * `packDocumentBytes`, which puts a copy of a rule in front of the database that already holds it
+ * and is the pattern `packages/db/src/publicPack.ts` argues against at length. Against that, the
+ * disclosure is nil: the caller is already entitled to the document, it learns nothing whatever
+ * about tender B, and the body it is refused on a `GET` is a body a `HEAD` never carries. What was
+ * actually wrong was a route whose whole docstring is an argument about making refusals
+ * indistinguishable asserting a parity it did not have, so the assertion is what changed.
+ *
+ * WHAT A CLIENT SHOULD EXPECT, said plainly because a pre-flight is the realistic caller: a `HEAD`
+ * that answers 200 means "this document exists and is yours to read", not "the `GET` after it will
+ * succeed". On a mismatched request segment the `GET` returns 404 and nothing is served or logged.
+ * Changing that is a change to `packDocumentBytes`'s signature and to the pinned call-shape
+ * assertions in `apps/web/test/publicTenderSurface.test.ts`, and it should be taken as its own
+ * decision rather than folded into a copy fix.
  *
  * The body is `null` rather than the bytes. A `HEAD` response must carry no body, and the runtime
  * strips one anyway — passing it would read and copy the file for nothing.
@@ -360,7 +403,13 @@ function seeTheNotice(requestId: string): Response {
   );
 }
 
-/** One header set for both methods, so a `HEAD` cannot drift from the `GET` it describes. */
+/**
+ * One header set for both methods, so a `HEAD`'s headers cannot drift from the `GET`'s.
+ *
+ * Headers, and not statuses. The two methods reach this function from the same read and therefore
+ * describe the same row identically; what they do not share is the cross-tender pairing, which only
+ * `recordDownload` can see and which `HEAD` deliberately never performs. See the `HEAD` docstring.
+ */
 function served(file: PackFileBytes): Record<string, string> {
   return {
     ...DOCUMENT_RESPONSE_HEADERS,

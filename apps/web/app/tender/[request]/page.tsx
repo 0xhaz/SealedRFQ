@@ -1,9 +1,12 @@
 import { Header } from "@/components/site/Header";
+import { sessionTenant } from "@/lib/v2/tenant";
 import { publicAddenda, publicPackVersions, publicTender } from "@sealedrfq/db/publicPack";
+import { getRequest } from "@sealedrfq/db/workspace";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cache } from "react";
+import { RegisterInterest } from "./RegisterInterest";
 
 export const dynamic = "force-dynamic";
 
@@ -53,6 +56,27 @@ const instant = (d: Date) => new Date(d).toISOString().replace(".000Z", "Z");
  * while the policy is the only layer. **So this page reads what the accessor returns and renders
  * it.** `test/publicTenderSurface.test.ts` fails if a filter is added here.
  *
+ * AND THE PAGE NOW CARRIES THE ACTION IT USED TO DESCRIBE, which is the one behaviour change in
+ * this file since 0032 and the reason it reads the session at all. The panel below used to tell a
+ * visitor, in bold, to "sign in to the application and register this tender from there". There was
+ * no "from there": `registerInterest` and 0029 had no caller anywhere in `apps/web`, and a signed-in
+ * supplier could not even see the tender — `visibleRequests` reads `requests` under
+ * `requests_owner_or_invited`, and that term is false for them until the row registration writes
+ * exists. So a world-readable page instructed an action the product could not perform, about the
+ * plan's own subject. `./actions.ts` is that action and `./RegisterInterest.tsx` is the control.
+ *
+ * WHAT THE SESSION IS READ FOR, AND WHAT IT IS NOT. `viewerOf` decides which of four things this
+ * panel says, and nothing else on the page changes with it: the notice, the versions and the addenda
+ * are rendered from what the three sessionless accessors returned, to everyone, exactly as before.
+ * Three of the four states need the control hidden rather than refused — a buyer looking at its own
+ * tender (the policy refuses the row and `registerInterest` says so in its own words, which are the
+ * wrong words to put in front of a button), a company already participating, and a reader with no
+ * session, who gets the same button with a different label. `getRequest` is how the first two are
+ * told apart, and it reads nothing the gate withholds: it is the buyer's and the participant's own
+ * view of a request row under `requests_owner_or_invited`, and this file renders none of it. It is
+ * not an entitlement test either — `registerInterest` and 0029/0030 decide whether the row may be
+ * written, and nothing here repeats any of their four terms.
+ *
  * "NO SUCH PUBLIC TENDER" IS A STATE, NOT AN ERROR, and it is one state covering four. A request id
  * that is not a uuid, a well-formed uuid nothing matches, a tender that exists and is invite-only,
  * and a tender that exists and has not been published all produce `null` from `publicTender` and all
@@ -67,6 +91,55 @@ const instant = (d: Date) => new Date(d).toISOString().replace(".000Z", "Z");
  * `force-dynamic` means the memo lives for one request and no longer, which is what it is for.
  */
 const tenderOnce = cache(publicTender);
+
+/**
+ * Where this reader stands in relation to this tender, which decides what the documents panel says
+ * and nothing else on the page.
+ *
+ * Four states and they are not variations of one: `stranger` has no session and is offered the
+ * button with a sign-in label; `newcomer` is signed in for an organisation that has no part in this
+ * tender, which is the one state the button is for; `participant` already has the row and needs the
+ * application rather than a button; `buyer` owns the tender, and the control must not be shown to
+ * them at all — the policy refuses their row twice over (0029's `NOT app.owns_request` and 0030's
+ * `source = 'buyer'`), so a button there would be one whose only outcome is a refusal.
+ *
+ * THE SESSION READ IS WRAPPED, FOR THE REASON THE DOWNLOAD ROUTE'S `resolveSession` IS WRAPPED.
+ * `proxy.ts`'s keyless branch serves every public route without running `clerkMiddleware`, on the
+ * promise that "a clone with no Clerk keys still serves everything that does not need an account",
+ * and Clerk's `auth()` raises when it cannot tell that `clerkMiddleware` ran. Unwrapped, this would
+ * turn the public notice — the page that promise is most about — into a 500 on such a clone.
+ * Degrading to `stranger` grants nothing: that state has no session to act with and writes no row.
+ *
+ * AND THE ROW IS THE DISCRIMINATOR RATHER THAN A RULE OF ITS OWN. `requests_owner_or_invited`
+ * admits the owning organisation and a participant and nobody else, so `null` from `getRequest` is
+ * "signed in, no part in this tender". The `org_id` comparison tells the two non-null cases apart,
+ * and it is the session's own organisation on both sides, never the url's.
+ *
+ * DO NOT OPEN THIS FUNCTION'S BODY WITH A BLOCK COMMENT, AND THIS IS A WARNING EARNED THE HARD WAY.
+ * `test/publicTenderSurface.test.ts` strips JSX comments with a pattern that reads "a brace, then a
+ * block comment, then a brace", and a `{` opening a function body followed immediately by one is
+ * indistinguishable from that: the non-greedy match runs on to the next JSX comment's closing brace
+ * anywhere later in the file and deletes everything in between, so the source those assertions read
+ * silently loses whole functions. It failed one assertion rather than all of them, which is the
+ * worst way for it to fail. Keep the prose up here and use line comments inside.
+ */
+type Viewer = "stranger" | "newcomer" | "participant" | "buyer";
+
+async function viewerOf(requestId: string): Promise<Viewer> {
+  let tenant: Awaited<ReturnType<typeof sessionTenant>>;
+  try {
+    tenant = await sessionTenant();
+  } catch (e) {
+    console.error("public notice: no session could be resolved, serving it as a stranger", e);
+    return "stranger";
+  }
+  if (tenant === null) return "stranger";
+
+  // The request row as this organisation may see it; the note above says why `null` is enough.
+  const row = await getRequest(tenant.userId, tenant.orgId, requestId);
+  if (row === null) return "newcomer";
+  return row.org_id === tenant.orgId ? "buyer" : "participant";
+}
 
 /**
  * The tab's title, and the one place a four-way absence could leak through a header instead of a
@@ -116,10 +189,17 @@ export default async function Page({ params }: { params: Promise<{ request: stri
    * indistinguishable states take the same work rather than one of them returning early. The
    * accessors answer `[]` for a tender they may not see, so nothing here depends on the order.
    */
-  const [tender, versions, addenda] = await Promise.all([
+  const [tender, versions, addenda, viewer] = await Promise.all([
     tenderOnce(requestId),
     publicPackVersions(requestId),
     publicAddenda(requestId),
+    /*
+     * The fourth read, and it is about the reader rather than about the tender. It is issued with
+     * the other three for the same reason they are issued before the tender is known to exist: it
+     * must cost the same on a miss as on a hit, or the four indistinguishable absent states stop
+     * being indistinguishable in the one dimension a caller can measure.
+     */
+    viewerOf(requestId),
   ]);
   if (!tender) notFound();
 
@@ -176,10 +256,10 @@ export default async function Page({ params }: { params: Promise<{ request: stri
           tender. Registering is what joins you to it.
           <br />
           <b>What registering records, said before you do it.</b> Your company's name goes on this
-          tender's participant list, which the buyer can see. That is the price of the documents and
-          it is not reversible from this side: a buyer running an open tender is entitled to know
-          who is pricing the work, and you are entitled to know that before you ask for the files
-          rather than after.
+          tender's participant list, which the buyer can see. That is the price of the documents, and
+          nothing here takes it back: there is no withdraw control on this page and none in the
+          application. A buyer running an open tender is entitled to know who is pricing the work,
+          and you are entitled to know that before you ask for the files rather than after.
           <br />
           <b>Read the addenda first.</b> They are on this page on purpose. An addendum is the only
           instrument that may change what is being asked, so if one has been issued, what you are
@@ -247,24 +327,60 @@ export default async function Page({ params }: { params: Promise<{ request: stri
               clarification register are served inside the application to the companies registered
               on this tender.
             </div>
+            {/*
+              WHAT THIS PARAGRAPH MAY AND MAY NOT CLAIM, because its first version claimed more than
+              the system enforces and said so to both parties.
+
+              True and enforced: there is no acceptance step, no pending state and nothing a buyer
+              can press to refuse a registration. `registerInterest` writes the row on the
+              supplier's own connection under 0029's policy, and no surface anywhere in this product
+              offers a buyer a way to decline or remove one.
+
+              NOT enforced, and the reason this no longer says "you cannot decline it":
+              `invitations_buyer_revoke` (0004) is `app.owns_request(request_id)` with no term about
+              what kind of row, so the buying organisation's own connection may DELETE a
+              self-registered participant — the provenance 0029 added so the record shows who turned
+              up is the thing such a delete destroys, and `request_invitations` has no audit trail.
+              Nothing in the application does it and no action calls a revoke, so it is raw SQL
+              today; that is a reachability fact and not a guarantee, and a page is not entitled to
+              describe a policy's silence as a promise. Whether a buyer may withdraw a published
+              public record without an instrument is one question with three faces — this row, the
+              notice's own text, and `invite_only` — and it wants one answer rather than three.
+            */}
             <div className="note">
               <b>Registration is automatic.</b> There is no acceptance step and no waiting: a
-              company that registers is a participant from that moment. The buyer does not decide
-              who may register, deliberately — a buyer who could decline registrations on an open
-              tender could exclude quietly, which is the thing open tendering exists to prevent.
-              What a buyer does instead is screen before awarding, which is a decision on the
-              record.
+              company that registers is a participant from that moment, and there is nothing in this
+              application a buyer can use to refuse one. That is deliberate — a buyer who could
+              decline registrations on an open tender could exclude quietly, which is the thing open
+              tendering exists to prevent. What a buyer does instead is screen before awarding,
+              which is a decision on the record.
             </div>
-            <div className="note">
-              <b>What you need.</b> An account, and an organisation to act for — registration
-              belongs to the company and not to the person, because the company is what bids and
-              what is held to a bid.{" "}
-              <Link className="linklike" href="/app">
-                Sign in to the application
-              </Link>{" "}
-              and register this tender from there. Identity verification is not part of this: that
-              is required to <i>bid</i> and not to read, which the design separates on purpose.
-            </div>
+            {viewer === "buyer" ? (
+              <div className="note">
+                <b>This is your own tender.</b> A buying organisation is not a participant on the
+                tender it is running, so there is nothing here to register for: its pack, its
+                clarification register and its participant list are in its own workspace.
+              </div>
+            ) : viewer === "participant" ? (
+              <div className="note">
+                <b>Your company is already a participant on this tender.</b> The documents and the
+                clarification register are served to it in{" "}
+                <Link className="linklike" href="/app">
+                  the application
+                </Link>
+                , not on this page, and there is nothing further to register.
+              </div>
+            ) : (
+              <div className="note">
+                <b>What you need.</b> An account, and an organisation to act for — registration
+                belongs to the company and not to the person, because the company is what bids and
+                what is held to a bid. Identity verification is not part of this: that is required
+                to <i>bid</i> and not to read, which the design separates on purpose.
+                <div className="field full" style={{ marginTop: 12 }}>
+                  <RegisterInterest requestId={tender.id} signedIn={viewer === "newcomer"} />
+                </div>
+              </div>
+            )}
             <div className="note">
               <b>Nothing on this page is withheld from you.</b> The version history and the addenda
               below are the same rows a registered participant reads. Everything the gate holds back

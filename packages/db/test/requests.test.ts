@@ -282,6 +282,70 @@ withDb("the notice a request carries", () => {
     expect((await getRequest(BUYER, ORG_BUYER, r.id))?.invite_only).toBe(false);
   });
 
+  /**
+   * The title's bound, which did not exist at any layer until 0033.
+   *
+   * `description` got a bound in 0028 and a sentence in `requireDescription`; `title` went onto the
+   * same world-readable page in the same plan with neither, and it is the page's `<h1>`, its
+   * `<title>` tag and its metadata. There is no `UPDATE requests SET title` in the product, so a
+   * 60,000-character heading would have been permanent.
+   */
+  it("refuses a title longer than the notice's heading can be", async () => {
+    await expect(
+      createRequest(BUYER, {
+        orgId: ORG_BUYER,
+        type: "RFQ",
+        title: "x".repeat(201),
+        description: "Bounded scope, unbounded heading — which is the defect 0033 closes.",
+        inviteOnly: false,
+      }),
+    ).rejects.toThrow(/at most 200 characters/);
+    // And the blank case through the same function, so the lower bound is not only the action's.
+    await expect(
+      createRequest(BUYER, {
+        orgId: ORG_BUYER,
+        type: "RFQ",
+        title: "   ",
+        description: "A heading nobody chose is the thing the ruling on this field was about.",
+        inviteOnly: false,
+      }),
+    ).rejects.toThrow(/needs a title/);
+  });
+
+  it("refuses the same title at the database, with the library's check out of the way", async () => {
+    /*
+     * THE MUTATION PROOF for `requests_title_states_something`. `requireTitle` is a sentence in
+     * front of the gate and not the gate, so the constraint is asked directly — and then dropped,
+     * to watch the forbidden row land. Without the second half this test would pass just as well
+     * against a database that has no constraint at all, which is the whole failure mode the
+     * two-layer arrangement invites.
+     */
+    const row = (title: string) =>
+      admin.query(
+        `INSERT INTO requests (org_id, type, title, description, invite_only)
+         VALUES ($1, 'RFQ', $2, 'A scope that satisfies 0028.', false)`,
+        [ORG_BUYER, title],
+      );
+    await expect(row("x".repeat(201))).rejects.toMatchObject({ code: "23514" });
+    await expect(row("   ")).rejects.toMatchObject({ code: "23514" });
+
+    await admin.query("ALTER TABLE requests DROP CONSTRAINT requests_title_states_something");
+    try {
+      await row("x".repeat(201));
+      const { rows } = await admin.query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM requests WHERE length(btrim(title)) > 200",
+      );
+      // The forbidden thing succeeded, so the constraint is what was refusing it.
+      expect(rows[0]?.n).toBe(1);
+    } finally {
+      await admin.query("DELETE FROM requests WHERE length(btrim(title)) > 200");
+      await admin.query(
+        `ALTER TABLE requests ADD CONSTRAINT requests_title_states_something
+           CHECK (length(btrim(title)) BETWEEN 1 AND 200)`,
+      );
+    }
+  });
+
   it("refuses a conversion that states no scope, rather than reusing the RFI's", async () => {
     /*
      * The inherited scope was the first implementation and it was wrong. The only `UPDATE requests`

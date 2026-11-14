@@ -18,6 +18,14 @@ export type RequestRow = {
   org_id: string;
   type: RequestType;
   status: RequestStatus;
+  /**
+   * The notice's heading, and since 0032 the public page's `<h1>` and `<title>`.
+   *
+   * 1–200 characters after trimming, enforced by `requireTitle` below and again by
+   * `requests_title_states_something` (0033). Bounded later than `description` and for the same
+   * reason it had to be: there is no `UPDATE requests SET title` in the product, so what lands here
+   * is permanent and world-readable.
+   */
   title: string;
   /**
    * What the buyer is actually asking for — the V1 form's "Scope / Problem statement".
@@ -34,6 +42,17 @@ export type RequestRow = {
 
 /** 0028's upper bound, kept beside the code that explains it. */
 const DESCRIPTION_MAX = 4000;
+
+/**
+ * 0033's upper bound, and smaller than `DESCRIPTION_MAX` on purpose.
+ *
+ * A scope is prose and 4000 characters is room for a real one. A title is a heading, and a heading
+ * with room for a scope in it has stopped being a heading — it is the notice's `<h1>`, its
+ * `<title>` tag and the text of `generateMetadata`'s description, and it has no UPDATE path in any
+ * surface. 200 is the number this schema already uses for a one-line human-authored string
+ * (`presentation_challenges.purpose`, 0006).
+ */
+const TITLE_MAX = 200;
 
 /**
  * Which moves are legal.
@@ -71,6 +90,30 @@ function requireDescription(raw: string): string {
 }
 
 /**
+ * 0033's CHECK, said once, in the one place that can turn a violation into a sentence.
+ *
+ * The same arrangement as `requireDescription` and for the same reason, and it is here because
+ * `title` had no bound at any layer while `description` had two. The field is the public notice's
+ * heading since 0032 and there is no `UPDATE requests SET title` anywhere in the product, so a
+ * value that lands here is permanent and world-readable — which is the argument the ruling on
+ * `title.trim() || "Untitled tender"` already made about the *blank* case and did not carry to the
+ * unbounded one.
+ *
+ * Both writers of this table go through it, as with the scope. The lower bound is restated here
+ * rather than left to the server action's `if (!title)`: an action is one caller, and this is the
+ * function a second one would reach for.
+ */
+function requireTitle(raw: string): string {
+  const title = raw.trim();
+  if (!title) throw new WorkflowError("a request needs a title; say what you are asking about");
+  if (title.length > TITLE_MAX)
+    throw new WorkflowError(
+      `a title is at most ${TITLE_MAX} characters; this one is ${title.length}. It is the heading of a public notice, and the detail belongs in the scope.`,
+    );
+  return title;
+}
+
+/**
  * `inviteOnly` is required and has no default, and that is the point of the parameter rather than a
  * detail of it.
  *
@@ -93,6 +136,7 @@ export async function createRequest(
     inviteOnly: boolean;
   },
 ): Promise<RequestRow> {
+  const title = requireTitle(input.title);
   const description = requireDescription(input.description);
 
   // The organization being created for is the one acted as, so RLS checks the membership.
@@ -100,7 +144,7 @@ export async function createRequest(
     const { rows } = await q.query<RequestRow>(
       `INSERT INTO requests (org_id, type, title, description, invite_only)
        VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-      [input.orgId, input.type, input.title, description, input.inviteOnly],
+      [input.orgId, input.type, title, description, input.inviteOnly],
     );
     // RLS refuses an insert for an organization the user is not in, so reaching here means they are.
     const row = rows[0];
@@ -198,6 +242,7 @@ export async function convertToTender(
   orgId: string,
   input: { rfiId: string; type: "RFQ" | "RFP"; title: string; description: string },
 ): Promise<{ tender: RequestRow; rfi: RequestRow }> {
+  const title = requireTitle(input.title);
   const description = requireDescription(input.description);
 
   return withTenant(userId, orgId, async (q) => {
@@ -208,7 +253,7 @@ export async function convertToTender(
     const { rows: created } = await q.query<RequestRow>(
       `INSERT INTO requests (org_id, type, title, description, parent_rfi_id, invite_only, status)
        VALUES ($1, $2, $3, $4, $5, $6, 'draft') RETURNING *`,
-      [rfi.org_id, input.type, input.title, description, rfi.id, rfi.invite_only],
+      [rfi.org_id, input.type, title, description, rfi.id, rfi.invite_only],
     );
     const { rows: closed } = await q.query<RequestRow>(
       "UPDATE requests SET status = 'converted' WHERE id = $1 RETURNING *",

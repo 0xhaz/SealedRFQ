@@ -18,15 +18,32 @@ import { PackError } from "./packs.js";
  * composite foreign key rather than a check in this file — `(request_id, ordinal)` is the natural
  * key of `pack_versions`, so the constraint holds for any statement and not only for this one.
  *
- * **The download log is the notification scope.** When an addendum issues, it must reach everyone
- * who took the documents — not everyone who was invited. Under an open tender those are different
- * sets and the second does not contain the first: a supplier who found the tender, downloaded the
- * pack and is pricing it right now may appear nowhere on the invitee list. That is what the
- * nullable `org_id` and the `anon_token` are for, and it is why `downloadersFor` returns a distinct
- * set rather than a count — the list is addressed, not measured.
+ * **THE DOWNLOAD LOG WAS THE NOTIFICATION SCOPE AND IS NOT ANY MORE — 0031 MOVED IT, AND THIS
+ * PARAGRAPH IS THE CORRECTION.** It read: "**The download log is the notification scope.** When an
+ * addendum issues, it must reach everyone who took the documents — not everyone who was invited.
+ * Under an open tender those are different sets and the second does not contain the first." That was
+ * true of the system it was written for, where a supplier could hold the documents anonymously and
+ * appear nowhere on the invitee list. 0031 served the documents only to a registered company, so the
+ * second set now *contains* the first by construction — the design's own reasoning, in its own
+ * words: "Everyone holding documents is a registered organisation with a `contact_email`, so there
+ * is no unreachable participant to design around."
  *
- * `recordDownload` is the one write in this package with no acting user, because the public pack
- * route serves somebody who may have no account. 0025's INSERT policy carries the consequences and
+ * So the scope is `request_invitations` — the table registration writes to and
+ * `app.invited_to_request` tests — and the log is **evidence of which file a bidder took and when**,
+ * which is narrower and still worth having. The nullable `org_id` and the `anon_token` are what that
+ * older model needed; they are still in the schema and nothing writes a token any more.
+ * `downloadersFor` returns an addressed set rather than a count because that is still the useful
+ * shape, but the buyer's addendum control reads the *participant* count for its scope and this list
+ * only for how many of those have actually fetched something. It was reading the length of this list
+ * as the scope, which is how a buyer came to be told "there is no direct notice owed" on a tender
+ * with registered participants; the module said so first and the surface believed it.
+ *
+ * `recordDownload` is the one write in this package with no acting user. It was written that way
+ * because the public pack route served somebody who may have had no account — which 0031 ended: the
+ * route resolves a session, the read is entitled through `pack_documents_owner_or_invited`, and the
+ * row always names an organisation. The signature keeps its shape because the *table* still admits
+ * both forms and because its INSERT policy still cannot authenticate its author; what changed is
+ * that no caller exercises the tokenless form. 0025's INSERT policy carries the consequences and
  * the alternatives that were rejected; the short version is that `org_id` on a download row is this
  * application's claim and not the database's finding, and the mitigation is that nothing on that
  * table can be read, altered or removed through this role — only added, and only against a pack
@@ -35,16 +52,21 @@ import { PackError } from "./packs.js";
  * Which is also the cost, because it is the same missing policy read the other way round: a forged
  * downloader is **permanent**. Nobody can take it out through this role — not the buyer whose
  * tender it is — so a rival padded into this list appears, in the buyer's own view and for good, to
- * hold documents it never took, inside the record that decides who an addendum must reach. The
- * answer to that is rate limiting the route, not an UPDATE path here: a buyer that could prune this
- * log could shrink the set an addendum had to reach and then say it had reached everyone.
+ * hold documents it never took. That was once a forgery inside the record of who an addendum had to
+ * reach, which is what made it serious; it is now a forgery inside the record of what a bidder was
+ * shown, which is less and is not nothing. It is also much harder to reach: a row needs a session
+ * whose organisation the pack policy admits, so the forger has to be a participant already and can
+ * only forge itself. The answer is still rate limiting the route rather than an UPDATE path here.
  *
  * Two things in this file exist to keep that log honest in the other direction, both added by 0027
- * and both documented where they are: `token_presented`, so a buyer can tell an addressee that came
- * back from one that fetched once, with **every** download still logged; and `relatedToRequest`,
- * which is why a signed-in visitor with no part in the tender is logged as a token rather than as
- * its organisation. Neither narrows the notification scope, which is the one thing this table may
- * not lose.
+ * and both documented where they are: `token_presented`, so a buyer could tell an addressee that
+ * came back from one that fetched once, with **every** download still logged; and
+ * `relatedToRequest`, which is why a signed-in visitor with no part in the tender was logged as a
+ * token rather than as its organisation. Both belong to the anonymous model and neither has a
+ * caller since 0031 — `token_presented` is null on every row this route can now write, and
+ * `relatedToRequest` was removed from the route because the read's own policy asks the two terms it
+ * asked. They are described in the past tense on purpose; retiring them is a separate decision from
+ * the behaviour change and is not taken here.
  */
 
 /** A uuid, so a malformed id asks about something that cannot exist rather than raising a cast error. */
@@ -189,11 +211,23 @@ export async function acknowledgedOrdinal(
 /**
  * Record that somebody took one file of a published pack.
  *
- * No acting user, and that is the point rather than an omission: this is called by the public pack
- * route, which serves a supplier who may have no account — the spec is explicit that a regime
- * forbidding a registration wall widens the audience to anyone, and that identifying yourself is
- * optional and buys direct notice of addenda. So the row carries either the organisation the route
- * knows from a session, or an opaque token from a cookie, and never both.
+ * No acting user, and that is now a property of the *table* rather than of the caller.
+ *
+ * THE SPEC PARAGRAPH THIS USED TO CITE IS SUPERSEDED, AND IT WAS CITED AS LIVE AUTHORITY. It read:
+ * "this is called by the public pack route, which serves a supplier who may have no account — the
+ * spec is explicit that a regime forbidding a registration wall widens the audience to anyone, and
+ * that identifying yourself is optional and buys direct notice of addenda." The supplier
+ * participation design replaces that in as many words: "the documents themselves, and the
+ * clarification register, require a registered company", and it names "the anonymous-download model
+ * that is currently built" as the thing it supersedes. Identifying yourself is no longer optional
+ * and no longer buys notice; it is the gate, and notice follows from the participant row rather than
+ * from a download.
+ *
+ * So the caller is the download route, which resolves a session and is refused bytes without one.
+ * The row carries either the organisation the route knows from a session, or an opaque token from a
+ * cookie, and never both — and nothing writes a token any more. The signature keeps both forms
+ * because 0025's CHECK admits both and this function is not the place to narrow a column; what is
+ * gone is the caller that needed the second.
  *
  * Because there is no user there is no `app.active_org()`, so this is the first write in the schema
  * whose INSERT policy cannot authenticate its author. 0025 states what that permits in full. The
@@ -209,14 +243,13 @@ export async function acknowledgedOrdinal(
  * that runs on every download and a second layer in front of a rule that is already enforced where
  * it has to be.
  *
- * May this be called for an unpublished pack? **No**, by the policy, and the cost is stated rather
- * than hidden: an invited supplier who reads a draft document before publication is not logged, so
- * it will not be in the notification scope of an addendum issued later unless it returns to the
- * published pack page. That is acceptable because the public page — the only thing that calls this
- * — exists only after publication, and because an addendum amends a root that a pre-publication
- * reader was never shown. Logging a draft download instead would mean an unauthenticated caller
- * could put rows into the download log of a tender nobody has published, which is a fabrication
- * about a private draft and a worse trade.
+ * May this be called for an unpublished pack? **No**, by the policy, and the cost is smaller than
+ * it was: an invited supplier who reads a draft document before publication is not logged, so the
+ * log does not record that they saw it. It is no longer a gap in the *notification* scope — that is
+ * the participant row, which exists whether anything was downloaded or not — but it is still a gap
+ * in the evidence of what was shown. Logging a draft download instead would let a caller put rows
+ * into the download log of a tender nobody has published, which is a fabrication about a private
+ * draft and a worse trade.
  *
  * And a download against a tender that does not exist? **Refused**, with the same sentence as a
  * tender whose pack is not published, because the caller may be a stranger and must not learn which
@@ -307,11 +340,17 @@ export async function recordDownload(input: {
 }
 
 /**
- * Who took this tender's documents, deduplicated: the set an addendum must reach.
+ * Who took this tender's documents, deduplicated.
+ *
+ * It said "the set an addendum must reach", and since 0031 that set is the participant list rather
+ * than this one. Every company that can take a document is already a `request_invitations` row, so
+ * this is a subset of the scope and not the scope — the buyer's addendum control reads
+ * `invited_count` for who must be told and this list for how many of them have actually fetched
+ * something. It is still the only answer to "what was this bidder shown, and when".
  *
  * Deduplicated in the reading and not in the writing. The table keeps every fetch, because "when
  * did they take it?" is a different question and the log is the only place it can be answered; this
- * is a notification list, so a supplier who took three files is one addressee.
+ * is a list of companies, so a supplier who took three files appears once.
  *
  * The buyer and nobody else, by the SELECT policy. A bidder gets an empty list — not even its own
  * row, because a policy decides rows and "my download" and "a rival's download" are the same shape
@@ -327,17 +366,19 @@ export async function recordDownload(input: {
  * question was asked, the buyer can name the asker by elimination. More generally, a small
  * downloader set narrows the asker to that set.
  *
- * It is not fixable from either side. Removing or coarsening this list would destroy the addendum
- * notification scope the spec requires, which is the one thing the table exists for; withholding
- * the question count would make the register useless. The asker's anonymity was always a property
+ * It is not fixable from either side. Removing or coarsening this list would destroy the record of
+ * what each bidder was shown, which is the thing the table exists for now that the notification
+ * scope has moved; withholding the question count would make the register useless. And the
+ * elimination channel does not close with the move — the participant list is at least as small and
+ * is also the buyer's to read. The asker's anonymity was always a property
  * that degrades as the candidate set shrinks — with two bidders it is weak however it is stored —
  * and no schema can hold it on a tender with one participant. So it is written down here, and the
  * mitigation if it ever matters is procedural rather than technical: a tender with one downloader
  * has no competition to protect.
  *
- * **Do not narrow this list to address it.** A buyer that cannot see who took the documents cannot
- * notify them, and an addendum that does not reach a bidder is the failure every regime surveyed
- * treats as fatal to the procurement.
+ * **Do not narrow this list to address it.** A buyer that cannot see what each bidder was shown
+ * cannot argue afterwards that a bid was priced against the pack it cites, and a buyer that cannot
+ * see which participants have the documents is reading its own notification duty blind.
  */
 export async function downloadersFor(
   userId: string,

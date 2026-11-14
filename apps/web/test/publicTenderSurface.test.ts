@@ -274,6 +274,20 @@ describe("the public tender surface restates no entitlement rule", () => {
    * a renderer and the escaping is inherited from React rather than observed. Closing both means a
    * renderer in this suite, which is a dependency decision for the whole suite rather than a line in
    * a test, and it is recorded in this task's report as such.
+   *
+   * AND THE GAP IS WIDER THAN `tender.description`, WHICH THIS PARAGRAPH USED TO IMPLY BY NAMING
+   * ONLY IT. The usage assertions below key on the identifier `tender.description`, so they say
+   * nothing at all about the other two buyer-authored world-readable free-text fields rendered on
+   * this same page from the same provenance with the same absence of a sanitiser: **`a.summary`**,
+   * each addendum's prose, and **`tender.title`**, which is also the `<h1>`, the `<title>` tag and
+   * the text of `generateMetadata`'s description. For those two, layer 1 does not apply, layer 2
+   * (the attribute-axis ban) covers them exactly as well as it covers the description because it
+   * keys on nothing, and layer 3's sink list covers them for the named sinks. So the route that is
+   * open for the description is open for them, and the route that is closed is closed for all
+   * three — the asymmetry is in what the *identifier-keyed* assertions can see, not in the hazard.
+   * No assertion is added here for them: an identifier-keyed assertion per field is more of the
+   * layer the branch's own review found to be the wrong layer, and the right answer is the renderer
+   * decision above.
    */
   it("uses the description exactly once, as a text node, and names no HTML sink", () => {
     // Stripper self-check, not a behaviour assertion: the page argues this rule in its own comments,

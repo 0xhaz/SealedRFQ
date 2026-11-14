@@ -211,8 +211,12 @@ export default async function Page({
                     <b>The pack's address goes on chain too.</b>{" "}
                     <span className="mono-sm">{pack.address.uri}</span> — an absolute url, because
                     whoever reads it off the chain has no idea which host this application runs on.
-                    It serves the documents, the addenda and the disclosed clarification register to
-                    anyone, with no account.
+                    It serves this tender's <b>notice</b> to anyone with no account: what you are
+                    asking for, the published version history with its manifest roots and closing
+                    dates, and every addendum's number and summary. It does <b>not</b> serve the
+                    documents or the clarification register — since migration 0031 those are served
+                    to the companies registered on this tender, and the page tells a reader with no
+                    account how to become one.
                   </>
                 ) : pack.address.absent === "invite-only" ? (
                   <>
