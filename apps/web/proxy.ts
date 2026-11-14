@@ -15,13 +15,22 @@ import { type NextFetchEvent, type NextRequest, NextResponse } from "next/server
  * straight to `/audit/{id}`. Requiring an account to check a decision would be the end of the
  * claim, not a tightening of it.
  *
- * The published pack is public because the spec requires it to be: "a regime that forbids a
- * registration wall widens it to anyone — which is why the store does not assume an account exists."
- * Everything it reaches is served by the six sessionless accessors in `@sealedrfq/db/publicPack`,
- * whose transactions run with no session at all, so what they return is only what migration 0026's
- * public policies admit — a published tender that is not invite-only, and for the clarification
- * register only the answers that were disclosed. The entries make the path *reachable*; they decide
- * nothing about what is served there.
+ * The tender's *notice* is public, and after migration 0031 that is all of `/tender` that is: the
+ * supplier participation design decides "A public notice, a gated pack", so the request's own facts,
+ * its published version history and its addenda are served with no account, while the documents and
+ * the clarification register require a registered company. What the notice reaches is served by the
+ * three sessionless accessors in `@sealedrfq/db/publicPack`, whose transactions run with no session
+ * at all, so what they return is only what 0026's two surviving public policies admit — a published
+ * tender that is not invite-only. The entries make the path *reachable*; they decide nothing about
+ * what is served there.
+ *
+ * AND THE DOWNLOAD ROUTE UNDER IT STAYS PUBLIC ALTHOUGH IT NOW SERVES NOBODY WITHOUT A SESSION,
+ * which looks backwards and is the point. `auth.protect()` would redirect a reader with no account
+ * to a sign-in page, which assumes they have one and drops the tender they were looking at; the
+ * route instead answers `303` to that tender's own notice, which is the page that can tell them that
+ * the pack needs a registered company and how to register. A refusal that explains itself has to be
+ * written by the surface that knows what was asked for, so the matcher leaves it reachable and the
+ * route decides. A 404 there would also be a lie — the tender exists and its notice answers 200.
  *
  * TWO ENTRIES AND NOT `/tender(.*)`, which is a departure from the `/audit(.*)` house style above
  * and is deliberate. These patterns are prefixes, not segments: `/audit(.*)` publishes `/auditfoo`
@@ -41,11 +50,15 @@ import { type NextFetchEvent, type NextRequest, NextResponse } from "next/server
  * next to be public by accident instead of by decision.
  *
  * `/robots.txt` is public because a `robots.txt` behind a sign-in redirect is not a `robots.txt`.
- * It is needed *because* of the entries above: `app/robots.ts` disallows `/tender/`, which is the
- * only one of the three crawl controls that prevents a fetch rather than an indexing — and a fetch
- * of a pack download url writes a permanent, unremovable row into the buyer's addendum notification
- * scope. The `config.matcher` at the bottom of this file skips paths by file extension and `.txt` is
- * not among them, so without this entry Clerk would protect the file.
+ * It was needed *because* of the entries above: `app/robots.ts` disallows `/tender/`, which was the
+ * only one of the three crawl controls that prevented a fetch rather than an indexing — and a fetch
+ * of a pack download url wrote a permanent, unremovable row into the buyer's addendum notification
+ * scope. 0031 removed the download links from the public notice, so there is no longer a url there
+ * for a crawler to follow and no row it can forge; the `Disallow` and this entry both outlive their
+ * reason, and whether an openly advertised tender should be discoverable at all is the product
+ * decision 0026 deferred by name. Neither is removed here. The `config.matcher` at the bottom of
+ * this file skips paths by file extension and `.txt` is not among them, so while `app/robots.ts`
+ * exists this entry is what keeps Clerk from protecting it.
  */
 const isPublicRoute = createRouteMatcher([
   "/",

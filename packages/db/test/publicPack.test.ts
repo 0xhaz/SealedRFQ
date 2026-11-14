@@ -15,8 +15,15 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
  * the only one anything here may read. One is **invite-only and published**, which is every tender
  * in this database today, because `invite_only` defaults to true. One is **openly advertised and
  * unpublished**, a buyer's private working draft. The negative tests are the point of the file: a
- * public read of the second or the third must return *zero rows* from every table, and a public
- * read of the first must return zero rows for an answer the buyer has not disclosed.
+ * public read of the second or the third must return *zero rows* from every table.
+ *
+ * AND SINCE 0031, WHAT "EVERY TABLE" MEANS IS NARROWER THAN THIS FILE ONCE ASSUMED. The documents
+ * and the clarification register moved behind registration, so 0026's four public terms are two:
+ * `pack_versions_public_pack` and `addenda_public_pack` survive, `pack_documents_public_pack` and
+ * `clarifications_public_pack` are gone, and the sessionless accessors over those two tables are
+ * gone with them. The block at the bottom of this file — "the documents and the register move behind
+ * registration" — is that rule and its mutation proof; everything above it is the notice, which did
+ * not change.
  *
  * Seeding and every negative assertion about a *row* go through the privileged pool, for the reason
  * `packs.test.ts` and `packAccess.test.ts` both give: asserting "it was not written" through the
@@ -32,18 +39,11 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 // Set before the module loads: blobStore() memoises its directory as process configuration.
 process.env.DOCUMENT_DIR = mkdtempSync(join(tmpdir(), "public-pack-"));
 
-const {
-  publicAddenda,
-  publicClarifications,
-  publicPackDocumentBytes,
-  publicPackDocuments,
-  publicPackVersions,
-  publicTender,
-} = await import("../src/publicPack.js");
-const { PackError, addendaFor, effectivePackDocuments, packVersions } = await import(
-  "../src/packs.js"
-);
+const { publicAddenda, publicPackVersions, publicTender } = await import("../src/publicPack.js");
+const { PackError, addendaFor, effectivePackDocuments, packDocumentBytes, packVersions } =
+  await import("../src/packs.js");
 const { clarificationsFor } = await import("../src/packClarifications.js");
+const { registerInterest } = await import("../src/participation.js");
 const { visibleRequests } = await import("../src/workspace.js");
 const { blobStore } = await import("../src/blobStore.js");
 const { pool, withTenant } = await import("../src/index.js");
@@ -247,29 +247,46 @@ const seeded = async (request: string) => {
 };
 
 /**
- * The five sessionless reads of one tender, as one value per table.
+ * The sessionless reads of one tender, as one value per table.
  *
- * Each table gets its own `it` below rather than five assertions in one, and that is the fix for a
- * review finding: five `expect`s in a row stop at the first failure, so a transcript of the
- * invite-only case could only ever report `publicTender` and said nothing about `publicAddenda` or
- * `publicClarifications`. Named per table so a regression names the table that regressed.
+ * Each table gets its own `it` below rather than three assertions in one, and that is the fix for a
+ * review finding: three `expect`s in a row stop at the first failure, so a transcript of the
+ * invite-only case could only ever report `publicTender` and said nothing about `publicAddenda`.
+ * Named per table so a regression names the table that regressed.
  */
 const PUBLIC_READS: Array<[string, (request: string) => Promise<unknown>]> = [
   ["requests", async (r) => await publicTender(r)],
-  ["pack_documents", async (r) => await publicPackDocuments(r)],
   ["pack_versions", async (r) => await publicPackVersions(r)],
   ["addenda", async (r) => await publicAddenda(r)],
-  ["clarifications", async (r) => await publicClarifications(r)],
 ];
 
 /** What each of those reads returns when the tender is not one a stranger may read. */
 const NOTHING: Record<string, unknown> = {
   requests: null,
-  pack_documents: [],
   pack_versions: [],
   addenda: [],
-  clarifications: [],
 };
+
+/**
+ * The two tables a reader with no account may not reach at all, as raw statements.
+ *
+ * `PUBLIC_READS` above is a list of accessors and there are no accessors for these two any more, so
+ * the gated tables are asserted as SQL under `withTenant(null, null)` instead — which is also the
+ * stronger form, because it is the statement somebody writes next year without reading 0031. The
+ * columns are named rather than `*` for the reason the grant tripwire below gives: `SELECT *` needs
+ * the privilege on every column, so it fails on a column added *without* a grant — the safe change —
+ * and passes on one added *with* one.
+ */
+const GATED_READS: Array<[string, string]> = [
+  [
+    "pack_documents",
+    "SELECT id, request_id, filename, content_sha256 FROM pack_documents WHERE request_id = $1",
+  ],
+  [
+    "clarifications",
+    "SELECT id, question, answer, published_at FROM clarifications WHERE request_id = $1",
+  ],
+];
 
 withDb("what a reader with no account sees of an openly advertised, published tender", () => {
   it("serves the tender's public facts", async () => {
@@ -279,18 +296,6 @@ withDb("what a reader with no account sees of an openly advertised, published te
       type: "RFQ",
       status: "open",
     });
-  });
-
-  /**
-   * The effective set, and the *same* effective set the buyer is shown. Both readers run
-   * `effectiveDocumentsOf`, because publication hashes this set: two statements that could drift
-   * would leave the manifest root committing to a set that is not the one the public page shows.
-   * `terms-v1.pdf` is absent from both because `terms-v2.pdf` supersedes it.
-   */
-  it("serves the effective documents, and the same ones the buyer sees", async () => {
-    const mine = await publicPackDocuments(OPEN);
-    expect(mine.map((d) => d.filename)).toEqual(["spec.pdf", "terms-v2.pdf"]);
-    expect(mine).toEqual(await effectivePackDocuments(BUYER, ORG, OPEN));
   });
 
   it("serves the version history with its roots and deadlines", async () => {
@@ -313,31 +318,39 @@ withDb("what a reader with no account sees of an openly advertised, published te
     expect(await publicAddenda(OPEN)).toEqual(await addendaFor(BUYER, ORG, OPEN));
   });
 
-  it("serves the bytes of a document, under the media type that was published", async () => {
-    const file = await publicPackDocumentBytes(OPEN, DOC_SPEC);
-    expect(file.filename).toBe("spec.pdf");
-    expect(file.mediaType).toBe("application/pdf");
-    expect(file.bytes.equals(SPEC_BYTES)).toBe(true);
+  /**
+   * And the documents are NOT part of it, which is 0031. Asserted here, inside the block about what
+   * an openly advertised published tender serves to a stranger, because this is the block a reader
+   * goes to for that question — the mutation proof is at the bottom of the file.
+   */
+  it("serves no document and no answer, on the one tender it serves everything else of", async () => {
+    for (const [table, sql] of GATED_READS) {
+      const rows = await withTenant(null, null, (q) => q.query(sql, [OPEN]));
+      expect({ table, rows: rows.rowCount }).toEqual({ table, rows: 0 });
+    }
   });
 });
 
-withDb("the disclosed register, and the answer that is not disclosed", () => {
-  /**
-   * The one test in this file that would be worth writing even if nothing else were: an undisclosed
-   * answer is the buyer's private reply to one bidder, and the three-state register exists to stop
-   * it reaching anybody before it reaches everybody.
-   */
-  it("serves the disclosed answer and not the undisclosed one", async () => {
-    const register = await publicClarifications(OPEN);
-    // The answers as *text*, asserted first and deliberately: the thing to prove is not that one
-    // row came back but that a particular sentence did not, and a failure of this assertion prints
-    // the undisclosed answer it served. The id comparison below would fail first and print ids.
-    expect(register.map((e) => e.answer)).toEqual([DISCLOSED_ANSWER]);
-    // And absent from the whole reply, so an undisclosed answer arriving through some other field
-    // is a failure too.
-    expect(JSON.stringify(register)).not.toContain(UNDISCLOSED_ANSWER);
-    expect(register.map((e) => e.id)).toEqual([C_DISCLOSED]);
-    // And the rows are there, read with privilege, so the absences above are the policy's doing.
+/**
+ * The register, which is now a conversation among participants.
+ *
+ * 0026 served the *disclosed* entries to a reader with no account and withheld the undisclosed ones,
+ * and this block used to be the proof of the second half. 0031 withdraws the whole table from that
+ * audience — "a public Q&A about documents nobody public can read is incoherent" — so what is left
+ * to prove here is that *neither* kind reaches a stranger, and that the three-state rule still holds
+ * exactly as it did for the readers who remain.
+ *
+ * The answers are matched as **text** rather than by row count, and that is deliberate: the thing to
+ * prove is not that nothing came back but that a particular sentence did not, and a failure prints
+ * the sentence it served.
+ */
+withDb("the register reaches participants and not the public", () => {
+  it("serves neither the disclosed answer nor the undisclosed one to a reader with no account", async () => {
+    const register = await withTenant(null, null, (q) => q.query(GATED_READS[1][1], [OPEN]));
+    expect(register.rows).toEqual([]);
+    expect(JSON.stringify(register.rows)).not.toContain(DISCLOSED_ANSWER);
+    expect(JSON.stringify(register.rows)).not.toContain(UNDISCLOSED_ANSWER);
+    // And the rows are there, read with privilege, so the absence is the gate's doing.
     const all = await admin.query(
       "SELECT count(*) AS n FROM clarifications WHERE request_id = $1",
       [OPEN],
@@ -346,14 +359,21 @@ withDb("the disclosed register, and the answer that is not disclosed", () => {
   });
 
   /**
-   * The question with no answer yet is withheld too, and that is the same term doing it: a question
-   * nobody has answered is undisclosed by definition. Worth its own assertion because a reader of
-   * the policy could reasonably expect "the questions are public and the answers are not".
+   * The disclosure rule, still per answer and now for the audience that has one. A registered
+   * supplier reads the disclosed answer and not the buyer's private working reply — which is 0024's
+   * `published_at IS NOT NULL` in `clarifications_owner_or_disclosed`, the term that survived 0031
+   * because it is the term that still has readers to protect from each other.
    */
-  it("withholds a question that has not been answered at all", async () => {
-    const ids = (await publicClarifications(OPEN)).map((e) => e.id);
-    expect(ids).not.toContain(C_ASKED);
-    expect(ids).not.toContain(C_UNDISCLOSED);
+  it("serves a registered supplier the disclosed answer and not the undisclosed one", async () => {
+    await registerInterest(STRANGER, STRANGER_ORG, OPEN);
+    const register = await clarificationsFor(STRANGER, STRANGER_ORG, OPEN);
+    // One entry, not three: 0024 withholds an answered-but-undisclosed entry and an unanswered one
+    // from every bidder, including the one that asked, because an answer in one bidder's hands
+    // before the others is the unequal advantage the three-state register exists to prevent. The
+    // buyer's own view, two tests down, is the one that shows all three.
+    expect(register.map((e) => e.answer)).toEqual([DISCLOSED_ANSWER]);
+    expect(JSON.stringify(register)).not.toContain(UNDISCLOSED_ANSWER);
+    expect(register.map((e) => e.id)).toEqual([C_DISCLOSED]);
   });
 
   /** The buyer still sees all three, including its own working answer. */
@@ -385,9 +405,16 @@ withDb("an invite-only tender is invisible to a reader with no account", () => {
     });
   }
 
-  it("refuses the bytes of its documents", async () => {
-    await expect(publicPackDocumentBytes(SHUT, DOC_SHUT)).rejects.toThrow(PackError);
-  });
+  for (const [table, sql] of GATED_READS) {
+    it(`returns nothing from ${table} either, which is now two refusals and not one`, async () => {
+      // Both terms refuse this: it is invite-only, so `app.pack_is_public` is false, and since 0031
+      // there is no public term on this table for the function to be consulted by. Asserted anyway,
+      // because "the public policy is gone" and "this tender would not satisfy it" are different
+      // claims and a reader of either one alone could restore the policy believing it safe.
+      const rows = await withTenant(null, null, (q) => q.query(sql, [SHUT]));
+      expect({ table, rows: rows.rowCount }).toEqual({ table, rows: 0 });
+    });
+  }
 
   /** Its invited supplier reads it exactly as before. The public term adds an audience, not a rule. */
   it("is still readable by the supplier it invited", async () => {
@@ -421,109 +448,50 @@ withDb("an unpublished tender is invisible to a reader with no account", () => {
     });
   }
 
-  it("refuses the bytes of its documents", async () => {
-    await expect(publicPackDocumentBytes(DRAFT, DOC_DRAFT)).rejects.toThrow(PackError);
-  });
-
   /**
-   * Its disclosed clarification is withheld as well, which is the part a reader of the register's
-   * own policy would not predict: 0024's term is about the *answer's* state, and this is the pack's.
-   * A register disclosed before publication is a conversation about a tender nobody has been shown.
+   * Its documents and its disclosed clarification are withheld as well, and after 0031 that is a
+   * weaker claim than it was — there is no public term on either table for an unpublished tender to
+   * fail. It stays because the assertion is about what a stranger receives and not about which rule
+   * produced it, and because `DRAFT_ANSWER` is distinctive text: a run where it appears is a leak
+   * whatever opened the hole.
    */
-  it("withholds even an answer it has disclosed", async () => {
-    expect(JSON.stringify(await publicClarifications(DRAFT))).not.toContain(DRAFT_ANSWER);
+  it("withholds its documents and even an answer it has disclosed", async () => {
+    for (const [table, sql] of GATED_READS) {
+      const rows = await withTenant(null, null, (q) => q.query(sql, [DRAFT]));
+      expect({ table, rows: rows.rowCount }).toEqual({ table, rows: 0 });
+      expect(JSON.stringify(rows.rows)).not.toContain(DRAFT_ANSWER);
+    }
   });
 });
 
-withDb("the download of one document of one tender", () => {
+withDb("an id that is not an id", () => {
   /**
-   * Both ids in the WHERE clause, and this is what they are for. The public route serves
-   * `/tender/<request>/download/<document>` and then logs the download against `<request>`: a
-   * document of another tender served under this url would be logged against the wrong buyer's
-   * tender — permanently, because `pack_downloads` has no DELETE policy — or refused by the
-   * composite foreign key *after* the bytes had been served, leaving a download outside the
-   * notification scope an addendum has to reach.
-   */
-  it("refuses a document that belongs to another openly advertised tender", async () => {
-    /*
-     * `OPEN_TWO` and not `SHUT`, and the difference is the whole value of this test. A document of
-     * the invite-only or the unpublished tender is hidden by `app.pack_is_public` whatever the
-     * query says, so an assertion against one of those passes with the `request_id` term deleted —
-     * which it did, until this fixture existed. Both tenders here are openly advertised and
-     * published, so the pairing against `pack_documents_id_request` is the only thing left.
-     */
-    /*
-     * The outcome is captured rather than asserted with `rejects`, for the reason the issuer test
-     * gives: a run with the term deleted then prints the file it served — name and bytes — instead
-     * of printing that a promise resolved. Both documents have real stored bytes, so there is no
-     * storage fault standing in front of the rule either.
-     */
-    const served = (request: string, document: string) =>
-      publicPackDocumentBytes(request, document).then(
-        (f) => ({ filename: f.filename, bytes: f.bytes.toString() }),
-        (e: Error) => ({ refused: e.message }),
-      );
-    expect(await served(OPEN, DOC_TWO)).toEqual({ refused: "no such pack document" });
-    expect(await served(OPEN_TWO, DOC_SPEC)).toEqual({ refused: "no such pack document" });
-    // Each under its own tender, to a reader with no account, bytes and all.
-    expect(await served(OPEN_TWO, DOC_TWO)).toEqual({
-      filename: "pallets.pdf",
-      bytes: TWO_BYTES.toString(),
-    });
-    // And the pair really is wrong rather than the document missing: each is served under its own
-    // tender, to a reader with no account.
-    expect((await publicPackDocuments(OPEN_TWO)).map((d) => d.id)).toEqual([DOC_TWO]);
-    expect((await publicPackDocuments(OPEN)).map((d) => d.id)).toContain(DOC_SPEC);
-    // The hidden tenders are refused too, and for a different reason: the policy, not the pairing.
-    await expect(publicPackDocumentBytes(OPEN, DOC_SHUT)).rejects.toThrow("no such pack document");
-    await expect(publicPackDocumentBytes(OPEN, DOC_DRAFT)).rejects.toThrow("no such pack document");
-  });
-
-  /**
-   * A superseded document stays downloadable: the property the whole binding rests on, and the
-   * spec's own fourth testing bullet.
+   * What was here before 0031: the (request, document) pairing, the superseded download, and one
+   * sentence for every unservable id — all three properties of `publicPackDocumentBytes`, which the
+   * documents moving behind registration removed. None of the three was dropped; each moved to the
+   * audience that now has it, and this note says where, because "that test disappeared" is the
+   * thing a reviewer of this diff will want an answer to.
    *
-   * ASSERTED AS BYTES, which is the difference from what this test used to do. It previously
-   * asserted that the refusal was the *storage* one rather than a permission one — true, and it
-   * only ever proved that the row was found. The property is that the file is still *served*, and
-   * `terms-v1.pdf` is not in the effective set, carries no version's root, and appears on no page:
-   * the only way to it is its own link. So the bytes are stored by the fixture now and the
-   * assertion is that they come back, to a reader with no account, byte for byte.
+   *   THE PAIRING is `pack_documents_id_request`, which the sessionless reader checked in its own
+   *   WHERE clause so that tender A's document could not be served under tender B's url and logged
+   *   against B. `packDocumentBytes` takes a document id alone, so the pair is now checked by
+   *   `pack_downloads_document_same_request` — a composite foreign key on the *log write*, which
+   *   the download route performs before it serves any bytes.
+   *   `test/packAccess.test.ts` ("refuses a download of a document that belongs to another tender")
+   *   is where that is proved, and `apps/web/test/publicTenderSurface.test.ts` holds the route's
+   *   read-then-log-then-serve order that makes it reachable before the bytes.
    *
-   * The first line is half the assertion and not a preamble: the document has to be absent from the
-   * list and present at its link. A run where it is served *and* listed would mean supersession had
-   * stopped working, and would pass a bytes-only test.
+   *   THE SUPERSEDED DOWNLOAD is in the registration block at the bottom of this file, asserted as
+   *   bytes for the registered reader, and in `test/packs.test.ts` for the buyer.
+   *
+   *   ONE SENTENCE FOR EVERY UNSERVABLE ID is now the download route's, not an accessor's:
+   *   `packDocumentBytes` refuses a malformed id and an unknown-or-forbidden one with two
+   *   sentences, and the route maps both — and the log's cross-tender refusal — onto one 404.
    */
-  it("serves a superseded document to a reader with no account", async () => {
-    expect((await publicPackDocuments(OPEN)).map((d) => d.id)).not.toContain(DOC_OLD);
-    const served = await publicPackDocumentBytes(OPEN, DOC_OLD);
-    expect({ filename: served.filename, bytes: served.bytes.toString() }).toEqual({
-      filename: "terms-v1.pdf",
-      bytes: OLD_BYTES.toString(),
-    });
-  });
-
-  it("says one thing for every id it cannot serve", async () => {
-    // Thunks and not promises: five promises created at once are five rejections in flight, and
-    // node reports the ones awaited last as unhandled before the loop reaches them.
-    const refusals = [
-      () => publicPackDocumentBytes(OPEN, "not-a-uuid"),
-      () => publicPackDocumentBytes("not-a-uuid", DOC_SPEC),
-      () => publicPackDocumentBytes(OPEN, "cccccccc-0000-0000-0000-00000000ffff"),
-      () => publicPackDocumentBytes(SHUT, DOC_SHUT),
-      () => publicPackDocumentBytes(DRAFT, DOC_DRAFT),
-    ];
-    for (const refusal of refusals) {
-      await expect(refusal()).rejects.toThrow("no such pack document");
-    }
-  });
-
   it("returns nothing for a request id that is not an id", async () => {
     expect(await publicTender("not-a-uuid")).toBeNull();
-    expect(await publicPackDocuments("not-a-uuid")).toEqual([]);
     expect(await publicPackVersions("not-a-uuid")).toEqual([]);
     expect(await publicAddenda("not-a-uuid")).toEqual([]);
-    expect(await publicClarifications("not-a-uuid")).toEqual([]);
   });
 });
 
@@ -560,9 +528,12 @@ withDb("a cancelled tender's published pack is still served", () => {
     });
   });
 
-  it("serves its documents and its version", async () => {
-    expect((await publicPackDocuments(CANCELLED)).map((d) => d.filename)).toEqual(["chilled.pdf"]);
+  it("serves its version, and withholds its documents as every tender now does", async () => {
     expect((await publicPackVersions(CANCELLED)).map((v) => v.ordinal)).toEqual([1]);
+    const docs = await withTenant(null, null, (q) => q.query(GATED_READS[0][1], [CANCELLED]));
+    expect(docs.rowCount).toBe(0);
+    // And the document is there to be withheld, read with privilege.
+    expect(await seeded(CANCELLED)).toMatchObject({ documents: 1 });
   });
 
   /**
@@ -609,7 +580,7 @@ withDb("the policies and the grants, not the accessors", () => {
    * asserting one thing: the policy decides rows. The column surface is the next test, which is
    * written against the catalog because that is where a grant lives.
    */
-  it("admits every pack table's rows for the open tender and none for the invite-only one", async () => {
+  it("admits the notice tables' rows for the open tender and nothing else, for anybody", async () => {
     const counts = async (request: string) =>
       withTenant(null, null, async (q) => {
         const n = async (sql: string) => Number((await q.query(sql, [request])).rowCount);
@@ -631,11 +602,17 @@ withDb("the policies and the grants, not the accessors", () => {
           ),
         };
       });
+    /*
+     * `documents: 0` and `clarifications: 0` on the openly advertised published tender is 0031, and
+     * it is the headline row of this test rather than a detail: before it they were 3 and 1. The
+     * rows exist — `seeded(OPEN)` says so a few tests up — so these two zeroes are the dropped
+     * policies and not an empty fixture.
+     */
     expect(await counts(OPEN)).toEqual({
-      documents: 3,
+      documents: 0,
       versions: 2,
       addenda: 1,
-      clarifications: 1,
+      clarifications: 0,
     });
     expect(await counts(SHUT)).toEqual({
       documents: 0,
@@ -655,10 +632,20 @@ withDb("the policies and the grants, not the accessors", () => {
    * THE TRIPWIRE ON THE DISCLOSURE SURFACE ITSELF, and the one to read before any other test here.
    *
    * A policy admits a row and a row admits every column the role holds, so what a stranger can
-   * reach is not what the accessors select — it is the `SELECT` grants on the four tables the public
-   * terms admit. That is a fact about the catalog, so it is asserted against the catalog: the lists
-   * below are the whole stranger-reachable column surface of this system, and the day somebody adds
-   * a column to one of these tables **and grants it**, this test fails and names the table.
+   * reach is not what the accessors select — it is the `SELECT` grants on the tables the public
+   * terms admit. That is a fact about the catalog, so it is asserted against the catalog: the day
+   * somebody adds a column to one of these tables **and grants it**, this test fails and names the
+   * table.
+   *
+   * SINCE 0031 ONLY TWO OF THE FOUR LISTS BELOW ARE A *STRANGER* SURFACE — `pack_versions` and
+   * `addenda`, whose public terms survive. `pack_documents` and `clarifications` are gated, so their
+   * lists now bound what a **participant** may read, which is 0021's and 0024's question rather than
+   * 0026's. All four stay in one test because the rule they encode is the same rule — a column is
+   * unreadable until somebody grants it deliberately — and because splitting them would invite
+   * somebody to widen the gated two on the grounds that no stranger reads them, which is exactly the
+   * reasoning that lost `clarifications.asked_by_org` its guarantee in the first place. The two
+   * named absences below are the ones to keep hardest: `asked_by_org` (0024) and `issued_by` (0026),
+   * the second of which is still a *public* concern because `addenda_public_pack` survives.
    *
    * Written this way round because the previous attempt was inverted. A `SELECT *` probe alarms
    * when a new column is *not* granted — the safe case — and passes when it is, which is the leak.
@@ -988,7 +975,8 @@ withDb("a published open tender cannot be closed back up", () => {
     expect(await inviteOnly(OPEN)).toBe(false);
     // The point of the rule rather than the rule itself: the page a stranger reads is still there.
     expect(await publicTender(OPEN)).toMatchObject({ id: OPEN });
-    expect((await publicPackDocuments(OPEN)).length).toBeGreaterThan(0);
+    expect((await publicPackVersions(OPEN)).length).toBeGreaterThan(0);
+    expect((await publicAddenda(OPEN)).length).toBeGreaterThan(0);
   });
 
   /**
@@ -1065,19 +1053,12 @@ withDb("the sessionless accessors are sessionless", () => {
     expect(await smuggle(publicTender, OPEN)).toEqual(await publicTender(OPEN));
     expect(await smuggle(publicPackVersions, OPEN)).toEqual(await publicPackVersions(OPEN));
     expect(await smuggle(publicAddenda, OPEN)).toEqual(await publicAddenda(OPEN));
-    expect(await smuggle(publicClarifications, OPEN)).toEqual(await publicClarifications(OPEN));
 
     // The invite-only tender is owned by `ORG` and `BUYER` is its administrator, so this is the
     // strong form: the credentials that *would* read it are handed over and it stays invisible.
     expect(await smuggle(publicTender, SHUT)).toBeNull();
-    expect(await smuggle(publicPackDocuments, SHUT)).toEqual([]);
     expect(await smuggle(publicPackVersions, SHUT)).toEqual([]);
     expect(await smuggle(publicAddenda, SHUT)).toEqual([]);
-    expect(await smuggle(publicClarifications, SHUT)).toEqual([]);
-    // And the second argument of the one function that has one is a document id, not a session.
-    await expect(
-      (publicPackDocumentBytes as unknown as Loose)(SHUT, DOC_SHUT, BUYER, ORG),
-    ).rejects.toThrow(PackError);
   });
 
   /**
@@ -1094,7 +1075,155 @@ withDb("the sessionless accessors are sessionless", () => {
       .replace(/\/\/.*$/gm, "");
     const opened = source.match(/withTenant\(/g) ?? [];
     const anonymous = source.match(/withTenant\(null, null,/g) ?? [];
-    expect(opened.length).toBeGreaterThanOrEqual(6);
+    // Three accessors since 0031, down from six. The floor is what matters and not the number: a
+    // fourth added with `withTenant(userId, orgId, …)` would be an org-scoped read living in the
+    // file whose whole premise is that every read in it is anonymous, and the equality below is what
+    // catches it.
+    expect(opened.length).toBeGreaterThanOrEqual(3);
     expect(anonymous.length).toBe(opened.length);
+  });
+});
+
+/**
+ * THE LINE THIS TASK DRAWS: the notice is public, the pack is not.
+ *
+ * The spec's access model table is the whole brief for this block. `requests` (type, title,
+ * description, deadline), `pack_versions` (ordinal, manifest root, deadline, published-at) and
+ * `addenda` (number, summary, issued-at) are public; `pack_documents` and their bytes, and the
+ * clarification register, require a **registered** company. Migration 0031 is the two dropped
+ * policies and nothing else.
+ *
+ * ASSERTED AS RAW SQL UNDER `withTenant(null, null)` AND NOT THROUGH AN ACCESSOR, which is the
+ * only form that means anything here. The three sessionless accessors over those two tables are
+ * *deleted* by this task, so a test calling them would fail to compile rather than observe a rule,
+ * and a test that observes "the function is gone" observes a module and not a database. The rule is
+ * that no statement a sessionless transaction can write returns one of these rows — including one
+ * written next year by somebody who never read 0031 — and that is a statement about policies.
+ *
+ * WHY THE REGISTRATION HALF IS THE OTHER HALF OF THE PROOF. Dropping two policies with nothing
+ * behind them would make the pack unreachable by anybody, which is a worse system than the one that
+ * served it to everybody. So the positive case is in the same block: a supplier that nobody invited
+ * registers itself, and the *existing* org-scoped accessors then serve it — because
+ * `registerInterest` writes the `request_invitations` row that `app.invited_to_request` tests, which
+ * every pack policy from 0021, 0024 and 0025 already asks. That is the mechanism this whole task
+ * rests on, and it is why 0031 needed no new read policy for the registered path.
+ */
+withDb("the documents and the register move behind registration", () => {
+  /** Whatever a sessionless transaction can count, which for these two tables must be nothing. */
+  const sessionless = async (sql: string, params: unknown[]) =>
+    withTenant(null, null, async (q) => Number((await q.query(sql, params)).rowCount));
+
+  it("serves no document to a reader with no account", async () => {
+    expect(await sessionless("SELECT id FROM pack_documents WHERE request_id = $1", [OPEN])).toBe(
+      0,
+    );
+  });
+
+  it("serves no clarification to a reader with no account", async () => {
+    expect(
+      await sessionless(
+        "SELECT id, question, answer, published_at FROM clarifications WHERE request_id = $1",
+        [OPEN],
+      ),
+    ).toBe(0);
+  });
+
+  /**
+   * And the rows are there, read with privilege, so the two absences above are the policies' doing
+   * and not an empty fixture. This is the discipline the whole file is written under and it matters
+   * most here: "the stranger got nothing" is the cheapest assertion in the world to pass by
+   * accident.
+   */
+  it("has the documents and the disclosed answer it is withholding", async () => {
+    expect(await seeded(OPEN)).toMatchObject({ documents: 3, disclosed: 1 });
+  });
+
+  /**
+   * The notice itself, unchanged. `pack_versions_public_pack` and `addenda_public_pack` STAY, and
+   * the asymmetry is deliberate: a supplier reading the notice must be able to see that the
+   * requirement **moved** even while the documents behind it are gated. Hide the addendum history
+   * and a supplier assesses a stale description, registers, and only then discovers an addendum
+   * changed what was being asked — which is the staleness the binding apparatus exists to detect.
+   */
+  it("still serves the notice, the versions and the addenda", async () => {
+    expect(await publicTender(OPEN)).not.toBeNull();
+    expect((await publicPackVersions(OPEN)).length).toBeGreaterThan(0);
+    expect((await publicAddenda(OPEN)).length).toBeGreaterThan(0);
+  });
+
+  /**
+   * The positive case, and `STRANGER_ORG` rather than `SUPPLIER_ORG` is the whole value of it.
+   *
+   * The fixture invites `SUPPLIER_ORG` to `OPEN` outright, so a registration test run as that
+   * organisation would pass with `registerInterest` deleted, with 0029 dropped, and with the
+   * self-registration policy never written — it reads the pack by the invitation it already had.
+   * `STRANGER_ORG` is invited to nothing and owns nothing, so the only thing standing between it
+   * and these three reads is the row `registerInterest` writes.
+   */
+  it("serves the documents, the bytes and the register to a supplier that registered itself", async () => {
+    // Nothing first, so the three assertions below are about the registration and not about the
+    // fixture. This is the same organisation `visibleRequests` is asserted to see nothing for.
+    expect(await effectivePackDocuments(STRANGER, STRANGER_ORG, OPEN)).toEqual([]);
+    expect(await clarificationsFor(STRANGER, STRANGER_ORG, OPEN)).toEqual([]);
+    await expect(packDocumentBytes(STRANGER, STRANGER_ORG, DOC_SPEC)).rejects.toThrow(PackError);
+
+    expect(await registerInterest(STRANGER, STRANGER_ORG, OPEN)).toEqual({ registered: true });
+
+    expect(
+      (await effectivePackDocuments(STRANGER, STRANGER_ORG, OPEN)).map((d) => d.filename),
+    ).toEqual(["spec.pdf", "terms-v2.pdf"]);
+    const file = await packDocumentBytes(STRANGER, STRANGER_ORG, DOC_SPEC);
+    expect({ filename: file.filename, bytes: file.bytes.toString() }).toEqual({
+      filename: "spec.pdf",
+      bytes: SPEC_BYTES.toString(),
+    });
+    // The register, with 0024's disclosure term still doing its own job for a participant: the
+    // disclosed answer, and not the buyer's private working one nor the question nobody has
+    // answered. The block above this one is where that distinction is asserted as text.
+    expect((await clarificationsFor(STRANGER, STRANGER_ORG, OPEN)).map((e) => e.answer)).toEqual([
+      DISCLOSED_ANSWER,
+    ]);
+  });
+
+  /**
+   * A superseded document is still served to a registered supplier, which is where that property
+   * moved rather than where it was lost. "Which version did this bid answer?" is answerable only
+   * while the old bytes are there, and the audience for that question is a bidder.
+   */
+  it("still serves a superseded document, now to the registered audience", async () => {
+    await registerInterest(STRANGER, STRANGER_ORG, OPEN);
+    expect(
+      (await effectivePackDocuments(STRANGER, STRANGER_ORG, OPEN)).map((d) => d.id),
+    ).not.toContain(DOC_OLD);
+    const served = await packDocumentBytes(STRANGER, STRANGER_ORG, DOC_OLD);
+    expect({ filename: served.filename, bytes: served.bytes.toString() }).toEqual({
+      filename: "terms-v1.pdf",
+      bytes: OLD_BYTES.toString(),
+    });
+  });
+
+  /**
+   * Registering on one tender buys that tender's pack and no other, which is the property that
+   * makes registration a participation record rather than an account tier. `OPEN_TWO` is the same
+   * buyer's second openly advertised published tender.
+   */
+  it("buys the pack of the tender registered on and no other", async () => {
+    await registerInterest(STRANGER, STRANGER_ORG, OPEN);
+    expect(await effectivePackDocuments(STRANGER, STRANGER_ORG, OPEN_TWO)).toEqual([]);
+    await expect(packDocumentBytes(STRANGER, STRANGER_ORG, DOC_TWO)).rejects.toThrow(PackError);
+  });
+
+  /**
+   * The media type the route must serve, and the reason `packDocumentBytes` returns one at all.
+   *
+   * It returns the type that was *published* — `addPackDocument` records it at upload for exactly
+   * this reason — because the download route must never sniff one. The sessionless reader used to
+   * be the only caller that needed it; the registered reader is now the only caller there is.
+   */
+  it("serves the published media type to the registered reader", async () => {
+    await registerInterest(STRANGER, STRANGER_ORG, OPEN);
+    expect(await packDocumentBytes(STRANGER, STRANGER_ORG, DOC_SPEC)).toMatchObject({
+      mediaType: "application/pdf",
+    });
   });
 });

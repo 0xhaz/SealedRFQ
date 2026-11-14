@@ -1,0 +1,187 @@
+-- The pack moves behind registration, and the notice stays open.
+--
+-- 0026 opened four tables to a reader with no account at all. This file closes two of them and
+-- leaves two open, which is the line the supplier-participation design draws in its *access model*
+-- table and the reason that table has two columns:
+--
+--   | Object                                                  | Public | Registered |
+--   |---------------------------------------------------------|--------|------------|
+--   | Request: type, title, description, category, region, …  |   yes  |            |
+--   | pack_versions: ordinal, manifest root, deadline, …      |   yes  |            |
+--   | addenda: number, summary, issued-at                     |   yes  |            |
+--   | pack_documents and their bytes                          |        |    yes     |
+--   | Clarification register                                  |        |    yes     |
+--
+-- and the design's own reasons, in its own words: "The pack is the thing registration buys", and
+-- for the register, "A conversation among participants. A public Q&A about documents nobody public
+-- can read is incoherent."
+--
+-- THIS SUPERSEDES THE ANONYMOUS-DOWNLOAD MODEL, which the design says in those words: the public
+-- read 0026 built is "the anonymous-download model that is currently built", and decision 2 is "A
+-- public notice, a gated pack." So the two policies below are not being tidied away — they are the
+-- half of 0026 that a later decision reversed, and the other half is still right.
+--
+-- NO NEW POLICY FOR THE REGISTERED PATH, AND THAT IS THE WHOLE REASON THIS FILE IS SHORT.
+-- `request_invitations` has always meant "this organisation is a participant on this tender",
+-- `app.invited_to_request` is a test for a row in it, and every read policy on these two tables
+-- already asks it — `pack_documents_owner_or_invited` (0021) and `clarifications_owner_or_disclosed`
+-- (0024). 0029 let a supplier write its own row on an open published tender. So the moment these two
+-- public terms are dropped, a registered supplier reads exactly what an invited one reads, through
+-- the accessors that have existed since 0021, with nothing added anywhere. A later reader who finds
+-- themselves adding a "registered" policy to make this work has gone wider than the problem: the
+-- row is the gate.
+
+-- ============================================================================================
+-- 1. The two that close
+-- ============================================================================================
+--
+-- Dropped rather than narrowed, because there is no narrower version of "nobody". A permissive
+-- SELECT policy adds an audience and these two audiences are being removed entirely; an expression
+-- that admitted no row would be a policy a reader has to evaluate before concluding it does nothing.
+--
+-- `pack_documents` AND NOT ITS BYTES, because the bytes are not in the database. `readVerifiedBytes`
+-- reads a content-addressed blob store keyed by `content_sha256`, and the only thing that hands out
+-- that key is a row of this table. So dropping this policy is what gates the bytes: a reader with no
+-- account cannot learn a hash, and `app.public_tender`, `pack_versions` and `addenda` do not carry
+-- one. That is worth stating because "and their bytes" in the design's table has no object in this
+-- schema to attach a rule to — the rule is this policy, and the store inherits it.
+DROP POLICY pack_documents_public_pack ON pack_documents;
+
+-- The register, which 0026 admitted one disclosed answer at a time and this file admits none of.
+--
+-- 0026's `published_at IS NOT NULL` term goes with it, and that is not a weakening: the term's job
+-- was to keep the buyer's private working reply away from the public audience, and the public
+-- audience on this table no longer exists. The same term survives where it still has work to do —
+-- `clarifications_owner_or_disclosed` (0024) carries it for the participants, who are now the only
+-- readers there are, so a buyer's undisclosed answer is still withheld from every bidder until the
+-- batch discloses it to all of them at once. Nothing about unequal disclosure changes here; only
+-- the width of the widest audience does.
+DROP POLICY clarifications_public_pack ON clarifications;
+
+-- ============================================================================================
+-- 2. The two that stay, and why this is not an unfinished job
+-- ============================================================================================
+--
+-- READ THIS BEFORE DROPPING `addenda_public_pack` OR `pack_versions_public_pack`. The asymmetry
+-- below will look like an oversight — two of 0026's four public terms removed and two left — and it
+-- is the opposite: it is the decision this file exists to make.
+--
+-- STALENESS VISIBILITY. The design's access model gives the reason for `addenda` in two words and
+-- then a sentence: "**Staleness visibility.** A supplier assessing the notice must be able to see
+-- the requirement has moved, even behind a gated pack."
+--
+-- The failure it prevents is specific and it is not hypothetical. A supplier arrives at a notice,
+-- reads the title and the description, decides the work is worth pursuing, registers their company,
+-- and only then discovers that addendum 2 changed what was being asked — possibly before they
+-- registered, possibly in a way that makes the tender irrelevant to them. The cost of registering
+-- is small; the cost of pricing against a requirement that has already moved is the whole bid. The
+-- addendum *summary* is the only field in this schema that says what moved, and it is the one field
+-- a notice can carry without opening the documents.
+--
+-- AND THE APPARATUS ALREADY EXISTS TO DETECT EXACTLY THIS. `describeBinding` and the manifest root
+-- are built to answer "was this bid priced against a superseded pack?" — a version's root is one
+-- hash over the effective documents, the deadline and the rubric, and a bid cites the root it
+-- answered. Hiding the addendum history from the notice would *manufacture* the staleness that
+-- machinery is for: it would make the superseded-pack bid the ordinary outcome of reading the
+-- notice, and then detect it afterwards. A gate that creates the condition its own instruments
+-- measure is the wrong gate.
+--
+-- `pack_versions` stays for the same reason read forwards and one more of its own: the root "is
+-- already on chain as `metadataHash`" — it is published, unretractably, by the publish flow — and
+-- "the closing date is notice-level". A notice that cannot say when bidding closes is not a notice,
+-- and a supplier cannot decide whether to register without it.
+--
+-- WHAT STAYS VISIBLE IS A HISTORY AND NOT A PACK. An addendum row is `(number, summary, issued_at)`
+-- as the application role can read it — `issued_by` is revoked from that role by 0026 and this file
+-- does not restore it — and a version row is an ordinal, a root, a deadline and a publication
+-- instant. None of it is a document, none of it is a question or an answer, and none of it carries a
+-- `content_sha256`. So the surface left open is exactly the notice, which is what the design asks
+-- for.
+--
+-- `app.pack_is_public` therefore stays, and so do all three of its other callers: the two surviving
+-- policies here, and `invitations_supplier_registers` (0029), which is the registration gate itself.
+-- A reader who drops the last public policy must not then drop the function, or self-registration
+-- goes with it.
+
+-- ============================================================================================
+-- 3. Sentences in 0026 that stop being true, quoted so a grep for them lands here
+-- ============================================================================================
+--
+-- 0026 is applied to both databases and committed, and an applied migration's SQL staying
+-- byte-identical to what ran is the property that makes "which files has this database seen?" answer
+-- "which SQL has this database seen?". So 0026 is not edited; the corrections live in the file that
+-- causes them, which is what 0030 did for 0029 and 0028 for its own earlier line.
+--
+-- ABOUT THE COUNT. 0026 says:
+--
+--     "Four separate permissive policies rather than four edited ones."
+--     "Dropping these four drops the public audience and nothing else."
+--
+-- Two of the four are dropped here. The sentence's *reasoning* is what made this file a two-line
+-- change rather than an edit to a compound expression, so it was right and it is the reason this
+-- correction is cheap; the number is now two.
+--
+-- ABOUT THE REGISTER'S TERM. 0026 says, of `published_at IS NOT NULL` in `clarifications_public_pack`:
+--
+--     "`published_at IS NOT NULL` first, and it is the one term on this page that must never be
+--      removed."
+--
+-- The term is not removed in the sense that sentence was defending — it still governs every reader
+-- of that table, in 0024's policy — but the policy carrying it here is gone, so the sentence as
+-- written is false about this file. What it was protecting is intact: no undisclosed answer reaches
+-- anybody but the buyer, and the audience it feared is no longer on the table at all.
+--
+-- 0026 continues:
+--
+--     "`test/publicPack.test.ts` deletes it and shows the answer text coming back to a reader with
+--      no account, rather than asserting that it would."
+--
+-- That mutation is no longer available, because there is no policy to delete the term from and no
+-- reader with no account to show it to. The proof that replaced it is the one this file's own rule
+-- needs: `test/publicPack.test.ts` re-creates `pack_documents_public_pack` and shows a sessionless
+-- read returning documents. The disclosure rule it used to prove is now proved where it now lives,
+-- against the participant audience, in `test/packClarifications.test.ts`.
+--
+-- ABOUT THE DOCUMENT LIST. 0026 says:
+--
+--     "So `the pack is published` admits no document that was never published, and the public list
+--      is the effective set of exactly what some root commits to."
+--
+-- Still true of the *set*, and there is no longer a public list of it. The same reasoning now
+-- describes the registered list, which `effectivePackDocuments` serves through 0021's policy.
+--
+-- ABOUT WHAT A STRANGER CAN REACH. 0026's closing paragraph says its column lists in 0021, 0023 and
+-- 0024 are "the whole answer to what a stranger can see". After this file the stranger-reachable
+-- tables are `pack_versions` (0021) and `addenda` (0023) only; 0021's `pack_documents` list and
+-- 0024's `clarifications` list still bound what the *application role* may read on the two gated
+-- tables, which is where `clarifications.asked_by_org` being granted to nobody still matters. No
+-- grant is changed by this file, deliberately: a privilege is per role and not per audience, so
+-- narrowing one would narrow it for the participants too, and the participants are the audience
+-- these two tables now have.
+--
+-- ABOUT THE REVOKE. 0026's `REVOKE SELECT (issued_by) ON addenda` is untouched and is still
+-- load-bearing, because `addenda_public_pack` survives: a policy still admits rows of that table to
+-- a reader with no account, and a policy cannot admit a row column by column. If the two surviving
+-- public terms are ever dropped, that revoke becomes a cost with no audience to justify it, and the
+-- way back is the deliberate `GRANT` 0026 names — not an assumption that it is now free.
+
+-- ============================================================================================
+-- 4. What this leaves without a caller, and does not delete
+-- ============================================================================================
+--
+-- Named here because the next person to read this file will wonder why the code is still there.
+--
+-- The anonymous-download apparatus becomes unreachable the moment every downloader is a registered
+-- organisation: `pack_downloads.anon_token` and its CHECK, `token_presented`, `tokenCookiePath`,
+-- `mintAnonToken`, `reusableAnonToken`, the `HEAD` handler that answers headers and logs nothing,
+-- and `app/robots.ts`'s `Disallow` on `/tender/` — which existed because a crawler fetching a
+-- download link forged a permanent row in a buyer's notification scope. There are no download links
+-- on the public page any more, so there is nothing for a crawler to follow.
+--
+-- NONE OF IT IS REMOVED HERE, and that is a decision rather than an omission. Two of the problems
+-- it solved dissolve rather than move — phantom rows (no anonymous GET, so no forged addressee) and
+-- addendum reachability (every holder of documents is an organisation with a `contact_email`) — but
+-- removing a column from `pack_downloads` is a schema change with its own evidence question: the
+-- rows already written against tokens are real downloads by real suppliers, and whether they stay
+-- addressable is a decision about an evidentiary table, not a cleanup. Mixing it into the migration
+-- that changes the behaviour would make both harder to review.

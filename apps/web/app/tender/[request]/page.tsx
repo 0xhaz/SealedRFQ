@@ -1,41 +1,47 @@
 import { Header } from "@/components/site/Header";
-import {
-  publicAddenda,
-  publicClarifications,
-  publicPackDocuments,
-  publicPackVersions,
-  publicTender,
-} from "@sealedrfq/db/publicPack";
+import { publicAddenda, publicPackVersions, publicTender } from "@sealedrfq/db/publicPack";
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 
 export const dynamic = "force-dynamic";
 
-const short = (s: string) => `${s.slice(0, 10)}…${s.slice(-6)}`;
 const instant = (d: Date) => new Date(d).toISOString().replace(".000Z", "Z");
 
 /**
- * The published pack, for anybody.
+ * The public notice of a tender: what is being asked for, when bidding closes, and what has
+ * changed since it was advertised. Not the pack.
  *
- * This is the page the spec means by "Publication to the pack page is the primary notification and
- * direct notice the secondary". It is not a summary of a tender — it is where the instruments are
- * *served*: the documents a bid is priced against, the manifest root a bid cites, the numbered
- * addenda that amended it and the clarification answers that were disclosed to every bidder at
- * once. A bidder who never receives an email must still be able to arrive here and find everything
- * it is held to.
+ * THE LINE THIS PAGE SITS ON. The supplier participation design settles it as decision 2 — "A public
+ * notice, a gated pack" — and its access model table is the shape of this file: the request's own
+ * facts, `pack_versions` and `addenda` are public; `pack_documents` and their bytes, and the
+ * clarification register, require a registered company. Migration 0031 is that line in the database,
+ * as two dropped policies.
  *
- * NO ENTITLEMENT TEST IN THIS FILE, which is the one thing to understand before editing it. The six
- * accessors in `@sealedrfq/db/publicPack` run on `withTenant(null, null)` — a transaction in which
- * every policy term that consults a session is false — and what comes back is exactly what migration
- * 0026's public policies admit: a published, not-invite-only tender, and for the register only the
- * answers whose `published_at` is set. `packages/db/src/publicPack.ts` sets out at length why that
- * rule is not restated in the accessors, and the same argument reaches this page: a
- * `published_at !== null` filter, an `invite_only` check or a publication check here would make
- * `packages/db/test/publicPack.test.ts`'s proofs pass with the policies deleted from the database.
- * Those tests delete a policy term and watch a forbidden read succeed; they only mean that while the
- * policy is the only layer. **So this page reads what the accessor returns and renders it.**
- * `test/publicTenderPage.test.ts` fails if a filter is added here.
+ * WHAT WAS HERE BEFORE AND IS NOT. This page used to serve the documents, with a download link per
+ * file, and the disclosed clarification register. Both are gone, and the panel that replaced them
+ * says what registering buys. The design supersedes the anonymous-download model by name: "the
+ * documents themselves, and the clarification register, require a registered company."
+ *
+ * AND WHY THE ADDENDA STAYED WHEN THE DOCUMENTS DID NOT, because this is the asymmetry a reader will
+ * want explained and the page itself has to be honest about it. "**Staleness visibility.** A
+ * supplier assessing the notice must be able to see the requirement has moved, even behind a gated
+ * pack." Without the addendum history a supplier reads a notice, decides the work is worth pursuing,
+ * registers, and only then discovers that the requirement moved — possibly before they arrived. The
+ * binding apparatus exists to detect a bid priced against a superseded pack; hiding the history here
+ * would manufacture that staleness rather than measure it.
+ *
+ * NO ENTITLEMENT TEST IN THIS FILE, which is the one thing to understand before editing it. The
+ * three accessors in `@sealedrfq/db/publicPack` run on `withTenant(null, null)` — a transaction in
+ * which every policy term that consults a session is false — and what comes back is exactly what
+ * 0026's two surviving public policies admit: a published, not-invite-only tender's versions and
+ * addenda. `packages/db/src/publicPack.ts` sets out at length why that rule is not restated in the
+ * accessors, and the same argument reaches this page: an `invite_only` check or a publication check
+ * here would make `packages/db/test/publicPack.test.ts`'s proofs pass with the policies deleted from
+ * the database. Those tests mutate a policy and watch a forbidden read succeed; they only mean that
+ * while the policy is the only layer. **So this page reads what the accessor returns and renders
+ * it.** `test/publicTenderSurface.test.ts` fails if a filter is added here.
  *
  * "NO SUCH PUBLIC TENDER" IS A STATE, NOT AN ERROR, and it is one state covering four. A request id
  * that is not a uuid, a well-formed uuid nothing matches, a tender that exists and is invite-only,
@@ -57,20 +63,23 @@ const tenderOnce = cache(publicTender);
  * body: a page title is as much of a disclosure as a page, and a crawler reads it first. So all
  * four absent states get the same neutral title.
  *
- * `noindex, nofollow` ON BOTH BRANCHES, AND THE SECOND WORD IS THE LOAD-BEARING ONE. A found
- * tender's page carries a download link per document, and a fetch of one of those links **writes a
- * row** into `pack_downloads` — a table with no UPDATE and no DELETE path through the application
- * role, feeding the list the buyer uses to decide who an addendum must reach. A crawler keeps no
- * cookies, so each pass mints a fresh token and adds another phantom anonymous supplier,
- * permanently, with nobody having done anything. `nofollow` is what stops a compliant crawler
- * discovering those urls at all; `rel="nofollow"` on the anchors themselves says it again per link,
- * and `app/robots.ts` disallows the path for a crawler that found it some other way.
+ * `noindex, nofollow` ON BOTH BRANCHES, AND THE SECOND WORD IS NO LONGER THE LOAD-BEARING ONE — read
+ * this before deleting either, because the reason has changed and the conclusion has not.
  *
- * So `index: false` here is **not** a statement that an open tender should be invisible. Whether an
- * openly-advertised tender is discoverable through a search engine is the product decision 0026
- * defers by name, and until somebody takes it the conservative answer holds — the pack is reachable
- * by its url with no account either way, which is what the spec requires. Reversing it means
- * deciding what to do about the download links first, not deleting this line.
+ * It used to be `nofollow` that mattered: this page carried a download link per document, a fetch of
+ * one of those links **wrote a row** into `pack_downloads`, and a crawler keeps no cookies, so every
+ * pass minted a fresh token and added another phantom anonymous supplier to the list a buyer uses to
+ * decide who an addendum must reach. 0031 removed the links — the documents are not served to
+ * anybody without an account, so there is nothing here for a crawler to follow and no row it can
+ * forge. That hazard is **removed rather than mitigated**, which is also why `app/robots.ts`'s
+ * `Disallow` on `/tender/` now defends nothing. Neither is deleted in this change: they are a
+ * separate decision from the behaviour change, and the one they turn on is the one 0026 deferred by
+ * name — whether an openly advertised tender *should* be discoverable through a search engine.
+ *
+ * So `index: false` is still **not** a statement that an open tender should be invisible. Until
+ * somebody takes that product decision the conservative answer holds, and the notice is reachable by
+ * its url with no account either way, which is what the design requires. Reversing it is now one
+ * line here and one in `app/robots.ts`, with no download link to think about first.
  */
 const UNINDEXED = { index: false, follow: false } as const;
 
@@ -83,7 +92,7 @@ export async function generateMetadata({
   if (!tender) return { title: "Tender — SealedRFQ", robots: UNINDEXED };
   return {
     title: `${tender.title} — ${tender.type} — SealedRFQ`,
-    description: `The published document pack for ${tender.type} "${tender.title}", including its addenda and its disclosed clarification register.`,
+    description: `The public notice for ${tender.type} "${tender.title}", including its closing date and the addenda that have amended it.`,
     robots: UNINDEXED,
   };
 }
@@ -92,17 +101,15 @@ export default async function Page({ params }: { params: Promise<{ request: stri
   const { request: requestId } = await params;
 
   /*
-   * Five reads at once, and all five are issued before the tender is known to exist. That costs
-   * four queries on a miss and buys one round trip on a hit — and it also means the three
+   * Three reads at once, and all three are issued before the tender is known to exist. That costs
+   * two queries on a miss and buys one round trip on a hit — and it also means the four
    * indistinguishable states take the same work rather than one of them returning early. The
    * accessors answer `[]` for a tender they may not see, so nothing here depends on the order.
    */
-  const [tender, documents, versions, addenda, register] = await Promise.all([
+  const [tender, versions, addenda] = await Promise.all([
     tenderOnce(requestId),
-    publicPackDocuments(requestId),
     publicPackVersions(requestId),
     publicAddenda(requestId),
-    publicClarifications(requestId),
   ]);
   if (!tender) notFound();
 
@@ -128,50 +135,46 @@ export default async function Page({ params }: { params: Promise<{ request: stri
         </h2>
         <p className="desk-head-sub">
           {tender.status === "open"
-            ? "This tender is open. Everything a bid is priced against is on this page."
-            : `This tender is ${tender.status}. The pack stays published, because it is the record of what bidders were asked to price.`}{" "}
+            ? "This tender is open. What it asks for, when it closes and what has changed since it was advertised are on this page."
+            : `This tender is ${tender.status}. The notice stays published, because it is the record of what bidders were asked to price.`}{" "}
           {current === null
             ? null
             : `Current version ${current.ordinal}, published ${instant(current.publishedAt)}. Bidding closes ${instant(current.deadlineAt)}.`}
         </p>
         {/*
-          THE NOTICE SAYS WHAT IS RECORDED, AND THE BEHAVIOUR WAS CHANGED TO MATCH IT RATHER THAN
-          THE OTHER WAY ROUND.
+          THE NOTICE SAYS WHERE THE LINE IS, AND THE BEHAVIOUR WAS CHANGED FIRST RATHER THAN THE
+          SENTENCE.
 
-          It used to say that taking a document records "an opaque token in a cookie and nothing
-          else about you". For a signed-in visitor that was false: the route read
-          `sessionTenant()`, which answers for any session and asks for no relation to the tender,
-          and wrote that organisation permanently into the buyer's downloader list. So a rival who
-          merely looked was disclosed to the buyer, in the one record this schema works hardest to
-          withhold, while this paragraph told them the opposite in bold.
+          It used to say, in bold, that a visitor needed no account to read the pack, and that
+          taking a document recorded "an opaque random token" and nothing about them. Both were
+          true of the system as built and neither is true of this one: the documents and the
+          clarification register are now behind registration, and a registered company is a named
+          organisation on the buyer's participant list.
 
-          Rewriting the sentence to admit the disclosure would have been accurate and would still
-          have published a rival's interest, which the spec does not permit — "Identifying yourself
-          is optional". So the route stopped recording an unrelated organisation, and this is the
-          sentence for what it does record. Both halves are true of the two audiences that exist:
-          somebody already part of this tender has identified itself to it, and everybody else is a
-          token.
+          The design is explicit that this is a ceiling and not an accident — "Anonymity has a
+          ceiling. It is set at the notice: enough to decide whether a tender is worth pursuing,
+          and no further without saying who you are." So the paragraph below states the price
+          before a supplier pays it, which is the only honest order to put it in.
         */}
         <div className="note">
-          <b>You do not need an account to read this.</b> This tender is advertised openly, so its
-          pack, its addenda and its disclosed clarification answers are served to anyone, with no
-          account and no registration.
+          <b>You do not need an account to read this notice.</b> What it asks for, when bidding
+          closes, the history of versions and every addendum that has amended it are served to
+          anyone, with no account and no registration.
           <br />
-          <b>What taking a document records.</b> One row saying which file was taken and when,
-          against an opaque random token that this site puts in a cookie scoped to this tender — no
-          name, no address, nothing derived from either, and nothing that links you between
-          tenders. Its only purpose is that the buyer can reach you directly if the tender is
-          amended. That log is append-only: the buyer cannot prune it, which is what stops anyone
-          shrinking the list an amendment has to reach.
+          <b>The documents need a registered company.</b> The specification, the returnable
+          templates and the clarification register are served to the companies participating in this
+          tender. Registering is what joins you to it.
           <br />
-          <b>The one exception, and it is not a stranger.</b> If you are signed in as the buying
-          organisation or as a supplier invited to this tender, the row names your organisation
-          instead of a token — you are already known to this tender and already owed direct notice.
-          Any other signed-in visitor is recorded as a token, exactly like a visitor with no
-          account: looking at a published pack does not tell the buyer who you are.
+          <b>What registering records, said before you do it.</b> Your company's name goes on this
+          tender's participant list, which the buyer can see. That is the price of the documents and
+          it is not reversible from this side: a buyer running an open tender is entitled to know
+          who is pricing the work, and you are entitled to know that before you ask for the files
+          rather than after.
           <br />
-          Publication to this page is the notice that counts; direct notice is the courtesy on top
-          of it, so come back here before you submit.
+          <b>Read the addenda first.</b> They are on this page on purpose. An addendum is the only
+          instrument that may change what is being asked, so if one has been issued, what you are
+          reading above is not the whole requirement — and that is worth knowing before you spend
+          anything, registering included.
         </div>
       </section>
 
@@ -180,72 +183,36 @@ export default async function Page({ params }: { params: Promise<{ request: stri
           <div className="panel">
             <div className="head">
               The documents
-              <span className="hint">
-                {current === null ? "as published" : `as at version ${current.ordinal}`}
-              </span>
+              <span className="hint">for the companies participating</span>
             </div>
-            {documents.length === 0 ? (
-              <div className="note">
-                This pack has no documents. Nothing is being withheld from you — a pack with no
-                documents cannot be published, so if you are reading this something is wrong on our
-                side and not on yours.
-              </div>
-            ) : (
-              <table className="ledger">
-                <thead>
-                  <tr>
-                    <th>File</th>
-                    <th>Kind</th>
-                    <th>Content hash</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {documents.map((d) => (
-                    <tr key={d.id}>
-                      <td>
-                        <b>{d.filename}</b>
-                      </td>
-                      <td>{d.kind}</td>
-                      <td className="mono-sm" title={d.contentSha256}>
-                        {short(d.contentSha256)}
-                      </td>
-                      <td>
-                        {/*
-                          A plain anchor and not next/link: this is a file, and the client router
-                          would try to treat the response as a navigation. `download` asks the
-                          browser to save rather than navigate, which is also what the route's own
-                          Content-Disposition says — said in both places because the attribute is a
-                          hint and the header is the answer.
-
-                          `rel="nofollow"` because a fetch of this href WRITES A ROW. `download` is
-                          a browser hint and no part of any crawl directive, so without this a
-                          compliant crawler follows the link, takes the file, and leaves a permanent
-                          phantom anonymous supplier in the buyer's addendum notification scope —
-                          `pack_downloads` has no UPDATE and no DELETE path through this role, and
-                          crawlers keep no cookies, so it is a new phantom every pass. Said here per
-                          link as well as in the page's `noindex, nofollow` metadata and in
-                          `app/robots.ts`, because the three are read at three different moments and
-                          only the last prevents the fetch.
-                        */}
-                        <a
-                          className="linklike"
-                          href={`/tender/${tender.id}/download/${d.id}`}
-                          rel="nofollow"
-                          download
-                        >
-                          download
-                        </a>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
             <div className="note">
-              The hash beside each file is the SHA-256 of its bytes, and it is what the version root
-              above commits to. Take the hash of what you downloaded and compare: if it matches, you
-              hold the file this tender published and not a copy somebody edited.
+              <b>This tender's pack is not served on this page.</b> The documents a bid is priced
+              against — the specification, the conditions, the pricing schedule — and the
+              clarification register are served inside the application to the companies registered
+              on this tender.
+            </div>
+            <div className="note">
+              <b>Registration is automatic.</b> There is no acceptance step and no waiting: a
+              company that registers is a participant from that moment. The buyer does not decide
+              who may register, deliberately — a buyer who could decline registrations on an open
+              tender could exclude quietly, which is the thing open tendering exists to prevent.
+              What a buyer does instead is screen before awarding, which is a decision on the
+              record.
+            </div>
+            <div className="note">
+              <b>What you need.</b> An account, and an organisation to act for — registration
+              belongs to the company and not to the person, because the company is what bids and
+              what is held to a bid.{" "}
+              <Link className="linklike" href="/app">
+                Sign in to the application
+              </Link>{" "}
+              and register this tender from there. Identity verification is not part of this: that
+              is required to <i>bid</i> and not to read, which the design separates on purpose.
+            </div>
+            <div className="note">
+              <b>Nothing on this page is withheld from you.</b> The version history and the addenda
+              below are the same rows a registered participant reads. Everything the gate holds back
+              is a document or an answer about one.
             </div>
           </div>
 
@@ -272,38 +239,11 @@ export default async function Page({ params }: { params: Promise<{ request: stri
               <div className="note">
                 An addendum is the only instrument that may change a published pack, and each one
                 mints the version whose root covers the result. So "I priced the pack as amended by
-                addenda 1 to {addenda.length}" has a referent, and the documents above are the pack
-                as amended by all of them.
+                addenda 1 to {addenda.length}" has a referent. These summaries are public while the
+                documents are not, so that you can tell the requirement has moved before you decide
+                whether to pursue it.
               </div>
             )}
-          </div>
-
-          <div className="panel">
-            <div className="head">
-              The clarification register
-              <span className="hint">disclosed to every bidder at the same moment</span>
-            </div>
-            {register.length === 0 ? (
-              <div className="note">No clarification has been disclosed on this tender yet.</div>
-            ) : (
-              register.map((r, i) => (
-                <div key={r.id} className="kv">
-                  <span>Question {i + 1}</span>
-                  <b>{r.question}</b>
-                  <span>Answer</span>
-                  <b>{r.answer ?? "—"}</b>
-                  <span>Disclosed</span>
-                  <b>{r.publishedAt === null ? "—" : instant(r.publishedAt)}</b>
-                </div>
-              ))
-            )}
-            <div className="note">
-              You are not told who asked, and neither is the buyer — the database does not hold that
-              where anything can read it. An answer reaches this page as part of a batch, so every
-              bidder reads every answer at the same instant: an answer in one bidder's hands first
-              would be an unequal advantage, which is the whole reason this is a register and not a
-              reply.
-            </div>
           </div>
         </div>
 
@@ -340,22 +280,20 @@ export default async function Page({ params }: { params: Promise<{ request: stri
               amended after you submit.
             </div>
             <div className="note">
-              Every version ever published is listed, and a document that an addendum replaced stays
-              downloadable by its own link even though it is not in the list above. That is
-              deliberate: "which version did this bid answer?" is only answerable while the older
-              bytes are still there.
+              The root is published here rather than only to participants because it is already on
+              chain, and because it is what makes this notice checkable: the version you were shown
+              at the moment you registered is a fact you can keep.
             </div>
           </div>
 
           <div className="panel">
             <div className="head">
-              What a kind means<span className="hint">three, and they differ</span>
+              If you were invited<span className="hint">you need not register</span>
             </div>
             <div className="note">
-              <b>Reference</b> is read-only material: the specification, drawings, conditions of
-              contract. <b>Returnable</b> is a template you complete and submit back: the form of
-              tender, the pricing schedule. <b>Process</b> changes during the tender: this register,
-              the addenda.
+              A supplier the buyer invited is already a participant on this tender and reads its
+              pack inside the application, not here. Registering is for a company that arrived at an
+              open tender on its own.
             </div>
           </div>
         </div>

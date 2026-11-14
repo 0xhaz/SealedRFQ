@@ -1,53 +1,58 @@
 import {
   DOCUMENT_RESPONSE_HEADERS,
-  PACK_TOKEN_COOKIE,
-  PACK_TOKEN_MAX_AGE,
   contentDisposition,
-  mintAnonToken,
-  reusableAnonToken,
   servableMediaType,
-  tokenCookiePath,
 } from "@/lib/v2/packDownload";
 import { sessionTenant } from "@/lib/v2/tenant";
-import { recordDownload, relatedToRequest } from "@sealedrfq/db/packAccess";
-import { PackError } from "@sealedrfq/db/packs";
-import { publicPackDocumentBytes } from "@sealedrfq/db/publicPack";
-import { cookies } from "next/headers";
+import { recordDownload } from "@sealedrfq/db/packAccess";
+import { PackError, packDocumentBytes } from "@sealedrfq/db/packs";
 
 /**
- * One document of one published, openly-advertised tender's pack, served to anybody — and recorded
- * before it is served.
+ * One document of one tender's pack, served to a company participating in that tender — and
+ * recorded before it is served.
  *
- * This is the only route in the application that hands bytes to a caller with no account, and the
- * spec is why it exists: "a regime that forbids a registration wall widens it to anyone — which is
- * why the store does not assume an account exists … Anonymous download therefore only arises for a
- * tender whose audience is wider than its invitee list."
+ * THIS ROUTE STOPPED BEING ANONYMOUS IN 0031, which is the one thing to know before reading the rest.
+ * It was the only route in the application that handed bytes to a caller with no account, under a
+ * spec paragraph that has since been superseded: the supplier participation design decides that "the
+ * documents themselves, and the clarification register, require a registered company", and that "the
+ * anonymous-download model that is currently built" is what that supersedes. So the pack moved behind
+ * registration, 0031 dropped `pack_documents_public_pack`, and this route reads through the
+ * organisation-scoped `packDocumentBytes` like every other reader of that table.
  *
- * ENTITLEMENT IS NOT DECIDED HERE, and that is load-bearing rather than lazy. `pack_is_public`
- * (migration 0026) and the policies that call it are the only place that asks whether a pack is
- * published and whether the tender is invite-only, and `packages/db/src/publicPack.ts` sets out why:
- * a second copy of the rule in this file would make the test that proves the rule pass with the rule
- * **deleted from the database**. `packages/db/test/publicPack.test.ts` drops `published_at IS NOT
- * NULL` from a policy and watches an undisclosed answer come back; that run is only honest while the
- * policy is the one layer. So there is no `invite_only` check, no publication check and no
- * `published_at` filter below, here or on the page — adding one would quietly turn that proof into a
- * proof of its own second layer.
+ * NO SESSION IS A REDIRECT TO THE NOTICE AND NOT A 404, and that is a deliberate difference from
+ * every other refusal here. A 404 would be a lie: the tender exists, its notice is still served at
+ * `/tender/<request>` to anybody, and the reader is simply not a participant yet. It would also make
+ * this route disagree with the page it belongs to — the page answers 200 for the same tender — and a
+ * surface where the parent is public and the child says "no such thing" sends a supplier looking for
+ * a broken link instead of a registration button. So a caller with no session is sent to the one
+ * page that can tell them what to do.
  *
- * WHAT A STRANGER CAN TELL APART, which is nothing: a request id that is not a uuid, a document id
- * that is not a uuid, a well-formed uuid that matches nothing, a document belonging to a *different*
- * tender than the one in the url, a document of a pack that has not been published, and a document
- * of a tender that is invite-only are **one** 404 with one sentence. `publicPackDocumentBytes` holds
- * five of those six behind a single refusal and this route turns the sixth — a storage fault — into
- * a different status on purpose, because by then the policy has already admitted the row and there
- * is nothing left to leak.
+ * ENTITLEMENT IS NOT DECIDED HERE, and that is load-bearing rather than lazy. `pack_documents_owner_or_invited`
+ * (0021) is the only place that asks whether this organisation may read this document — it is
+ * `org_id = app.active_org() OR app.invited_to_request(request_id)`, and `registerInterest` is what
+ * writes the row the second term tests. `packages/db/src/publicPack.ts` sets out why a second copy of
+ * such a rule is worse than none: it would make the test that proves the rule pass with the rule
+ * **deleted from the database**. `packages/db/test/publicPack.test.ts` re-creates the dropped public
+ * policy and watches documents reach a sessionless reader; that run is only honest while the policy
+ * is the one layer. So there is no `invite_only` check, no publication check and no participation
+ * check below — the session is resolved, and the policy decides what it may read.
  *
- * TWO METHODS, AND ONLY ONE OF THEM WRITES. `GET` serves the bytes and logs the download. `HEAD`
- * answers the same headers and logs **nothing**, because a `HEAD` transfers no bytes and a
- * `pack_downloads` row asserting a download that did not happen is a false statement in the table
- * the buyer relies on to reach every supplier that took the pack — a table with no UPDATE and no
- * DELETE path through this role, so the statement is permanent and nobody can withdraw it. Next
- * answers `HEAD` from `GET` when no `HEAD` is exported, so the export below is not a nicety: without
- * it, every `HEAD` probe pads the buyer's notification scope.
+ * WHAT A CALLER CAN TELL APART, which is nothing it should not: a document id that is not a uuid, a
+ * well-formed uuid that matches nothing, a document of a tender this organisation is not a
+ * participant on, and a document belonging to a *different* tender than the one in the url are **one**
+ * 404 with one sentence. The first three are `packDocumentBytes`'s two refusals and the fourth is the
+ * download log's composite foreign key — see the sequencing note in `GET`. A storage fault is a
+ * different status on purpose, because by then the policy has already admitted the row and there is
+ * nothing left to leak.
+ *
+ * TWO METHODS, AND ONLY ONE OF THEM WRITES — unchanged by 0031 and still necessary. `GET` serves the
+ * bytes and logs the download. `HEAD` answers the same headers and logs **nothing**, because a `HEAD`
+ * transfers no bytes and a `pack_downloads` row asserting a download that did not happen is a false
+ * statement in an evidentiary table with no UPDATE and no DELETE path through this role, so the
+ * statement is permanent and nobody can withdraw it. Next answers `HEAD` from `GET` when no `HEAD` is
+ * exported, so the export below is not a nicety: without it, every `HEAD` probe pads the record of
+ * what each bidder was shown. The probe is now a registered supplier's client rather than a crawler,
+ * which changes who writes the false row and not whether it is false.
  *
  * Note the shape that fix takes. The obvious version is one handler branching on `request.method`,
  * and `test/publicTenderSurface.test.ts` forbids this route from touching the request object at all
@@ -58,31 +63,59 @@ import { cookies } from "next/headers";
 
 export const dynamic = "force-dynamic";
 
-/** One sentence, one status, for every way this can fail to find a document. See the docstring. */
-const NOT_FOUND = "There is no such document on any openly advertised tender.";
+/** One sentence, one status, for every way this can fail to find a servable document. */
+const NOT_FOUND = "There is no such document on that tender, or it is not yours to read.";
 
 /**
  * The two sentences the failure arms serve, fixed rather than relayed.
  *
- * Neither repeats what the data layer said. A stranger gets the status, which is the part they can
- * act on; the detail goes to `console.error`, because "the stored file did not match its content
- * hash" names an internal mechanism to somebody who cannot do anything about it, and the operator
- * who can is not reading the visitor's browser.
+ * Neither repeats what the data layer said. A caller gets the status, which is the part they can act
+ * on; the detail goes to `console.error`, because "the stored file did not match its content hash"
+ * names an internal mechanism to somebody who cannot do anything about it, and the operator who can
+ * is not reading the visitor's browser.
  */
 const FAULT = "That document could not be served. This is a fault on our side.";
 const NOT_RECORDED = "That download could not be recorded, so nothing was served. Try again.";
 
 /**
- * `publicPackDocumentBytes`'s single refusal, matched by value.
+ * Every refusal from the data layer that means "this url does not name a document you can be served",
+ * matched by value and collected in one place so no arm of this route can answer one of them
+ * differently from another.
  *
- * Compared against the string rather than a code because `PackError` carries no code, and written
- * once here so the two `PackError` messages that are *not* this one — a blob that could not be read
- * and a blob that did not match its hash — cannot be swallowed into a 404. A tampered or missing
- * blob is a fault on this side; answering "no such document" would hide it from the only person who
- * could notice, and the row's own policy has already said this tender is public, so saying so costs
- * nothing.
+ * Compared against strings rather than codes because `PackError` carries no code. Six sentences from
+ * two functions, and the grouping is the whole disclosure argument of this file: they come back for
+ * six different reasons and a caller must not be able to tell which.
+ *
+ * From `packDocumentBytes`:
+ *   "no such pack document"                             — the document id is not a uuid.
+ *   "no such pack document, or it is not yours to read" — no such row, or the policy refused it.
+ *
+ * From `recordDownload`, which is reached only after the read succeeded:
+ *   "no such pack document on that tender"              — the composite foreign key. The document is
+ *     real and readable and belongs to a *different* tender than the url names. This is where the
+ *     (request, document) pairing is enforced now that the read takes a document id alone; see the
+ *     sequencing note in `GET`.
+ *   "that tender has no published pack, so there is nothing to download" — the log's own policy. The
+ *     url names a tender with no published pack, or none at all, while the document belongs to a
+ *     tender this organisation can read.
+ *   "that is not a request id"                          — the url's request segment is not a uuid.
+ *   "that is not an organisation id"                    — unreachable: the id comes from
+ *     `sessionTenant`, which resolves it out of `upsertOrganization`. Listed because an unreachable
+ *     arm costs a line and a 503 about an organisation id would be the wrong answer if it ever became
+ *     reachable.
+ *
+ * Everything else `PackError` can carry is a fault on this side — a blob that is missing or does not
+ * match its hash from the read, and from the log a refusal this route does not model — and those get
+ * their own statuses below rather than being swallowed into a 404.
  */
-const NO_SUCH_DOCUMENT = "no such pack document";
+const NOT_SERVABLE: ReadonlySet<string> = new Set([
+  "no such pack document",
+  "no such pack document, or it is not yours to read",
+  "no such pack document on that tender",
+  "that tender has no published pack, so there is nothing to download",
+  "that is not a request id",
+  "that is not an organisation id",
+]);
 
 type PackFileBytes = { filename: string; mediaType: string; bytes: Buffer };
 
@@ -93,207 +126,119 @@ export async function GET(
   const { request: requestId, document: documentId } = await params;
 
   /*
-   * The entitlement read first, and the log second. The order matters and it is not the order the
-   * brief's phrase "recordDownload is called before serving" might suggest on its own.
+   * THE ORGANISATION COMES FROM THE SESSION AND FROM NOWHERE ELSE — not from a body field, not from
+   * a query parameter, not from a header. It is now both the thing that authorises the read and the
+   * thing the row names, which is a simplification 0031 bought: before it, this route served anybody
+   * and had to decide separately what the log row should *say*, which it did by asking
+   * `relatedToRequest`. That call is gone, and its rule is not: `packDocumentBytes` succeeds only
+   * when the policy admits the row, which is the same two terms `relatedToRequest` asked
+   * (`app.owns_request`, `app.invited_to_request`), and the log's foreign key then ties the row to
+   * the tender in the url. So the organisation recorded below is, necessarily, one with a part in
+   * the tender it is recorded against — proved by the sequence rather than by a second query.
    *
-   * `recordDownload`'s INSERT policy has one term — the pack is published — while this read is
-   * admitted only by `pack_is_public`, which is published *and* not invite-only. So for a published
-   * invite-only tender the log write would succeed and the read would not. Calling the log first
-   * would therefore write a downloader row against a tender whose pack this route may not serve:
-   * a permanent, unremovable row (there is no UPDATE or DELETE path on `pack_downloads` for this
-   * role) stating that somebody took a document they were refused. The read is the entitlement
-   * check, so it goes first; the log still precedes the bytes, which is what the rule is for.
+   * What it would mean if this route ever read an organisation id off the request: anybody who can
+   * reach this url could pad a tender's downloader list with any organisation's id. That list is the
+   * buyer's own view of who is pricing the work, and there is no UPDATE or DELETE path on
+   * `pack_downloads` through this role — so a forged row makes a rival appear, permanently, and to
+   * the buyer, to hold documents it never took, and **nobody can remove it**, including the buyer
+   * whose tender it is.
    *
-   * There is a second consequence of reversing these two, and it is the one that is observable
-   * without looking in the database: `recordDownload` *refuses* an unpublished tender and *admits* a
-   * published invite-only one, so a log-first route answers 503 for the first and 404 for the
-   * second — and a stranger can then tell a tender being prepared from a tender it was not invited
-   * to, which is exactly the distinction this whole surface exists to refuse. The report's fix-round
-   * mutation shows that divergence live. `test/publicTenderSurface.test.ts` holds the order.
+   * AND IT IS WRAPPED, BECAUSE THIS IS A ROUTE OUTSIDE `/app` THAT CALLS AN AUTHENTICATION PROVIDER.
+   * `proxy.ts`'s keyless branch serves every public route with `NextResponse.next()` and never runs
+   * `clerkMiddleware`, on the stated promise that "a clone with no Clerk keys still serves everything
+   * that does not need an account". Clerk's `auth()` raises when it cannot tell that
+   * `clerkMiddleware` ran, so without this `catch` a keyless clone would render the public notice and
+   * 500 on every download. Degrading to the no-session branch is not a shortcut around anything: a
+   * caller whose session cannot be resolved **is** a caller with no session, and the no-session
+   * branch serves no bytes at all.
+   */
+  const tenant = await resolveSession();
+  if (tenant === null) return seeTheNotice(requestId);
+
+  /*
+   * THE READ FIRST, THE LOG SECOND, THE BYTES THIRD — and all three orderings in that sentence are
+   * load-bearing.
+   *
+   * READ BEFORE LOG, because the read is the entitlement check and the log is not.
+   * `recordDownload`'s INSERT policy has one term — the pack is published — so it would admit a row
+   * for a tender whose documents this organisation may not read at all. Logging first would write a
+   * permanent, unremovable row stating that somebody took a document they were then refused.
+   *
+   * READ BEFORE LOG, SECONDLY, because reversing them lets a caller tell two refusals apart that
+   * must look the same: `recordDownload` refuses an unpublished tender and admits a published one
+   * whose pack is not this organisation's to read, so a log-first route answers one status for a
+   * tender being prepared and another for a tender it is not a participant on.
+   *
+   * LOG BEFORE BYTES, because a download outside the log is a download missing from the record of
+   * what each bidder was shown, and because — since the read takes a document id alone — the log's
+   * composite foreign key is now the only thing checking that the document belongs to the tender
+   * named in the url. A route that served the bytes first would serve tender A's document under
+   * tender B's url and then discover it. Both failures are mapped onto the same 404 below, so the
+   * pairing is a refusal and not a reconciliation problem.
+   *
+   * `test/publicTenderSurface.test.ts` holds the order, and
+   * `packages/db/test/packAccess.test.ts` proves the foreign key refuses the cross-tender row.
    */
   let file: PackFileBytes;
   try {
-    file = await publicPackDocumentBytes(requestId, documentId);
+    file = await packDocumentBytes(tenant.userId, tenant.orgId, documentId);
   } catch (e) {
-    const refusal = asRefusal(e);
+    const refusal = asRefusal(e, READ_FAULT);
     if (refusal) return refusal;
     throw e;
   }
 
   /*
-   * THE ORGANISATION COMES FROM THE SESSION AND FROM NOWHERE ELSE — not from a body field, not from
-   * a query parameter, not from a header. This is the only place that rule can be enforced, because
-   * `recordDownload`'s signature cannot: it takes `orgId` as a plain argument, deliberately, since
-   * it runs on `withTenant(null, null)` where there is no `app.active_org()` to compare against, so
-   * 0025's INSERT policy cannot authenticate the author of the row it admits.
+   * One downloader, which is also `pack_downloads_one_downloader`'s CHECK. It is always the
+   * organisation now: there is no anonymous caller left to mint a token for, so no token is minted,
+   * no cookie is set and no cookie is read. `mintAnonToken`, `reusableAnonToken`, `tokenCookiePath`,
+   * `PACK_TOKEN_COOKIE` and `PACK_TOKEN_MAX_AGE` are correct, tested and no longer called from
+   * anywhere; removing them is a separate decision from this behaviour change and is not taken here.
    *
-   * What that means if this route ever reads an organisation id off the request: anybody who can
-   * reach this url could pad a tender's downloader list with any organisation's id. That list is the
-   * addendum notification scope and the buyer's own view of who is pricing the work, and there is no
-   * UPDATE or DELETE path on `pack_downloads` through this role — so a forged row makes a rival
-   * appear, permanently, and to the buyer, to hold documents it never took, and **nobody can remove
-   * it**, including the buyer whose tender it is.
-   *
-   * `sessionTenant()` returns the Postgres organisation uuid for the Clerk session's active
-   * organisation, or null when there is no session at all. The uuid is the one `upsertOrganization`
-   * resolved from the verified Clerk organisation id — never a value that travelled in this request.
-   *
-   * AND IT IS WRAPPED, BECAUSE THIS IS A PUBLIC ROUTE THAT CALLS AN AUTHENTICATION PROVIDER.
-   * `proxy.ts`'s keyless branch serves every public route with `NextResponse.next()` and never runs
-   * `clerkMiddleware`, on the stated promise that "a clone with no Clerk keys still serves everything
-   * that does not need an account". Clerk's `auth()` raises when it cannot tell that
-   * `clerkMiddleware` ran, so without this `catch` a keyless clone would render the public pack page
-   * and 500 on every download — and this is the only non-`/app` surface in the application that
-   * calls `auth()` at all.
-   *
-   * Degrading to `null` is not a shortcut around the rule above: a caller whose session cannot be
-   * resolved **is** an anonymous caller, which is the branch this route already has, and the
-   * anonymous branch is strictly the less privileged of the two — it attributes the download to an
-   * opaque token instead of to an organisation. Nothing is admitted that would otherwise be refused:
-   * entitlement is the policy's, and the log write still has to succeed on its own.
+   * WHAT THIS MEANS FOR THE TABLE, said out loud because it changes what `pack_downloads` is for.
+   * Every new row names an organisation that is already a participant — and therefore already in the
+   * addendum notification scope `request_invitations` defines, already holding a `contact_email`. So
+   * the log stops being the notification scope (the design says so: "there is no unreachable
+   * participant to design around") and becomes evidence of *which file* a bidder took and *when*,
+   * which is a narrower and still useful job. The phantom-row problem it was hardened against is
+   * removed rather than mitigated: no anonymous `GET` means nothing can forge an addressee.
    */
-  let orgId: string | null = null;
   try {
-    const tenant = await sessionTenant();
-    /*
-     * AND THE ORGANISATION IS ONLY RECORDED IF IT HAS A PART IN THIS TENDER, which is the second
-     * half of the rule and the one the page's own notice depends on.
-     *
-     * `sessionTenant()` answers for *any* signed-in session: it has no relation to the tender, and
-     * it did not have one here either. So a rival with an account who merely opened an openly
-     * advertised pack and clicked `download` had its organisation written permanently into the
-     * buyer's downloader list — the addendum notification scope, and the buyer's own view of who is
-     * pricing the work — with no notice, no choice and no removal path for anybody through this
-     * role, while this page told them in bold that an opaque token was all that was kept. The spec
-     * is specific: "Identifying yourself is optional and buys direct notice of addenda." For that
-     * organisation it was neither.
-     *
-     * `relatedToRequest` is the buyer or an invited bidder, asked as the two terms the pack
-     * policies already use (`app.owns_request`, `app.invited_to_request`). Both of those are
-     * already in the notification scope by invitation, and both have already identified themselves
-     * to this tender, so recording them as themselves discloses nothing new. Everybody else is
-     * recorded as a token, which is what the notice now says and what the spec describes.
-     *
-     * THIS IS NOT AN ENTITLEMENT TEST, and the distinction is the reason the call is here rather
-     * than before the read. It cannot refuse a download and it cannot admit one: the bytes have
-     * already been served by the policy's leave, and both branches below log. It decides what the
-     * *row* says. `packages/db/src/packAccess.ts` states the same thing at the function.
-     */
-    if (tenant !== null && (await relatedToRequest(tenant.userId, tenant.orgId, requestId))) {
-      orgId = tenant.orgId;
-    }
-  } catch (e) {
-    console.error("pack download: no session or relation resolved, logging anonymously", e);
-  }
-
-  /*
-   * Exactly one downloader, which is also `pack_downloads_one_downloader`'s CHECK: a signed-in
-   * caller is logged as its organisation and nothing else, and a caller with no session as an
-   * opaque token. A session therefore does not get a token minted for it — "identifying yourself is
-   * optional and buys direct notice of addenda", and an organisation has already identified itself.
-   */
-  const jar = await cookies();
-  let downloader: { orgId: string } | { anonToken: string; tokenPresented: boolean };
-  // Set only when a token was minted on this request, so an existing cookie is not re-sent.
-  let minted: string | null = null;
-  if (orgId !== null) {
-    downloader = { orgId };
-  } else {
-    const reused = reusableAnonToken(jar.get(PACK_TOKEN_COOKIE)?.value);
-    if (reused === null) {
-      minted = mintAnonToken();
-      /*
-       * EVERY DOWNLOAD IS LOGGED, AND THE ROW SAYS WHICH KIND IT WAS. `tokenPresented: false` is
-       * the fact this request has and nothing else does: no cookie came back, so this token begins
-       * a new addressee.
-       *
-       * The declined alternative was to write *nothing* here, so a crawler — which keeps no
-       * cookies, so every pass mints again — stopped padding the buyer's list. It would also have
-       * dropped a supplier behind a privacy extension, a cookie-stripping proxy or `curl`, who
-       * would then take the documents and never receive the addendum that amended them. One
-       * boolean keeps every row and still lets the buyer tell a visitor that came back from one
-       * that fetched once; `downloadersFor` reads it per addressee, and 0027 carries the argument.
-       *
-       * It is not a crawler flag. A genuine supplier's first download is `false` too, which is why
-       * nobody may be dropped on the strength of it.
-       */
-      downloader = { anonToken: minted, tokenPresented: false };
-    } else {
-      // The cookie this process set on an earlier response came back, so this is the same visitor
-      // as before — the one thing a token is for.
-      downloader = { anonToken: reused, tokenPresented: true };
-    }
-  }
-
-  try {
-    await recordDownload({ requestId, packDocumentId: documentId, ...downloader });
+    await recordDownload({ requestId, packDocumentId: documentId, orgId: tenant.orgId });
   } catch (e) {
     /*
-     * The bytes are not served if the log write failed, and that is a decision rather than a
-     * fall-through. A download outside the log is a supplier outside the addendum notification
-     * scope — the one thing `pack_downloads` exists for, and the failure every regime surveyed
-     * treats as fatal to the procurement. The page is still readable, so the pack is not lost; this
-     * one fetch is refused and a retry is the right thing to do, which is why it is a 503.
+     * The bytes are not served if the log write failed, and that stays a decision rather than a
+     * fall-through — but its reason is weaker than it was and a reviewer should know which half
+     * survives. It used to be that a download outside the log was a supplier outside the addendum
+     * notification scope; under registration the supplier is in that scope by its invitation row
+     * whether this write lands or not. What survives is the evidentiary half: the log is the record
+     * of what this bidder was shown, and a bid disputed later is argued from it. The notice is still
+     * readable and the pack is not lost, so this one fetch is refused and a retry is the right thing
+     * to do, which is why it is a 503.
      *
-     * Every refusal `recordDownload` has was already excluded by the read above — the pack is
-     * published because `pack_is_public` said so, and the document belongs to this tender because
-     * the read matched on the pair — so reaching here means the database refused for a reason this
-     * route does not model. Which is exactly why the cause is logged rather than discarded: this is
-     * the one arm whose own comment says it cannot explain itself, and throwing away the only
-     * evidence of why it fired would leave an operator with a 503 and nothing else.
+     * The two refusals this arm *does* model — the cross-tender pairing and a request segment that
+     * names no published tender — are 404s, because they are statements about the url and not about
+     * this side. Anything else reaching here is a refusal this route does not model, which is why
+     * the cause is logged rather than discarded: an arm whose own comment says it cannot explain
+     * itself must not also throw away the only evidence of why it fired.
      */
-    console.error("pack download: the download could not be recorded, nothing served", e);
-    return refused(503, NOT_RECORDED);
-  }
-
-  if (minted !== null) {
-    /*
-     * Minted, so hand it back.
-     *
-     * `path` IS THIS TENDER AND NOT `/tender`, which is the difference between an addressee and an
-     * identity. `pack_downloads` needs "one visitor is one addressee **per tender**", because the
-     * list it feeds is one tender's addendum notification scope. A cookie at `/tender` with a
-     * year's life would be one token for every tender on the platform, and `downloadersFor` hands
-     * that token to each tender's *buyer* — so a buyer running five tenders would see that the same
-     * anonymous party took all five packs, and two buyers comparing lists could follow one bidder
-     * across organisations. That is a stronger linkage than deriving the token from an address,
-     * which the essay in `lib/v2/packDownload.ts` rejects for precisely this reason. Nothing needs
-     * cross-tender identity, so nothing gets it.
-     *
-     * `tokenCookiePath` is what builds it, and it refuses to build a path out of anything that is
-     * not a uuid — a `Path` assembled from a url segment is a cookie-attribute injection surface,
-     * and it returns null rather than falling back to `/tender`, because a fallback would quietly
-     * restore the cross-tender cookie this paragraph exists to remove.
-     *
-     * `httpOnly` because no script has a reason to read it and a script that could read it could
-     * copy it onto another visitor; `sameSite: "lax"` so a link from a notice or an email still
-     * carries it; `secure` only off localhost, so `pnpm dev` over plain HTTP keeps one token
-     * across a visit.
-     */
-    const path = tokenCookiePath(requestId);
-    if (path !== null) {
-      jar.set(PACK_TOKEN_COOKIE, minted, {
-        path,
-        maxAge: PACK_TOKEN_MAX_AGE,
-        httpOnly: true,
-        sameSite: "lax",
-        secure: process.env.NODE_ENV === "production",
-      });
-    }
+    const refusal = asRefusal(e, LOG_FAULT);
+    if (refusal) return refusal;
+    throw e;
   }
 
   return new Response(new Uint8Array(file.bytes), { status: 200, headers: served(file) });
 }
 
 /**
- * The same answer as `GET` without the body — and **without the log**, which is the whole reason
- * this export exists. See the file docstring: Next answers `HEAD` from `GET` when no `HEAD` is
- * exported, so every `HEAD` probe would otherwise write a permanent row claiming a download that
- * transferred nothing.
+ * The same answer as `GET` without the body — and **without the log**, which is the whole reason this
+ * export exists. See the file docstring: Next answers `HEAD` from `GET` when no `HEAD` is exported,
+ * so every `HEAD` probe would otherwise write a permanent row claiming a download that transferred
+ * nothing.
  *
- * It still performs the entitlement read, because a `HEAD` must give the same status and the same
- * `Content-Length` as the `GET` it precedes, and both come from the row and its bytes. It mints no
- * token and sets no cookie: there is nothing to address, because nothing was taken.
+ * It still resolves the session and still performs the entitlement read, because a `HEAD` must give
+ * the same status and the same `Content-Length` as the `GET` it precedes, and both come from the row
+ * and its bytes. A caller with no session gets the same redirect to the notice, for the same reason.
  *
  * The body is `null` rather than the bytes. A `HEAD` response must carry no body, and the runtime
  * strips one anyway — passing it would read and copy the file for nothing.
@@ -303,15 +248,66 @@ export async function HEAD(
   { params }: { params: Promise<{ request: string; document: string }> },
 ) {
   const { request: requestId, document: documentId } = await params;
+  const tenant = await resolveSession();
+  if (tenant === null) return seeTheNotice(requestId);
   let file: PackFileBytes;
   try {
-    file = await publicPackDocumentBytes(requestId, documentId);
+    file = await packDocumentBytes(tenant.userId, tenant.orgId, documentId);
   } catch (e) {
-    const refusal = asRefusal(e);
+    const refusal = asRefusal(e, READ_FAULT);
     if (refusal) return refusal;
     throw e;
   }
   return new Response(null, { status: 200, headers: served(file) });
+}
+
+/**
+ * The session, or null — one resolver for both methods so they cannot come to different conclusions
+ * about the same caller. See the note in `GET` for why the `catch` degrades instead of raising.
+ */
+async function resolveSession() {
+  try {
+    return await sessionTenant();
+  } catch (e) {
+    console.error("pack download: no session could be resolved, serving the notice instead", e);
+    return null;
+  }
+}
+
+/**
+ * A caller with no session is sent to the tender's own notice, which is public.
+ *
+ * `303 See Other` rather than `302` or `307`: the honest meaning is "what you asked for is not here,
+ * and the thing to look at instead is over there, fetched with GET", which is what 303 says and what
+ * a browser does with it. A 307 would promise that the method and body survive, which is not what is
+ * happening, and a 404 would deny the existence of a tender whose notice this process serves at 200.
+ *
+ * `encodeURIComponent` AND NOT A UUID TEST, which is the one judgement in this function. The request
+ * segment is whatever was in the url — the one input in this system nobody has checked first — and a
+ * `Location` assembled from it by concatenation is a header-injection surface: a CR or an LF would
+ * either split the header or, under Node, raise and turn a redirect into a 500. Encoding neutralises
+ * every one of those and keeps the behaviour honest for an id that is not a uuid, which lands on the
+ * notice's own 404 — the same answer that address gives a visitor who types it. A uuid test here
+ * would have to decide what to do with the other case, and every answer to that is a worse version
+ * of "show them the notice".
+ *
+ * The hardening headers come along, and `no-store` is the one that matters: this url answers a
+ * redirect to one caller and bytes to another, so a shared cache holding either would serve the
+ * wrong one to the next person. `vary: cookie` says the same thing to a cache that stores anyway.
+ */
+function seeTheNotice(requestId: string): Response {
+  return new Response(
+    "That tender's documents are served to the companies registered on it. Its notice is public.\n",
+    {
+      status: 303,
+      headers: {
+        ...DOCUMENT_RESPONSE_HEADERS,
+        "content-type": "text/plain; charset=utf-8",
+        location: `/tender/${encodeURIComponent(requestId)}`,
+        vary: "cookie",
+      },
+    },
+  );
 }
 
 /** One header set for both methods, so a `HEAD` cannot drift from the `GET` it describes. */
@@ -325,27 +321,55 @@ function served(file: PackFileBytes): Record<string, string> {
 }
 
 /**
- * The read's two outcomes that are answers rather than crashes, mapped once so `GET` and `HEAD`
- * cannot come to different conclusions about the same tender. Returns null for anything else, which
- * the caller rethrows.
+ * A `PackError` turned into the one answer it deserves, mapped once so no two arms of this route can
+ * come to different conclusions about the same sentence.
+ *
+ * `NOT_SERVABLE` is the single 404, whichever of the two calls raised it. Anything else is this
+ * side's fault in the caller's eyes and gets the status and sentence the arm passed in — a storage
+ * fault from the read, an unmodelled refusal from the log — with the mechanism going to the operator
+ * rather than to the visitor. Returns null for anything that is not a `PackError`, which the caller
+ * rethrows.
  */
-function asRefusal(e: unknown): Response | null {
+function asRefusal(e: unknown, arm: Arm): Response | null {
   if (!(e instanceof PackError)) return null;
-  if (e.message === NO_SUCH_DOCUMENT) return refused(404, NOT_FOUND);
-  // A blob that is missing or does not match its hash. Not a permission answer: the row exists and
-  // this tender is public, so the honest answer is that this side is broken — said as a status, with
-  // the mechanism going to the operator rather than to the visitor.
-  console.error("pack download: a pack document's stored bytes could not be served", e);
-  return refused(500, FAULT);
+  if (NOT_SERVABLE.has(e.message)) return refused(404, NOT_FOUND);
+  console.error(`pack download: ${arm.note}`, e);
+  return refused(arm.status, arm.sentence);
 }
+
+/**
+ * What each call site does with a `PackError` that is not one of `NOT_SERVABLE`'s, declared next to
+ * the mapper so the two arms can be read side by side rather than found at their call sites.
+ *
+ * `READ_FAULT` is a blob that is missing or does not match its content hash. Not a permission answer:
+ * the row exists and the policy admitted it, so the honest answer is that this side is broken —
+ * answering "no such document" would hide it from the only person who could notice.
+ *
+ * `LOG_FAULT` is the arm whose own comment says it cannot explain itself. Every refusal
+ * `recordDownload` has that this route can reason about is in `NOT_SERVABLE`, so reaching here means
+ * the database refused for a reason this route does not model, and the cause goes to the operator.
+ */
+type Arm = { sentence: string; status: number; note: string };
+
+const READ_FAULT: Arm = {
+  sentence: FAULT,
+  status: 500,
+  note: "a pack document's stored bytes could not be served",
+};
+
+const LOG_FAULT: Arm = {
+  sentence: NOT_RECORDED,
+  status: 503,
+  note: "the download could not be recorded, nothing served",
+};
 
 /**
  * Every non-200 this route serves, with the same hardening headers as the bytes.
  *
  * The headers are not decoration on a fixed `text/plain` body: `DOCUMENT_RESPONSE_HEADERS` carries
- * `x-robots-tag: noindex, nofollow`, and a crawler that is told not to follow this url is a crawler
- * that does not write a row into the buyer's notification scope. A refusal is as worth saying that
- * on as a success.
+ * `x-robots-tag: noindex, nofollow` and `cache-control: private, no-store`, and a response whose
+ * status depends on who is asking must not be cached for the next person. A refusal is as worth
+ * saying that on as a success.
  */
 function refused(status: number, sentence: string): Response {
   return new Response(`${sentence}\n`, {

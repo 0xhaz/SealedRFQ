@@ -3,20 +3,29 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * Structural tripwires over the three files that serve a tender to somebody with no account.
+ * Structural tripwires over the three files that serve a tender's notice and its pack: the public
+ * page, the download route, and the header-and-token library behind the route.
  *
  * There is no jsdom and no React Testing Library in this suite, so a server component cannot be
  * rendered here and a route handler cannot be invoked against a real database. What *can* be held is
  * the property that none of these files restates a rule belonging to the database — and that is
  * exactly the property a reviewer cannot check by reading a diff six months from now.
  *
- * WHY A TEST OVER SOURCE TEXT AT ALL. `packages/db/test/publicPack.test.ts` proves migration 0026's
- * terms by deleting them: it drops `published_at IS NOT NULL` from `clarifications_public_pack` and
- * watches an undisclosed answer reach a reader with no session. That run is only honest while the
- * policy is the **one** layer. If the public page grows a disclosure filter, or the download route
- * grows an invite-only check, the deletion stops being observable and the proof silently becomes a
- * proof of the second layer. Nothing in either package would report it. The coupling is real and it
- * is invisible, so it gets a test.
+ * WHAT 0031 CHANGED, because this file was written against the surface before it. The documents and
+ * the clarification register moved behind registration: the page serves the notice — the tender's
+ * facts, its published versions, its addenda — and a panel saying what registering buys, and the
+ * download route requires a session and reads through the organisation-scoped `packDocumentBytes`.
+ * The anonymous download token is gone from the route and the rules about it are gone with it; the
+ * library that mints it is deliberately still there, uncalled, and this file no longer asserts that
+ * the route calls it.
+ *
+ * WHY A TEST OVER SOURCE TEXT AT ALL. `packages/db/test/publicPack.test.ts` proves the gate by
+ * mutating it: it re-creates `pack_documents_public_pack` and watches documents reach a reader with
+ * no session. That run is only honest while the policy is the **one** layer. If the public page
+ * grows a publication filter, or the download route grows a participation check of its own, the
+ * mutation stops being observable and the proof silently becomes a proof of the second layer.
+ * Nothing in either package would report it. The coupling is real and it is invisible, so it gets a
+ * test.
  *
  * WHAT TO DO IF ONE OF THESE FAILS AND YOU BELIEVE THE FILTER IS RIGHT: do not widen the test. Stop,
  * and say so — the cost is a security proof that no longer proves anything, and whoever reviews your
@@ -64,13 +73,13 @@ describe("the public tender surface restates no entitlement rule", () => {
     // Both files argue about these terms in their own comments, which is what makes them a usable
     // self-test: if the stripper ever stops working, every assertion below fails loudly rather than
     // passing on prose.
-    expect(read(PAGE)).toContain("published_at");
-    expect(code(PAGE)).not.toContain("published_at");
+    expect(read(PAGE)).toContain("invite_only");
+    expect(code(PAGE)).not.toContain("invite_only");
     expect(read(ROUTE)).toContain("invite_only");
     expect(code(ROUTE)).not.toContain("invite_only");
     // And the right files are being read at all.
     expect(code(PAGE)).toContain("publicTender");
-    expect(code(ROUTE)).toContain("publicPackDocumentBytes");
+    expect(code(ROUTE)).toContain("packDocumentBytes");
   });
 
   it("has no publication, disclosure or invite-only test on the page", () => {
@@ -84,45 +93,93 @@ describe("the public tender surface restates no entitlement rule", () => {
   });
 
   /**
-   * The privacy notice says what is recorded, and the sentence it replaced is forbidden.
+   * The notice states the price of the documents before a supplier pays it, and the two sentences it
+   * replaced are forbidden.
    *
-   * THE GAP THIS CLOSES. The route's behaviour is tripwired twice — the organisation is produced in
-   * one place and only behind `relatedToRequest` — and the *paragraph that tells a visitor about it*
-   * had nothing at all. So the one thing the finding was actually about could have been reverted to
-   * "an opaque token in a cookie and nothing else about you" with every behavioural test still
-   * green, and the page would be lying again while the code was right.
+   * THE GAP THIS CLOSES, which is the same gap in its third form. The page's paragraph about what a
+   * download records has been wrong twice — once when it promised a signed-in rival anonymity it did
+   * not have, and again the moment 0031 put the documents behind registration while the paragraph
+   * still said "You do not need an account to read this" of the *pack*. Behaviour has tripwires; the
+   * sentence that tells a supplier what is about to happen to them had none, so it is the part that
+   * silently goes false.
    *
-   * The negative is the load-bearing half: that exact claim is false for a signed-in buyer or
-   * invited supplier, whose organisation the row names. The positives are the three facts a visitor
-   * is deciding on — what the row holds, that the token is scoped to this tender and not to the
-   * surface, and that the log cannot be pruned — plus the exception stated rather than omitted,
-   * because an omitted exception is how the sentence became false the first time.
+   * THE NEGATIVES ARE THE LOAD-BEARING HALF. Both forbidden strings were true of the system as built
+   * and are false now: no account reads the documents, and nothing is recorded against an opaque
+   * token any more because no tokenless caller is served at all. A page that still said either would
+   * be inviting a supplier to act on a promise this system no longer keeps.
+   *
+   * THE POSITIVES ARE THE THREE FACTS A SUPPLIER IS DECIDING ON: that the notice is free, that the
+   * documents need a registered company, and — the one a page would omit first — that registering
+   * puts their company's name where the buyer can see it. The design calls that a ceiling rather than
+   * an accident ("Anonymity has a ceiling. It is set at the notice"), and a ceiling a supplier only
+   * discovers after crossing it is not one.
    *
    * Over `code(PAGE)` and not the raw file, like everything else here: the notice is rendered text,
    * so stripping comments is what stops this passing on a comment that merely discusses it.
    */
-  it("tells a visitor what the download log records, and the exception to it", () => {
+  it("tells a supplier what registering costs before it asks them to register", () => {
     const src = code(PAGE);
+    // The two promises the old surface made and this one cannot keep.
     expect(src).not.toContain("nothing else about you");
-    expect(src).toMatch(/opaque random token/);
-    expect(src).toMatch(/cookie scoped to this tender/);
-    expect(src).toMatch(/append-only/);
-    expect(src).toMatch(/invited to this tender, the row names your[\s\n]+organisation/);
+    expect(src).not.toContain("opaque random token");
+    // What is free, what is not, and what registering discloses.
+    expect(src).toMatch(/do not need an account to read this notice/);
+    expect(src).toMatch(/documents need a registered company/);
+    expect(src).toMatch(/name goes on this\s+tender's participant list, which the buyer can see/);
+    // And the addenda are explained as the reason the notice is worth reading first, which is the
+    // whole argument for 0031's asymmetry.
+    expect(src).toMatch(/Read the addenda first/);
   });
 
-  it("renders the register row the accessor returned, undisclosed included", () => {
-    /*
-     * The positive half, and the reason the negative half is not enough on its own. Deleting
-     * `published_at IS NOT NULL` from the policy has to be *observable on this page*: the entry must
-     * render whatever `publishedAt` it was handed, null included, rather than being skipped. A page
-     * whose register read `r.publishedAt !== null && <row/>` has no `.filter(` in it, would pass the
-     * check above, and would hide the mutation just as completely.
-     */
+  /**
+   * The documents and the register are not on this page, held as the absence of the code that would
+   * put them there.
+   *
+   * WHY AN ABSENCE AND NOT A POLICY TEST. The policies are proved in `packages/db`, by mutation. What
+   * this file can hold is that the page does not *try*: a `publicPackDocuments` added back to
+   * `@sealedrfq/db/publicPack` and called here would be a second route around 0031, in the one place
+   * a reviewer reading a migration diff would not look. The import list is the narrowest place to say
+   * it, because a page cannot render what it did not read.
+   */
+  it("reads only the notice, and nothing the gate withholds", () => {
     const src = code(PAGE);
-    expect(src).toContain("register.map(");
-    expect(src).toMatch(/r\.publishedAt === null \? "—" : instant\(r\.publishedAt\)/);
-    expect(src).not.toMatch(/r\.publishedAt !== null &&/);
-    expect(src).not.toMatch(/r\.answer !== null &&/);
+    expect(src).toMatch(
+      /import \{ publicAddenda, publicPackVersions, publicTender \} from "@sealedrfq\/db\/publicPack";/,
+    );
+    for (const gated of [
+      /publicPackDocuments/,
+      /publicClarifications/,
+      /publicPackDocumentBytes/,
+      /packDocumentBytes/,
+      /clarificationsFor/,
+      /effectivePackDocuments/,
+    ]) {
+      expect([String(gated), gated.test(src)]).toEqual([String(gated), false]);
+    }
+    // And no download link, which is also why `app/robots.ts` and this page's `nofollow` now defend
+    // nothing: there is no url here whose fetch writes a row.
+    expect(src).not.toContain("/download/");
+    expect(src).not.toContain('rel="nofollow"');
+  });
+
+  /**
+   * The addenda and the versions ARE on this page, rendered from whatever the accessor returned.
+   *
+   * The positive half of 0031, and the half a later reader is most likely to undo by "finishing the
+   * job" — dropping `addenda_public_pack` to match `pack_documents_public_pack`, or quietly dropping
+   * the panel. A supplier reading the notice must be able to see that the requirement moved before
+   * they spend anything, registering included; hiding it would manufacture the staleness the manifest
+   * root exists to detect.
+   */
+  it("renders every addendum and every version the accessors returned", () => {
+    const src = code(PAGE);
+    expect(src).toContain("addenda.map(");
+    expect(src).toContain("versions.map(");
+    // Rendered unconditionally per row: a `a.summary && <row/>` would hide the one field that says
+    // what moved, with no `.filter(` for the check below to see.
+    expect(src).toContain("{a.summary}");
+    expect(src).not.toMatch(/a\.summary &&/);
+    expect(src).not.toMatch(/v\.ordinal [!=]== /);
   });
 });
 
@@ -130,98 +187,137 @@ describe("the download route's organisation comes from the session", () => {
   /*
    * The whole of the reason, here rather than only in the route's comment, because a comment is not
    * a test: anybody who can reach this url could otherwise pad a tender's downloader list with any
-   * organisation's id. That list is the addendum notification scope and the buyer's own view of who
-   * is pricing the work, and `pack_downloads` has no UPDATE or DELETE path through this role — so a
-   * forged row is permanent and nobody, the buyer included, can take it out.
+   * organisation's id. That list is the buyer's own view of who is pricing the work, and
+   * `pack_downloads` has no UPDATE or DELETE path through this role — so a forged row is permanent
+   * and nobody, the buyer included, can take it out.
+   *
+   * Since 0031 the session is also what *authorises* the read, so the same list is shorter than it
+   * was: there is no `relatedToRequest` deciding what the row should say, because a caller who is not
+   * a participant is not served any bytes to record. That function is still in `packages/db` and is
+   * no longer called from here, which is a retirement rather than a loosening — the rule it asked for
+   * is the rule `pack_documents_owner_or_invited` applies to the read.
    */
   it("produces an organisation id in one place, out of the verified session", () => {
     const src = code(ROUTE);
     expect(src).toContain("await sessionTenant()");
-    // Every line that mentions an organisation id, in order. A seventh one is a failure whatever
-    // it says, which is the point: this is the list a reviewer has to look at again.
+    // Every line that mentions the tenant or an organisation id, in order. A further one is a
+    // failure whatever it says, which is the point: this is the list a reviewer has to look at
+    // again.
     const lines = src
       .split("\n")
       .map((l) => l.trim())
-      .filter((l) => l.includes("orgId"));
+      .filter((l) => l.includes("orgId") || l.includes("tenant"));
     expect(lines).toEqual([
-      "let orgId: string | null = null;",
-      // The assignment is now behind a relation test as well as behind the session, which is the
-      // fix for the false privacy notice: a signed-in visitor with no part in this tender is
-      // recorded as a token, not as its organisation. `relatedToRequest` decides what the row
-      // *says* and never whether the bytes are served — the policy has already served them.
-      "if (tenant !== null && (await relatedToRequest(tenant.userId, tenant.orgId, requestId))) {",
-      "orgId = tenant.orgId;",
-      "let downloader: { orgId: string } | { anonToken: string; tokenPresented: boolean };",
-      "if (orgId !== null) {",
-      "downloader = { orgId };",
+      // Where the session comes from, which is the first line of the rule rather than a detail: a
+      // `tenant` built out of anything but `@/lib/v2/tenant` is the finding this list exists for.
+      'import { sessionTenant } from "@/lib/v2/tenant";',
+      "const tenant = await resolveSession();",
+      "if (tenant === null) return seeTheNotice(requestId);",
+      "file = await packDocumentBytes(tenant.userId, tenant.orgId, documentId);",
+      "await recordDownload({ requestId, packDocumentId: documentId, orgId: tenant.orgId });",
+      // HEAD resolves the same session and reads with it, and logs nothing.
+      "const tenant = await resolveSession();",
+      "if (tenant === null) return seeTheNotice(requestId);",
+      "file = await packDocumentBytes(tenant.userId, tenant.orgId, documentId);",
     ]);
   });
 
   /**
-   * The organisation is recorded only for an organisation with a part in the tender, and the
-   * relation is asked of the database rather than worked out here.
+   * The read is performed as the session and the row names that same session's organisation, which
+   * is what makes "the organisation recorded had a part in this tender" true by sequence rather than
+   * by a second query.
    *
-   * Held structurally for the same reason the rest of this block is: there is no database in this
-   * suite. What it can hold is that the *shape* survives — one call, inside the same `try`, with
-   * the session's own user and organisation and this url's request id, and the assignment inside
-   * its branch. `packages/db/test/packAccess.test.ts` is where the predicate's answers are proved.
-   *
-   * Why this matters enough for a tripwire: dropping the call restores the finding. Every
-   * signed-in visitor's organisation goes back into a buyer's permanent downloader list — a table
-   * with no UPDATE and no DELETE path through this role — and the paragraph on the page that says
-   * otherwise becomes false again. The page and the route have to agree about this, and only one
-   * of them can enforce it.
+   * `packDocumentBytes` succeeds only when `pack_documents_owner_or_invited` admits the row — the
+   * same two terms `relatedToRequest` used to ask — and `recordDownload`'s composite foreign key
+   * then ties the row to the tender named in the url. So dropping either the session argument from
+   * the read or `tenant.orgId` from the log breaks the chain, and this is the test that says so.
    */
-  it("records a signed-in organisation only when it has a part in the tender", () => {
+  it("reads as the session and records that same organisation", () => {
     const src = code(ROUTE);
-    const block = src.slice(src.indexOf("let orgId"), src.indexOf("const jar = await cookies()"));
-    expect(block).toContain("const tenant = await sessionTenant();");
-    expect(block).toContain("relatedToRequest(tenant.userId, tenant.orgId, requestId)");
-    // Exactly one call site, and the assignment it guards.
-    expect(src.match(/relatedToRequest\(/g) ?? []).toHaveLength(1);
-    expect(block).toMatch(/\)\) \{\s*orgId = tenant\.orgId;\s*\}/);
+    expect(
+      src.match(/packDocumentBytes\(tenant\.userId, tenant\.orgId, documentId\)/g) ?? [],
+    ).toHaveLength(2);
+    expect(src).toContain(
+      "await recordDownload({ requestId, packDocumentId: documentId, orgId: tenant.orgId });",
+    );
     // And the relation is not re-stated as a term of its own: the two predicates live in the
-    // database, where the pack policies already ask them.
-    for (const restated of [/request_invitations/, /owns_request/, /invited_to_request/]) {
+    // database, where the pack policy already asks them.
+    for (const restated of [
+      /request_invitations/,
+      /owns_request/,
+      /invited_to_request/,
+      /relatedToRequest/,
+    ]) {
       expect([String(restated), restated.test(src)]).toEqual([String(restated), false]);
     }
   });
 
-  it("degrades to anonymous when the session cannot be resolved", () => {
+  /**
+   * A caller with no session is sent to the notice, and the two halves of that are both decisions.
+   *
+   * A 404 WOULD BE A LIE. The tender exists and `/tender/<request>` answers 200 for it to anybody, so
+   * a child route claiming the thing does not exist would contradict its own parent and send a
+   * supplier hunting for a broken link instead of a registration button. And a sign-in redirect from
+   * `proxy.ts` would be worse still: it assumes the reader has an account and drops the tender they
+   * were looking at, which is why `/tender/(.*)` stays in the public matcher although nothing here is
+   * served without a session.
+   *
+   * THE LOCATION IS ENCODED AND NOT UUID-TESTED. The request segment is whatever was in the url, and
+   * a `Location` built from it by concatenation is a header-injection surface — a CR or an LF either
+   * splits the header or, under Node, raises and turns a redirect into a 500.
+   */
+  it("redirects a caller with no session to the tender's public notice", () => {
+    const src = code(ROUTE);
+    expect(src).toContain("function seeTheNotice(requestId: string): Response");
+    expect(src).toMatch(/status: 303,/);
+    expect(src).toContain("location: `/tender/${encodeURIComponent(requestId)}`");
+    // Both handlers, before any read: a HEAD with no session must answer the same thing as a GET.
+    expect(
+      src.match(/if \(tenant === null\) return seeTheNotice\(requestId\);/g) ?? [],
+    ).toHaveLength(2);
+    // And it is never a 404 and never a sign-in redirect.
+    expect(src).not.toMatch(/sign-in/);
+    expect(src).not.toMatch(/notFound\(/);
+    // The response must not be cached: this url answers a redirect to one caller and bytes to
+    // another. `DOCUMENT_RESPONSE_HEADERS` carries `no-store`; `vary` says it again.
+    expect(src).toMatch(/vary: "cookie"/);
+  });
+
+  it("degrades to no session when the session cannot be resolved", () => {
     /*
-     * This is the only public surface in the application that calls Clerk `auth()` — through
-     * `sessionTenant` — and `proxy.ts`'s keyless branch promises that a clone with no Clerk keys
-     * still serves everything that needs no account. `auth()` raises when it cannot tell that
-     * `clerkMiddleware` ran, so an unwrapped call would render the public pack page and 500 on every
-     * download.
+     * This is the only surface outside `/app` that calls Clerk `auth()` — through `sessionTenant` —
+     * and `proxy.ts`'s keyless branch promises that a clone with no Clerk keys still serves
+     * everything that needs no account. `auth()` raises when it cannot tell that `clerkMiddleware`
+     * ran, so an unwrapped call would render the public notice and 500 on every download.
      *
      * Held as structure because there is no way to exercise it here: the keyless path needs the dev
      * server restarted without keys. What the test can hold is that the call is inside a `try` whose
-     * `catch` leaves `orgId` at its `null` initialiser rather than rethrowing — which is the
-     * *anonymous* branch, strictly the less privileged of the two, and admits nothing that would
-     * otherwise be refused.
+     * `catch` returns `null` rather than rethrowing — which is the *no-session* branch, strictly the
+     * less privileged of the two, and serves no bytes at all.
      */
     const src = code(ROUTE);
-    const block = src.slice(src.indexOf("let orgId"), src.indexOf("const jar = await cookies()"));
-    expect(block).toMatch(/let orgId: string \| null = null;\s*try \{/);
-    expect(block).toMatch(/\} catch \(e\) \{[\s\S]*console\.error\([\s\S]*\}/);
-    // No rethrow, and no second assignment inside the catch: the initialiser is the fallback.
+    const block = src.slice(src.indexOf("async function resolveSession()"));
+    expect(block).toMatch(/try \{\s*return await sessionTenant\(\);\s*\} catch \(e\) \{/);
+    expect(block).toContain("console.error(");
+    expect(block).toMatch(/return null;/);
     expect(block.slice(block.indexOf("catch"))).not.toContain("throw");
-    expect(block.slice(block.indexOf("catch"))).not.toContain("orgId =");
   });
 
   it("never touches the incoming request object, in either handler", () => {
     /*
      * Held as "the request parameter is unused": each handler names it with a leading underscore and
      * that name occurs once, in the signature. Reading anything off it means renaming it, which
-     * fails this test. The cookie still reaches the route, through `cookies()` from `next/headers`,
-     * and that is the one request-scoped value it is allowed — a value this process minted itself on
-     * an earlier response, and one that authorises nothing.
+     * fails this test.
      *
-     * Two handlers now, because `HEAD` must not log and the alternative — one handler branching on
+     * Two handlers, because `HEAD` must not log and the alternative — one handler branching on
      * `request.method` — is the thing this test forbids. So the rule is stated over every `Request`
      * parameter in the file rather than over one name, and a third handler is covered the day it
      * lands.
+     *
+     * `cookies()` is gone from the reach list below as a *forbidden* call rather than a permitted
+     * one: 0031 left no anonymous caller to mint a token for, so the route reads no request-scoped
+     * value at all. The session arrives through `sessionTenant`, which resolves it out of Clerk
+     * rather than out of anything this request said about itself.
      */
     const src = code(ROUTE);
     const params = [...src.matchAll(/(\w+): Request,/g)].map((m) => m[1]);
@@ -235,6 +331,7 @@ describe("the download route's organisation comes from the session", () => {
       /nextUrl/,
       /\.headers/,
       /\bheaders\(\)/,
+      /\bcookies\(\)/,
       /\.json\(\)/,
       /formData\(\)/,
       /new URL\(/,
@@ -245,87 +342,102 @@ describe("the download route's organisation comes from the session", () => {
   });
 });
 
-describe("the download route's two load-bearing sequencing rules", () => {
-  it("reads the document before it logs the download", () => {
+describe("the download route's load-bearing sequencing rules", () => {
+  it("resolves the session, reads the document, then logs the download", () => {
     /*
-     * The order is argued at length in the route and had no test, which is the gap fix round 1
-     * closes. Reversed, two things go wrong at once:
+     * Three positions and two rules, both argued at length in the route.
      *
-     *   `recordDownload`'s INSERT policy admits a *published invite-only* tender — its only term is
-     *   `pack_is_published` — while the read is admitted only by `pack_is_public`. So a log-first
-     *   route writes a permanent, unremovable row saying somebody took a document it then refused.
+     *   THE READ BEFORE THE LOG. `recordDownload`'s INSERT policy has one term — the pack is
+     *   published — while the read is admitted only by `pack_documents_owner_or_invited`. So a
+     *   log-first route writes a permanent, unremovable row saying somebody took a document it then
+     *   refused; and because the log *refuses* an unpublished tender while admitting a published one
+     *   this organisation may not read, a log-first route also answers two different statuses for
+     *   two states that must look the same.
      *
-     *   And `recordDownload` *refuses* an unpublished tender, so a log-first route answers 503 there
-     *   and 404 for the invite-only one — which lets a stranger tell a tender being prepared from a
-     *   tender it was not invited to. That is the distinction this whole surface exists to refuse,
-     *   and it is observable without looking in the database.
+     *   THE SESSION BEFORE THE READ, which is trivially true of the code and worth asserting anyway:
+     *   `packDocumentBytes` has no sessionless spelling, so a read placed first would have to invent
+     *   one.
      *
-     * Asserted as an order rather than as two adjacent lines, so a reformat or an extracted helper
+     * Asserted as an order rather than as adjacent lines, so a reformat or an extracted helper
      * between them does not break it.
      */
     const src = code(ROUTE);
-    const read = src.indexOf("publicPackDocumentBytes(");
+    const session = src.indexOf("resolveSession()");
+    const read = src.indexOf("packDocumentBytes(");
     const log = src.indexOf("recordDownload(");
-    expect(read).toBeGreaterThan(-1);
-    expect(log).toBeGreaterThan(-1);
+    expect([session, read, log].every((i) => i > -1)).toBe(true);
+    expect(session).toBeLessThan(read);
     expect(read).toBeLessThan(log);
   });
 
   it("refuses the bytes when the download could not be logged", () => {
     /*
-     * A download outside the log is a supplier outside the addendum notification scope, which is the
-     * one thing `pack_downloads` exists for. So the `catch` around `recordDownload` must *return*,
-     * not fall through to the response — and it must log the cause, because the route's own comment
-     * says this arm fires only for reasons it does not model, and an arm that discards the evidence
-     * of why it fired leaves an operator with a 503 and nothing else.
+     * Two reasons now, and the weaker one is the one that changed. The log is no longer the addendum
+     * notification scope — every downloader is a registered participant, reachable through its
+     * invitation row whether this write lands or not — but it is still the record of what this bidder
+     * was shown, which is what a disputed bid is argued from. So the `catch` must *return*, not fall
+     * through to the response, and it must log the cause, because the arm fires only for reasons the
+     * route does not model and an arm that discards the evidence of why it fired leaves an operator
+     * with a 503 and nothing else.
      */
     const src = code(ROUTE);
     const from = src.indexOf("await recordDownload(");
     const block = src.slice(from, src.indexOf("return new Response(new Uint8Array"));
-    expect(block).toContain("console.error(");
-    expect(block).toMatch(/return refused\(503, NOT_RECORDED\);/);
+    expect(block).toContain("asRefusal(e, LOG_FAULT)");
+    expect(block).toMatch(/if \(refusal\) return refusal;/);
+    expect(block).toContain("throw e;");
+    // And the fault arm says 503 and logs, in one place, for both this route's callers of it.
+    expect(src).toMatch(/const LOG_FAULT: Arm = \{\s*sentence: NOT_RECORDED,\s*status: 503,/);
+    expect(src).toContain("console.error(`pack download: ${arm.note}`, e);");
   });
 
   /**
-   * Every download is logged, and the row says whether the token was presented or minted.
+   * ONE 404 FOR SIX REFUSALS, which is the disclosure rule of this route and the thing most likely
+   * to be lost by a well-meaning edit.
    *
-   * THE SHAPE OF A DECLINED FIX, kept as a test because the declined version is the tempting one. A
-   * reviewer proposed that a tokenless `GET` write nothing, to stop a cookieless crawler padding
-   * the buyer's notification scope. That would also drop a supplier behind a privacy extension or
-   * a cookie-stripping proxy, who takes the documents and then never receives the addendum that
-   * amends them — the failure every regime surveyed treats as fatal. So both branches log, and the
-   * boolean is what the buyer reads instead.
+   * A document id that is not a uuid, a uuid matching nothing, a document this organisation may not
+   * read, a document belonging to a *different* tender than the url names, a url naming a tender with
+   * no published pack, and a request segment that is not a uuid must be one status with one sentence.
+   * Four of the six come back from the read and two from the log, so the set lives in one place and
+   * both arms consult it — and a reviewer can count it.
    *
-   * Asserted as "both branches carry a provenance and neither skips the call": a `recordDownload`
-   * inside either `if` arm, or a `return` before it, is what this would become if somebody
-   * reintroduced the gate.
+   * THE CROSS-TENDER PAIRING IS IN THAT SET ON PURPOSE. The sessionless reader took both ids and
+   * checked them in its own WHERE clause; `packDocumentBytes` takes a document id alone, so the pair
+   * is checked by `pack_downloads_document_same_request` on the log write — which is why the log
+   * happens before the bytes, and why its refusal is a 404 rather than a 503.
    */
-  it("logs both the minted and the presented token, and labels which", () => {
+  it("answers one sentence for every id it cannot serve", () => {
     const src = code(ROUTE);
-    expect(src).toContain("downloader = { anonToken: minted, tokenPresented: false };");
-    expect(src).toContain("downloader = { anonToken: reused, tokenPresented: true };");
-    // One log call, after both branches, taking whichever downloader was built — so neither arm
-    // can be the one that does not log.
-    expect(src).toMatch(
-      /await recordDownload\(\{ requestId, packDocumentId: documentId, \.\.\.downloader \}\)/,
-    );
-    const built = src.slice(src.indexOf("let downloader"), src.indexOf("await recordDownload("));
-    expect(built).not.toContain("return");
+    const set = src.slice(src.indexOf("const NOT_SERVABLE"), src.indexOf("type PackFileBytes"));
+    for (const refusal of [
+      "no such pack document",
+      "no such pack document, or it is not yours to read",
+      "no such pack document on that tender",
+      "that tender has no published pack, so there is nothing to download",
+      "that is not a request id",
+      "that is not an organisation id",
+    ]) {
+      expect([refusal, set.includes(`"${refusal}"`)]).toEqual([refusal, true]);
+    }
+    // One sentence, one status, consulted in one place by both arms.
+    expect(src.match(/NOT_SERVABLE\.has\(/g) ?? []).toHaveLength(1);
+    expect(src.match(/refused\(404, NOT_FOUND\)/g) ?? []).toHaveLength(1);
+    expect(src.match(/asRefusal\(/g) ?? []).toHaveLength(4);
   });
 
   it("logs the download in GET and not in HEAD", () => {
     /*
      * Next answers `HEAD` from `GET` when no `HEAD` is exported, so without the export a `HEAD`
      * probe would write a row asserting a download that transferred nothing — a false statement in
-     * an evidentiary table with no UPDATE and no DELETE path through this role.
+     * an evidentiary table with no UPDATE and no DELETE path through this role. 0031 changed who
+     * sends that probe, from a crawler to a registered supplier's client, and not whether the row
+     * would be false.
      */
     const src = code(ROUTE);
     expect(src).toMatch(/export async function GET\(/);
     expect(src).toMatch(/export async function HEAD\(/);
     const head = src.slice(src.indexOf("export async function HEAD("));
     expect(head).not.toContain("recordDownload");
-    expect(head).not.toContain("mintAnonToken");
-    expect(head).not.toContain("jar.set");
     // Exactly one call site, and it is in GET.
     expect(src.match(/recordDownload\(/g) ?? []).toHaveLength(1);
   });
@@ -336,38 +448,51 @@ describe("the download route's two load-bearing sequencing rules", () => {
     const src = code(ROUTE);
     expect(src).toContain("contentDisposition(file.filename)");
     expect(src).toContain("servableMediaType(file.mediaType)");
-    expect(src).toContain("tokenCookiePath(requestId)");
     expect(src).toContain("DOCUMENT_RESPONSE_HEADERS");
   });
 });
 
-describe("the download token is scoped to one tender", () => {
-  it("never sets a cookie that spans the whole public surface", () => {
-    /*
-     * `path: "/tender"` with a year's life is one token for every tender on the platform, and
-     * `downloadersFor` hands it to each tender's *buyer* — so a buyer running five tenders would see
-     * that one anonymous party took all five packs, and two buyers comparing lists could follow a
-     * bidder between organisations. That is a stronger linkage than deriving the token from an
-     * address, which `packDownload.ts` rejects at length. The path therefore names the tender, and
-     * `tokenCookiePath` is the only thing that builds it.
-     */
+describe("the anonymous download token is retired, not loosened", () => {
+  /**
+   * The route mints no token, sets no cookie and reads none — because there is no caller left to
+   * address with one. Every downloader is a registered organisation, so the row names the
+   * organisation, and `pack_downloads_one_downloader` admits exactly one of the two.
+   *
+   * HELD AS AN ABSENCE IN THE ROUTE AND A PRESENCE IN THE LIBRARY, which is the shape of this task's
+   * instruction rather than an accident. `mintAnonToken`, `reusableAnonToken` and `tokenCookiePath`
+   * are correct, reviewed and now uncalled; deleting them is a separate decision from the behaviour
+   * change and mixing the two would make both harder to review. So the library keeps them and this
+   * test keeps the rule that the route does not use them — which is what would otherwise be noticed
+   * only by whoever re-reads the route next.
+   */
+  it("is not minted, stored or read by the download route", () => {
     const src = code(ROUTE);
-    expect(src).not.toMatch(/path:\s*"\/tender"/);
-    expect(src).not.toMatch(/path:\s*`\/tender`/);
-    expect(src).toContain("const path = tokenCookiePath(requestId);");
-    expect(src).toMatch(/jar\.set\(PACK_TOKEN_COOKIE, minted, \{\s*path,/);
+    for (const token of [
+      /mintAnonToken/,
+      /reusableAnonToken/,
+      /tokenCookiePath/,
+      /PACK_TOKEN_COOKIE/,
+      /PACK_TOKEN_MAX_AGE/,
+      /anonToken/,
+      /tokenPresented/,
+      /jar\.set/,
+      /path: ?"\/tender"/,
+    ]) {
+      expect([String(token), token.test(src)]).toEqual([String(token), false]);
+    }
   });
-});
 
-describe("the anonymous download token is opaque", () => {
-  it("is minted from randomBytes and derived from nothing", () => {
-    /*
-     * Every way the next person would make the token "more useful". A token derived from an address
-     * turns the buyer's notification list into a record of where each anonymous supplier sat, and
-     * hashing does not fix it: the whole IPv4 space is enumerable in seconds, so a hash of an
-     * address *is* the address. A user agent is a weak fingerprint alone and a strong one joined to
-     * anything else.
-     */
+  /**
+   * And the library it came from is still opaque, which is the rule to keep while the code is kept.
+   *
+   * Every way the next person would make the token "more useful". A token derived from an address
+   * turns the buyer's notification list into a record of where each anonymous supplier sat, and
+   * hashing does not fix it: the whole IPv4 space is enumerable in seconds, so a hash of an address
+   * *is* the address. A user agent is a weak fingerprint alone and a strong one joined to anything
+   * else. The rows already written under these tokens are real downloads by real suppliers, so the
+   * rule outlives the caller.
+   */
+  it("is still minted from randomBytes and derived from nothing", () => {
     const lib = code(LIB);
     const route = code(ROUTE);
     expect(lib).toContain("randomBytes(24)");
@@ -388,10 +513,30 @@ describe("the anonymous download token is opaque", () => {
   });
 });
 
-describe("the page and the route agree on one url", () => {
-  it("links each document at the route that serves it", () => {
-    // Two files, one url shape. A page that linked somewhere else would render a list of 404s, and
-    // nothing in this suite would see it, because nothing here renders the page.
-    expect(code(PAGE)).toContain("/tender/${tender.id}/download/${d.id}");
+describe("the page and the route agree on where a reader is sent", () => {
+  /**
+   * The page used to link each document at the route that serves it, and the route now redirects a
+   * reader with no session back at the page. The agreement moved rather than lapsing: there is still
+   * one url shape asserted in both files, and it is still asserted here because nothing in this suite
+   * renders either one.
+   *
+   * `/tender/<request>` is the notice. If the page ever moves, this test fails and names the place
+   * the route sends people — which would otherwise be a redirect loop or a 404 that only shows up to
+   * a supplier with no account, the one reader nobody is testing by hand.
+   */
+  it("sends a reader with no session to the page that serves the notice", () => {
+    expect(code(ROUTE)).toContain("location: `/tender/${encodeURIComponent(requestId)}`");
+    // And the page it names is this one: a dynamic segment called `request` under `/tender`.
+    expect(PAGE).toBe("app/tender/[request]/page.tsx");
+    expect(code(PAGE)).toContain("params: Promise<{ request: string }>");
+  });
+
+  /**
+   * And the one link the page does make is to the application, because that is where registering
+   * happens. A notice that gates the documents and does not say where to go is a worse page than one
+   * that served them.
+   */
+  it("points a supplier at the application to register", () => {
+    expect(code(PAGE)).toMatch(/href="\/app"/);
   });
 });

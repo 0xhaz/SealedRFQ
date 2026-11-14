@@ -172,8 +172,13 @@ withDb("adding a pack document", () => {
     // manifest hashes. A prefixed or upper-cased variant would yield a different root.
     expect(added.contentSha256).toBe(sha(spec.bytes));
     expect(added.contentSha256).toMatch(/^[0-9a-f]{64}$/);
+    // `toEqual` and not `toMatchObject`, so the whole returned shape is asserted: `mediaType` is
+    // served to a browser verbatim by the download route, and the route must send the type that was
+    // *published* rather than sniffing one. 0031 made the signed-in reader the only reader of these
+    // bytes, so this is where that field is now held.
     await expect(packDocumentBytes(BUYER, ORG, added.id)).resolves.toEqual({
       filename: "spec.pdf",
+      mediaType: "application/pdf",
       bytes: spec.bytes,
     });
   });

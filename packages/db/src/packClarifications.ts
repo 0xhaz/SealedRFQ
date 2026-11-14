@@ -297,12 +297,16 @@ export async function clarificationsFor(
  * while something computed from it was returned alongside.
  *
  * Note what is *not* here: no `published_at IS NOT NULL`. Disclosure is the policy's to decide —
- * `clarifications_owner_or_disclosed` for the buyer and the invited bidder, `clarifications_public_pack`
- * for a stranger — and this statement must return every row the session is entitled to so that the
+ * `clarifications_owner_or_disclosed`, which carries that term for the buyer and for every
+ * participant — and this statement must return every row the session is entitled to so that the
  * buyer can see its own undisclosed working answers. A term here would hide them from the one reader
  * who needs them, and it would also put a second layer in front of the rule that keeps an
- * undisclosed answer from the public, which sounds like prudence and is really a way to make the
- * test that proves the rule pass when the rule is gone.
+ * undisclosed answer from the bidders until the batch reaches all of them, which sounds like
+ * prudence and is really a way to make the test that proves the rule pass when the rule is gone.
+ *
+ * 0026's `clarifications_public_pack` was the third policy named here and 0031 dropped it: the
+ * register is no longer readable without an account at all, because "a public Q&A about documents
+ * nobody public can read is incoherent".
  */
 export async function selectRegister(q: PoolClient, requestId: string): Promise<RegisterEntry[]> {
   const { rows } = await q.query<{

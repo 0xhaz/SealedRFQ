@@ -397,14 +397,15 @@ export async function effectivePackDocuments(
 }
 
 /**
- * The effective set inside a transaction somebody else opened, exported for `publicPack.ts`.
+ * The effective set inside a transaction somebody else opened.
  *
- * The sessionless public reader must return *the same set* as this module's org-scoped one, and the
- * reason is one line above: publication hashes this set, so two queries that could drift would
- * leave the root committing to a set that is not the one somebody is shown. Sharing the statement
- * is the only way that cannot happen. The transaction is the caller's because the only difference
- * between the two readers is the session the transaction was opened with, which is exactly the
- * thing that must differ and the only thing.
+ * It was exported for `publicPack.ts`, whose sessionless reader of this set 0031 removed when the
+ * documents moved behind registration, and the shape is kept because the reason for it did not
+ * change: publication hashes this set, so two statements that could drift would leave the root
+ * committing to a set that is not the one somebody is shown. `publishPack` and `issueAddendum` hash
+ * what `selectEffective` returns and `effectivePackDocuments` shows what it returns, which is the
+ * only arrangement in which they cannot disagree. The transaction is the caller's because a caller
+ * mid-publication is already inside one holding a lock.
  */
 export async function effectiveDocumentsOf(
   q: PoolClient,
@@ -452,34 +453,60 @@ const toEffective = (r: EffectiveRow): EffectivePackDocument => ({
  * Serving a replaced version is the point: "which version did this bid answer?" is answerable only
  * while the old bytes are still there. Entitlement is the row's policy, so a document id is not a
  * capability and guessing one gains nothing.
+ *
+ * `mediaType` IS RETURNED, AND 0031 IS WHY. The download route must send the type that was
+ * *published* and must never sniff one — `addPackDocument` records it at upload for exactly that
+ * reason, and an unrecognised extension is already stored as `application/octet-stream`. Until 0031
+ * that route read through `publicPack.ts`'s sessionless sibling, which returned it; `publicPack.ts`
+ * said of this function that it "does not return it, because no signed-in caller needed it yet", and
+ * moving the documents behind registration makes the signed-in caller the only caller there is. So
+ * the field moved here with its one consumer rather than the consumer losing it.
+ *
+ * A DOCUMENT ID ALONE, AND NOT THE (REQUEST, DOCUMENT) PAIR. The sessionless sibling took both and
+ * checked them against `pack_documents_id_request`, because serving tender A's document under
+ * tender B's url would have logged a download against B. That rule did not move into this signature
+ * and it did not disappear: `recordDownload` writes `(request_id, pack_document_id)` and
+ * `pack_downloads_document_same_request` is a composite foreign key over the pair, so a mismatch is
+ * refused *by the log write* — which the route performs before it serves the bytes, and which it
+ * maps to the same refusal as a document that does not exist. The route's read-then-log-then-serve
+ * order is therefore load-bearing for the pairing as well as for entitlement, and its comment says
+ * so.
  */
 export async function packDocumentBytes(
   userId: string,
   orgId: string,
   documentId: string,
-): Promise<{ filename: string; bytes: Buffer }> {
+): Promise<{ filename: string; mediaType: string; bytes: Buffer }> {
   if (!UUID.test(documentId)) throw new PackError("no such pack document");
   const row = await withTenant(userId, orgId, async (q) => {
-    const { rows } = await q.query<{ filename: string; content_sha256: string }>(
-      "SELECT filename, content_sha256 FROM pack_documents WHERE id = $1",
-      [documentId],
-    );
+    const { rows } = await q.query<{
+      filename: string;
+      media_type: string;
+      content_sha256: string;
+    }>("SELECT filename, media_type, content_sha256 FROM pack_documents WHERE id = $1", [
+      documentId,
+    ]);
     return rows[0] ?? null;
   });
   if (!row) throw new PackError("no such pack document, or it is not yours to read");
-  return { filename: row.filename, bytes: await readVerifiedBytes(row.content_sha256) };
+  return {
+    filename: row.filename,
+    mediaType: row.media_type,
+    bytes: await readVerifiedBytes(row.content_sha256),
+  };
 }
 
 /**
- * The bytes behind one content hash, verified against it. Exported for `publicPack.ts`.
+ * The bytes behind one content hash, verified against it.
  *
- * Shared rather than copied because both halves of it are claims about evidence and neither is
- * optional. A missing file is a *storage* fault and not a permission answer, so it does not say
+ * It was exported for `publicPack.ts`'s sessionless download, which 0031 removed; `packDocumentBytes`
+ * above is now its only caller, and it stays a function of its own because both halves of it are
+ * claims about evidence and neither is optional. A missing file is a *storage* fault and not a permission answer, so it does not say
  * "not found" — the row is the thing that says the document exists. And the key is the hash, so
  * the store verifies itself at the cost of one pass over the bytes: a pack document is evidence
  * about what a supplier was asked to price, and handing back altered bytes under a hash that a
- * manifest root commits to would make that evidence a lie. A second copy of this in the public
- * reader is a second chance to lose the second half, which is the half nothing else would notice.
+ * manifest root commits to would make that evidence a lie. A second copy of this anywhere is a
+ * second chance to lose the second half, which is the half nothing else would notice.
  */
 export async function readVerifiedBytes(contentSha256: string): Promise<Buffer> {
   const key = assertBareSha256(contentSha256);

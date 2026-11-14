@@ -59,9 +59,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * cannot scope buys nothing. The download still serves and is still logged — only the *reuse* is
  * lost, and the visitor gets a fresh token next time.
  *
- * In practice the route reaches this only after `publicPackDocumentBytes` has accepted the id as a
- * uuid, so the null branch is unreachable from there. It is here because "the caller already checked"
- * is not a property of this function.
+ * NO CALLER AS OF 0031, which put the documents behind registration: the download route serves no
+ * anonymous visitor, so there is no token to scope and no cookie to set. This function, `mintAnonToken`
+ * and `reusableAnonToken` are kept deliberately rather than deleted — removing them is a separate
+ * decision from the behaviour change, and the rows already written against tokens are real downloads
+ * by real suppliers. `apps/web/test/publicTenderSurface.test.ts` holds the rule that the route does
+ * not call them, so the retirement is a tested fact rather than a comment.
+ *
+ * It had one caller, and reached it only after a sessionless read had accepted the id as a uuid, so
+ * the null branch was unreachable from there. It is here because "the caller already checked" is not
+ * a property of this function.
  */
 export function tokenCookiePath(requestId: string): string | null {
   return UUID.test(requestId) ? `/tender/${requestId}` : null;
