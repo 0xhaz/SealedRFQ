@@ -54,6 +54,16 @@ import { PackError, packDocumentBytes } from "@sealedrfq/db/packs";
  * what each bidder was shown. The probe is now a registered supplier's client rather than a crawler,
  * which changes who writes the false row and not whether it is false.
  *
+ * **DO NOT DELETE THE `HEAD` EXPORT, AND MIGRATION 0031 IS WRONG ABOUT IT.** Its §4 lists "the
+ * `HEAD` handler that answers headers and logs nothing" among the code that lost its caller when the
+ * documents moved behind registration. That sentence is false, and the file it is in is append-only
+ * so it cannot be corrected there. The handler lost nothing: `GET` still calls `recordDownload`, so
+ * a `HEAD` answered from `GET` still writes a row for a transfer that did not happen. 0031 §4 is
+ * written as a to-do list for a future cleanup, which is exactly how a true sentence about
+ * `tokenCookiePath` and a false one about this export come to be worked through together — so the
+ * refusal lives here, where the code is, and `test/publicTenderSurface.test.ts`'s "logs the download
+ * in GET and not in HEAD" is what fails if somebody works that list anyway.
+ *
  * Note the shape that fix takes. The obvious version is one handler branching on `request.method`,
  * and `test/publicTenderSurface.test.ts` forbids this route from touching the request object at all
  * — a rule worth more than the convenience, because it is what makes "the organisation cannot come
@@ -107,6 +117,25 @@ const NOT_RECORDED = "That download could not be recorded, so nothing was served
  * Everything else `PackError` can carry is a fault on this side — a blob that is missing or does not
  * match its hash from the read, and from the log a refusal this route does not model — and those get
  * their own statuses below rather than being swallowed into a 404.
+ *
+ * AND THE COUPLING IS TESTED ACROSS THE PACKAGE BOUNDARY, which it was not when this set was
+ * written. Matching by value across two packages is only safe if something fails when one side
+ * rewords, and nothing did: the test that mentioned these sentences read *this file*, so it checked
+ * that the route agreed with itself. A reword of `asDownloadError`'s `23503` arm would have turned
+ * the cross-tender pairing into a 503 — making "this document belongs to another tender"
+ * distinguishable from every other unservable id, which is the one thing the paragraph above says
+ * must not happen — with both suites green. Now:
+ *
+ *   `apps/web/test/publicTenderSurface.test.ts` reads this set out of this file and requires every
+ *   member to be a sentence `packages/db/src/packs.ts` or `packAccess.ts` really throws, and
+ *   requires there to be exactly six, so an invented seventh fails too.
+ *
+ *   `packages/db/test/packs.test.ts` and `test/packAccess.test.ts` assert all four reachable
+ *   sentences on the real throws, so a reword fails on the producing side first.
+ *
+ * If a sentence here ever needs changing, both ends move in the same commit. That is the cost of
+ * matching by value, and it is cheaper than giving `PackError` a code vocabulary this surface is the
+ * only consumer of.
  */
 const NOT_SERVABLE: ReadonlySet<string> = new Set([
   "no such pack document",
@@ -208,13 +237,34 @@ export async function GET(
   } catch (e) {
     /*
      * The bytes are not served if the log write failed, and that stays a decision rather than a
-     * fall-through — but its reason is weaker than it was and a reviewer should know which half
-     * survives. It used to be that a download outside the log was a supplier outside the addendum
-     * notification scope; under registration the supplier is in that scope by its invitation row
-     * whether this write lands or not. What survives is the evidentiary half: the log is the record
-     * of what this bidder was shown, and a bid disputed later is argued from it. The notice is still
-     * readable and the pack is not lost, so this one fetch is refused and a retry is the right thing
-     * to do, which is why it is a 503.
+     * fall-through — but the reason changed shape when the documents moved behind registration, and
+     * a reviewer should get the one the code supports rather than the one it used to have.
+     *
+     * WHAT NO LONGER HOLDS. It used to be that a download outside the log was a supplier outside the
+     * addendum notification scope. Under registration the supplier is in that scope through its
+     * `request_invitations` row whether this write lands or not, so the refusal no longer protects
+     * the supplier from missing an amendment.
+     *
+     * WHAT DECIDES IT NOW IS THE ASYMMETRY OF THE TWO FAILURE MODES AND NOT THEIR WEIGHT. Refusing
+     * is reversible and visible: the notice is still readable, the pack is not lost, a retry works,
+     * and an operator sees a 503. Serving-unlogged is irreversible and invisible: the row is gone
+     * for good and nobody learns that the record has a hole. In a system whose whole claim is that a
+     * decision can be re-checked afterwards, a silent permanent gap in an append-only evidentiary
+     * table is the worse outcome — and if `pack_downloads` has become unwritable during a live
+     * bidding window, a loud failure is what you want rather than a quiet degradation of the
+     * evidence base. So this one fetch is refused and a retry is the right thing to do, which is why
+     * it is a 503.
+     *
+     * AND THE CLAIM IS NARROWER THAN "A DISPUTED BID IS ARGUED FROM IT", which is what this comment
+     * used to say and is not something the code supports: `downloadersFor` has no production caller
+     * and nothing in `apps/web` reads `pack_downloads` at all. The honest sentence is that the log is
+     * an append-only record with no reader yet, kept because evidence has to exist before anybody
+     * needs it — which is still sufficient reason to refuse, and is a claim that does not depend on a
+     * surface nobody has built.
+     *
+     * Two follow-ups recorded rather than taken here: this arm is a `console.error` and ought to be
+     * something an operator is paged on; and if a durable queue ever exists, "serve and enqueue the
+     * row" dominates both of today's options. Either is a commit of its own.
      *
      * The two refusals this arm *does* model — the cross-tender pairing and a request segment that
      * names no published tender — are 404s, because they are statements about the url and not about

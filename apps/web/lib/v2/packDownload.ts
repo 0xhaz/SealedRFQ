@@ -1,15 +1,38 @@
 import { randomBytes } from "node:crypto";
 
 /**
- * The decisions the public download route makes about *headers, cookies and tokens*, held here so
+ * The decisions the pack download route makes about *headers, cookies and tokens*, held here so
  * each one can be tested on its own.
  *
- * None of them is an entitlement decision. Entitlement for a public pack document lives in
- * migration 0026's policies and in `app.pack_is_public`, and `packages/db/src/publicPack.ts` states
- * at length why it is not restated anywhere else — a second copy of the rule would make the test
- * that proves the rule pass with the rule deleted from the database. So nothing in this file asks
- * whether a pack is published, whether a tender is invite-only, or whether an answer was disclosed.
- * It asks what is safe to put in a response once the policy has already said yes.
+ * None of them is an entitlement decision. Entitlement for a pack document lives in
+ * `pack_documents_owner_or_invited` (0021), and `packages/db/src/publicPack.ts` states at length why
+ * it is not restated anywhere else — a second copy of the rule would make the test that proves the
+ * rule pass with the rule deleted from the database. So nothing in this file asks whether a pack is
+ * published, whether a tender is invite-only, whether an organisation is a participant, or whether
+ * an answer was disclosed. It asks what is safe to put in a response once the policy has already
+ * said yes.
+ *
+ * THREE OF THESE EXPORTS HAVE NO CALLER, AND ONE THING 0031 SAYS ABOUT THAT IS WRONG. Read both
+ * halves before deleting anything on the strength of that migration's §4.
+ *
+ * TRUE: `tokenCookiePath`, `mintAnonToken`, `reusableAnonToken`, `PACK_TOKEN_COOKIE` and
+ * `PACK_TOKEN_MAX_AGE` lost their only caller when 0031 put the documents behind registration. The
+ * route serves no anonymous visitor, so there is no addressee to mint a token for and no cookie to
+ * scope. They are kept deliberately: removing them is a separate decision from the behaviour change,
+ * and the `pack_downloads` rows already written against tokens are real downloads by real suppliers.
+ * `apps/web/test/publicTenderSurface.test.ts` holds that the route does not call them, so the
+ * retirement is a tested fact rather than a comment.
+ *
+ * **FALSE: the `HEAD` handler in the download route did not lose its caller, and 0031 §4 says it
+ * did.** Its exact words are "the `HEAD` handler that answers headers and logs nothing". That
+ * handler exists because Next answers `HEAD` from `GET` when no `HEAD` is exported, and `GET` still
+ * calls `recordDownload` — so deleting the export makes every `HEAD` probe write a permanent,
+ * unwithdrawable row claiming a download that transferred nothing, in a table with no UPDATE and no
+ * DELETE path through the application role. 0031 is append-only and cannot be corrected in place, so
+ * the correction lives here and in the route's own docstring, and the route's test
+ * "logs the download in GET and not in HEAD" is what fails if the list is worked anyway. What 0031
+ * changed about `HEAD` is who sends the probe — a registered supplier's client rather than a crawler
+ * — and not whether the row it would write is false.
  */
 
 /**

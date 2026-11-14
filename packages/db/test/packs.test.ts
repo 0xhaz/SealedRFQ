@@ -270,10 +270,29 @@ withDb("who may read and write a pack", () => {
     });
   });
 
+  /**
+   * THE SENTENCES ARE ASSERTED AND NOT ONLY THE CLASS, AND SINCE 0031 THEY ARE READ OUTSIDE THIS
+   * PACKAGE. The download route is this accessor's only caller, it matches both refusals by *value*
+   * because `PackError` carries no code, and it folds them into one 404 together with four messages
+   * from `packAccess.ts` — so a caller cannot tell "no such document" from "not yours to read". A
+   * reword here silently drops one of them out of that set and gives it a 500 instead, which both
+   * distinguishes it from the others and reports a permission answer as a fault on this side.
+   * `apps/web/test/publicTenderSurface.test.ts` holds the other end of the coupling by requiring
+   * every member of the route's set to be a sentence these modules really throw.
+   *
+   * Two sentences and not one, deliberately: a malformed id is refused before the transaction opens
+   * and an invisible row after it, and the route needs both in the set for the two to be one answer.
+   */
   it("shows an uninvited organisation nothing", async () => {
     const added = await addPackDocument(BUYER, ORG, spec);
     expect(await effectivePackDocuments(STRANGER, STRANGER_ORG, REQUEST)).toEqual([]);
-    await expect(packDocumentBytes(STRANGER, STRANGER_ORG, added.id)).rejects.toThrow(PackError);
+    await expect(packDocumentBytes(STRANGER, STRANGER_ORG, added.id)).rejects.toThrow(
+      new PackError("no such pack document, or it is not yours to read"),
+    );
+    // And the pre-transaction guard's own sentence, which the route folds into the same answer.
+    await expect(packDocumentBytes(STRANGER, STRANGER_ORG, "not-a-uuid")).rejects.toThrow(
+      new PackError("no such pack document"),
+    );
   });
 
   it("refuses a document for a request the caller does not own", async () => {

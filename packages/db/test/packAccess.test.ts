@@ -380,6 +380,17 @@ withDb("the download log", () => {
    * foreign key is what refuses it, as `pack_documents.supersedes` and `pack_versions.addendum_id`
    * are composite for the same reason. Both tenders here are published, so the published-pack term
    * is satisfied and the foreign key is the only rule left standing in front of the statement.
+   *
+   * THE SENTENCE IS ASSERTED AND NOT ONLY THE CLASS, AND SINCE 0031 THAT MATTERS OUTSIDE THIS
+   * PACKAGE. This refusal is now the *only* check that a pack document belongs to the tender a
+   * download names: the sessionless reader that used to check the pair in its own WHERE clause is
+   * gone, and `packDocumentBytes` takes a document id alone, so the download route reads, then logs,
+   * then serves — and relies on this very refusal to turn a cross-tender url into the same 404 it
+   * gives every other unservable id. The route matches that by *value*, because `PackError` carries
+   * no code, so rewording this message there makes the pairing answer a 503 instead and become
+   * distinguishable from every other refusal — the one distinction that surface exists to refuse.
+   * `rejects.toThrow(PackError)` alone said nothing about the string. It does now, and
+   * `apps/web/test/publicTenderSurface.test.ts` holds the other end of the same coupling.
    */
   it("refuses a download of a document that belongs to another tender", async () => {
     await expect(
@@ -389,7 +400,7 @@ withDb("the download log", () => {
         anonToken: TOKEN,
         tokenPresented: false,
       }),
-    ).rejects.toThrow(PackError);
+    ).rejects.toThrow(new PackError("no such pack document on that tender"));
     expect(await downloads()).toEqual([]);
   });
 
@@ -398,7 +409,14 @@ withDb("the download log", () => {
    * and the fabrication is the reason this is a rule rather than a convention: `recordDownload`
    * takes no user, so without this term an unauthenticated caller could write rows into the private
    * download log of a tender it cannot see.
+   *
+   * The sentence is asserted for the reason the cross-tender test above gives: the download route
+   * maps this message onto its single 404 by value, so a reword there makes an unpublished tender
+   * answer a 503 and become distinguishable from a tender the caller is simply not a participant on.
+   * The next test shares the message deliberately, and that is asserted too.
    */
+  const NOT_PUBLISHED = "that tender has no published pack, so there is nothing to download";
+
   it("refuses a download against a pack that has not been published", async () => {
     await expect(
       recordDownload({
@@ -407,11 +425,14 @@ withDb("the download log", () => {
         anonToken: TOKEN,
         tokenPresented: false,
       }),
-    ).rejects.toThrow(PackError);
+    ).rejects.toThrow(new PackError(NOT_PUBLISHED));
     expect(await downloads()).toEqual([]);
   });
 
   it("refuses a download against a tender that does not exist", async () => {
+    // The same sentence as the unpublished one, which `asDownloadError` argues for: the caller may
+    // be a stranger and must not learn from an error whether a request id it holds is a tender whose
+    // pack is unpublished or no tender at all.
     await expect(
       recordDownload({
         requestId: "bbbbbbbb-0000-0000-0000-0000000000ff",
@@ -419,7 +440,7 @@ withDb("the download log", () => {
         anonToken: TOKEN,
         tokenPresented: false,
       }),
-    ).rejects.toThrow(PackError);
+    ).rejects.toThrow(new PackError(NOT_PUBLISHED));
     expect(await downloads()).toEqual([]);
   });
 

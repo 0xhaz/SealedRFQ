@@ -343,20 +343,37 @@ describe("the download route's organisation comes from the session", () => {
 });
 
 describe("the download route's load-bearing sequencing rules", () => {
-  it("resolves the session, reads the document, then logs the download", () => {
+  it("resolves the session, reads the document, logs the download, then serves the bytes", () => {
     /*
-     * Three positions and two rules, both argued at length in the route.
+     * FOUR POSITIONS, ONE CHAIN — `session → read → log → bytes` — AND FOUR RULES HANGING OFF IT.
+     * Every link is asserted here, by index, because the whole chain is one claim and a test that
+     * held three of its four links would leave the fourth to be noticed by whoever reads the route
+     * next.
      *
-     *   THE READ BEFORE THE LOG. `recordDownload`'s INSERT policy has one term — the pack is
-     *   published — while the read is admitted only by `pack_documents_owner_or_invited`. So a
-     *   log-first route writes a permanent, unremovable row saying somebody took a document it then
-     *   refused; and because the log *refuses* an unpublished tender while admitting a published one
-     *   this organisation may not read, a log-first route also answers two different statuses for
-     *   two states that must look the same.
+     *   1. ENTITLEMENT BEFORE ANY PERMANENT ROW. `recordDownload`'s INSERT policy has one term —
+     *      the pack is published — while the read is admitted only by
+     *      `pack_documents_owner_or_invited`. So a log-first route writes a permanent, unremovable
+     *      row saying somebody took a document it then refused.
      *
-     *   THE SESSION BEFORE THE READ, which is trivially true of the code and worth asserting anyway:
-     *   `packDocumentBytes` has no sessionless spelling, so a read placed first would have to invent
-     *   one.
+     *   2. REFUSAL INDISTINGUISHABILITY. The log *refuses* an unpublished tender and *admits* a
+     *      published one this organisation may not read, so a log-first route answers one status for
+     *      a tender being prepared and another for a tender the caller is not a participant on —
+     *      which is the distinction this whole surface exists to refuse.
+     *
+     *   3. THE (REQUEST, DOCUMENT) PAIRING. `packDocumentBytes` takes a document id alone, so
+     *      `pack_downloads_document_same_request` on the log write is the only check that the
+     *      document belongs to the tender named in the url. A route that served the bytes first
+     *      would serve tender A's document under tender B's url and discover it afterwards.
+     *
+     *   4. THE PAIRING'S ANSWER QUALITY. That refusal has to land in `NOT_SERVABLE` to share the one
+     *      404 — see the next test but one — and it can only be mapped at all if it happens before
+     *      the response is built.
+     *
+     * `log < bytes` USED TO BE HELD ONLY BY ARITHMETIC, which is the review finding this line
+     * closes. The next test slices between `await recordDownload(` and the byte response, so moving
+     * the response above the log made that slice empty and its `toContain` assertions fail. It
+     * worked, and nobody reading it would have recognised it as the tripwire for rules 3 and 4. It
+     * is an index comparison now, like the other two.
      *
      * Asserted as an order rather than as adjacent lines, so a reformat or an extracted helper
      * between them does not break it.
@@ -365,17 +382,22 @@ describe("the download route's load-bearing sequencing rules", () => {
     const session = src.indexOf("resolveSession()");
     const read = src.indexOf("packDocumentBytes(");
     const log = src.indexOf("recordDownload(");
-    expect([session, read, log].every((i) => i > -1)).toBe(true);
+    const bytes = src.indexOf("return new Response(new Uint8Array");
+    expect([session, read, log, bytes].every((i) => i > -1)).toBe(true);
     expect(session).toBeLessThan(read);
     expect(read).toBeLessThan(log);
+    expect(log).toBeLessThan(bytes);
   });
 
   it("refuses the bytes when the download could not be logged", () => {
     /*
-     * Two reasons now, and the weaker one is the one that changed. The log is no longer the addendum
-     * notification scope — every downloader is a registered participant, reachable through its
-     * invitation row whether this write lands or not — but it is still the record of what this bidder
-     * was shown, which is what a disputed bid is argued from. So the `catch` must *return*, not fall
+     * THE REASON CHANGED SHAPE AND NOT SIDES. The log is no longer the addendum notification scope —
+     * every downloader is a registered participant, reachable through its invitation row whether
+     * this write lands or not. What decides it now is the asymmetry of the two failure modes rather
+     * than their weight: refusing is reversible and visible (the notice still reads, a retry works,
+     * an operator sees a 503), while serving-unlogged is irreversible and invisible, and a silent
+     * permanent hole in an append-only evidentiary table is the worse failure in a system whose
+     * claim is that decisions can be re-checked afterwards. So the `catch` must *return*, not fall
      * through to the response, and it must log the cause, because the arm fires only for reasons the
      * route does not model and an arm that discards the evidence of why it fired leaves an operator
      * with a 503 and nothing else.
@@ -423,6 +445,67 @@ describe("the download route's load-bearing sequencing rules", () => {
     expect(src.match(/NOT_SERVABLE\.has\(/g) ?? []).toHaveLength(1);
     expect(src.match(/refused\(404, NOT_FOUND\)/g) ?? []).toHaveLength(1);
     expect(src.match(/asRefusal\(/g) ?? []).toHaveLength(4);
+  });
+
+  /**
+   * THE SIX SENTENCES ARE PRODUCED IN ANOTHER PACKAGE, SO THE COUPLING IS ASSERTED ACROSS THE
+   * BOUNDARY AND NOT INSIDE THIS FILE.
+   *
+   * This is the review finding that closes a real hole rather than a hypothetical one. `NOT_SERVABLE`
+   * matches `PackError` messages **by value**, because `PackError` carries no code — and the previous
+   * version of the test above reads *the route's own source*, so it only ever checked that the route
+   * agreed with itself. Reword `asDownloadError`'s `23503` arm in
+   * `packages/db/src/packAccess.ts` and the cross-tender pairing stops being the shared 404 and
+   * becomes a **503**, which makes "this document belongs to another tender" distinguishable from
+   * every other unservable id — the one distinction this route's docstring says must not exist — with
+   * both suites green.
+   *
+   * So the set is read out of the route and every member is required to be a sentence one of the two
+   * modules the route calls actually throws. A reword on either side fails here. The producing side
+   * is pinned too: `packages/db/test/packAccess.test.ts` asserts the cross-tender sentence on the
+   * real throw, so a reword fails in `packages/db` first and here second.
+   *
+   * WHAT THIS CANNOT CATCH, said rather than left to be discovered: a *new* refusal added to
+   * `packAccess.ts` or `packs.ts` that ought to join the set and does not. That is a judgement about
+   * a sentence nobody has written yet, and no test over two files can make it.
+   */
+  it("matches six sentences the data layer actually throws, and no invented ones", () => {
+    const produced = new Set<string>();
+    for (const module of ["packs.ts", "packAccess.ts"]) {
+      const src = readFileSync(join(process.cwd(), "../../packages/db/src", module), "utf8");
+      for (const m of src.matchAll(/new PackError\(\s*"((?:[^"\\]|\\.)*)"/g)) {
+        produced.add(m[1]);
+      }
+    }
+    // Sanity: the extraction works at all. A regex that stopped matching would make every assertion
+    // below vacuous, which is the failure mode of a test that greps another package.
+    expect(produced.size).toBeGreaterThan(20);
+
+    // The route's set, read out of the route rather than re-typed here — the whole point is to
+    // compare *its* values against the producers.
+    const src = code(ROUTE);
+    const block = src.slice(src.indexOf("const NOT_SERVABLE"), src.indexOf("type PackFileBytes"));
+    const set = [...block.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]);
+
+    // Every member is a sentence that is really thrown. A reword on either side lands here, and so
+    // does a literal invented in the route and produced by nobody.
+    expect(set.filter((sentence) => !produced.has(sentence))).toEqual([]);
+
+    /*
+     * And exactly six, which is the other half of the review finding. Asserting presence alone is
+     * additive-permissive: a seventh member would silently convert some other refusal into "no such
+     * document". The two candidates are named below because they are the ones it would be tempting
+     * to add, and both must stay 500s — a blob that is missing or does not match its hash is a fault
+     * on this side, and answering "no such document" would hide it from the only person who could
+     * notice. If a seventh ever belongs here, answer that question first and then change this number.
+     */
+    expect(set).toHaveLength(6);
+    for (const fault of [
+      "the stored file for that pack document could not be read",
+      "the stored file did not match its content hash and was not returned",
+    ]) {
+      expect([fault, produced.has(fault), set.includes(fault)]).toEqual([fault, true, false]);
+    }
   });
 
   it("logs the download in GET and not in HEAD", () => {
