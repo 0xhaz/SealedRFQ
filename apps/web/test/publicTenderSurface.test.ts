@@ -238,23 +238,42 @@ describe("the public tender surface restates no entitlement rule", () => {
    *     wants Markdown in a buyer's scope" edit this test's own prose named as the realistic hazard —
    *     contains none of the four strings.
    *
-   * SO THE LOAD-BEARING ASSERTIONS ARE THE FIRST TWO BELOW. Exactly one occurrence, and it is not
-   * preceded by `=`. One occurrence is what makes "the one position" a meaningful phrase: a second
-   * use is a second thing to reason about, and `description: tender.description` in
-   * `generateMetadata` — which nothing else guards — lands here too. Not-preceded-by-`=` closes the
-   * attribute route and the component-prop route together, because a prop *is* an attribute.
+   * THERE ARE THREE LAYERS, AND THIS IS EXACTLY WHAT EACH ONE HOLDS. An earlier version of this
+   * paragraph said the first layer "closes the attribute route and the component-prop route
+   * together". It does not, and the version that said so was worse than no comment at all, because a
+   * guard that claims a route it does not cover is what stops the next person looking.
    *
-   * The sink list is kept, and the markdown identifiers are now in it, because it says something the
-   * usage assertions cannot: those two hold that the value is a text child, and a component that
-   * unescapes its *children* would satisfy them. That is the one walk left, and it needs a named
-   * component to carry it, so the list names the ones somebody would actually reach for.
+   *   1. THE USAGE ASSERTIONS (this test) hold two things and no more: that there is exactly **one**
+   *      occurrence of the literal `tender.description` in this file, and that it is not the
+   *      right-hand side of an `=`. The count is what makes "the one position" a meaningful phrase —
+   *      a `description: tender.description` in `generateMetadata`, which nothing else guards, lands
+   *      here. What they do NOT hold is anything about a value that stops being spelled
+   *      `tender.description`: `const { description } = tender`, `tender["description"]`,
+   *      `const t = tender`, a `{...tender}` spread, or `tender={tender}` passed to a child all
+   *      defeat every assertion in this test, and the first of those is ordinary tidying rather than
+   *      an attack. These assertions key on an identifier, so they can only ever be as good as the
+   *      identifier's spelling.
    *
-   * WHAT NONE OF THIS GUARANTEES, said plainly because the plan asked for a rendered assertion and
-   * this is not one: nothing here renders anything. There is no jsdom and no React Testing Library in
-   * this suite, so `<img src=x onerror=…>` is never put through a renderer and the escaping is
-   * inherited from React rather than observed. A component in another file that unescapes its
-   * children, reached through a name not on the list below, is not covered. Closing that properly
-   * means a renderer in this suite, which is a dependency decision rather than a line in a test.
+   *   2. THE ATTRIBUTE-AXIS ASSERTION (the next test) is the one that holds the property, because it
+   *      keys on nothing. No `href`, `src`, `action`, `formAction` or `dangerouslySetInnerHTML` on
+   *      this page may take a `{…}` value at all, whatever is inside the braces. Aliasing,
+   *      destructuring, a spread and an inline arrow function all fail it identically, since it never
+   *      asks where the value came from. That is affordable here only because the notice page's one
+   *      `href` is the literal `"/app"` — see that test's own note on what to do if a dynamic one is
+   *      ever genuinely needed.
+   *
+   *   3. THE SINK LIST (below) names the identifiers somebody would reach for, Markdown components
+   *      included, because that is the walk neither of the first two covers: both hold that the value
+   *      is a text **child**, and a component that unescapes its children satisfies them both.
+   *
+   * WHAT REMAINS OPEN, stated rather than papered over. A child component in **another file** that
+   * unescapes its children, reached through a name not on the list below, is not covered by any of
+   * the three — layer 1 cannot see the prop once it is aliased, layer 2 is about attributes and not
+   * about children, and layer 3 is a list of names. Nothing here renders anything either: there is no
+   * jsdom and no React Testing Library in this suite, so `<img src=x onerror=…>` is never put through
+   * a renderer and the escaping is inherited from React rather than observed. Closing both means a
+   * renderer in this suite, which is a dependency decision for the whole suite rather than a line in
+   * a test, and it is recorded in this task's report as such.
    */
   it("uses the description exactly once, as a text node, and names no HTML sink", () => {
     // Stripper self-check, not a behaviour assertion: the page argues this rule in its own comments,
@@ -262,9 +281,10 @@ describe("the public tender surface restates no entitlement rule", () => {
     expect(read(PAGE)).toContain("dangerouslySetInnerHTML");
 
     const src = code(PAGE);
-    // One use, so "the one position" below is the whole story.
+    // One use, so a reader has one place to look — and a second interpolation anywhere in the file,
+    // `generateMetadata` included, has to be a deliberate change to this number.
     expect(src.match(/tender\.description/g)).toHaveLength(1);
-    // Text-node position: never the right-hand side of an attribute or a prop.
+    // Text-node position, for the one spelling this test can see. The alias forms are layer 2's.
     expect(src).not.toMatch(/=\s*\{?\s*tender\.description/);
     expect(src).toMatch(/(^|[^=])\{tender\.description\}/);
 
@@ -279,6 +299,58 @@ describe("the public tender surface restates no entitlement rule", () => {
     ]) {
       expect([String(sink), sink.test(src)]).toEqual([String(sink), false]);
     }
+  });
+
+  /**
+   * NO DANGEROUS ATTRIBUTE ON THIS PAGE TAKES A DYNAMIC VALUE — and the whole point is that this
+   * assertion keys on **nothing**. It does not mention `description`, `tender` or any identifier, so
+   * there is no spelling to change and nothing to alias around.
+   *
+   * WHY THIS EXISTS, which is a hole in the test above rather than a hypothesis. Every assertion in
+   * the previous test matches the literal string `tender.description`, so this passes all of them:
+   *
+   *     <a href={(({ description }) => description)(tender)}>x</a>
+   *
+   * No literal, so the count stays at one; nothing for the `=` check to see; the real text node still
+   * satisfies the positive match. The file was green at 23/23 with that line in it. The exotic form is
+   * not the worry — `const { description } = tender` at the top of the component is ordinary tidying
+   * and reaches the same hole without anybody trying. An identifier-tracking test cannot be fixed by
+   * tracking the identifier harder.
+   *
+   * SO THE PROPERTY IS ASSERTED ON ITS OWN AXIS: on this page, these five attributes are literals or
+   * they are absent. `href` and `src` are the `javascript:` and `data:` surfaces; `action` and
+   * `formAction` submit somewhere; `dangerouslySetInnerHTML` is the escape hatch itself, named here as
+   * well as in the sink list because an attribute is where it would actually appear. A buyer-authored
+   * value reaching any of them is the hazard, and so is a value from anywhere else — the url of a
+   * tender's document, a redirect target read from a search param — which is why the rule is about the
+   * attribute rather than about the field.
+   *
+   * THIS IS AFFORDABLE BECAUSE OF WHAT THE NOTICE PAGE IS. It is a read-only page with exactly one
+   * link, to `/app`, and no form, no image and no iframe; `style` and `key` are the only attributes
+   * here that take an expression at all, and neither is on the list. The asymmetry is deliberate: a
+   * rule this strict belongs on an unauthenticated page that renders buyer-authored prose and almost
+   * nothing else, and it would be the wrong rule on a page inside `/app`.
+   *
+   * IF A DYNAMIC `href` IS EVER GENUINELY NEEDED HERE — a link to a tender's addendum, say — do not
+   * widen this test to let the attribute through. The value is what matters: hold it to a path this
+   * file constructs from an id it validated, the way the download route builds its `Location` with
+   * `encodeURIComponent`, and assert *that* instead. Replacing this assertion is a decision about
+   * what the notice page may link to, which is worth making deliberately rather than by deleting a
+   * line that went red.
+   */
+  it("gives no dangerous attribute a dynamic value", () => {
+    const src = code(PAGE);
+    for (const attr of ["href", "src", "action", "formAction", "dangerouslySetInnerHTML"]) {
+      const dynamic = new RegExp(`\\b${attr}\\s*=\\s*\\{`);
+      expect([attr, dynamic.test(src)]).toEqual([attr, false]);
+    }
+    /*
+     * Not vacuous: the page really does carry an attribute of this family, and it is a literal.
+     * Without this line the loop above would pass just as happily on a page that had been emptied,
+     * or on a `code()` that had started returning "".
+     */
+    expect(src).toMatch(/href="\/app"/);
+    expect(src).toMatch(/\{tender\.description\}/);
   });
 });
 
