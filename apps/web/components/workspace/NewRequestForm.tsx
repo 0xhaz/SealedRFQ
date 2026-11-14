@@ -13,6 +13,22 @@ export function NewRequestForm({
   const { org } = useParams<{ org: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /*
+   * Controlled only so the scope's label can follow it. An RFP asks suppliers to propose a
+   * solution, so the field above it is the *problem*; an RFQ and an RFI describe what is wanted, so
+   * it is the *scope*. The V1 form made the same switch on the same field, and the word is the
+   * instruction — a buyer told to write a "scope" for an RFP writes the answer they were asking
+   * suppliers to supply.
+   */
+  const [type, setType] = useState<"RFI" | "RFQ" | "RFP">("RFI");
+  /*
+   * No initial value, deliberately. `invite_only` defaults to `true` in the database and nothing
+   * ever set it, which is why every request here is invite-only; a default in this state would be
+   * that same silence one layer up, dressed as a choice. Neither radio is checked until the buyer
+   * checks one, the action refuses a submission without it, and 0027 freezes the decision once the
+   * pack is published — so it is not a decision to make on their behalf.
+   */
+  const [visibility, setVisibility] = useState<"public" | "invited" | null>(null);
 
   async function submit(form: FormData) {
     setBusy(true);
@@ -46,7 +62,12 @@ export function NewRequestForm({
 
         <div className="field">
           <label htmlFor="type">Type</label>
-          <select id="type" name="type" defaultValue="RFI">
+          <select
+            id="type"
+            name="type"
+            value={type}
+            onChange={(e) => setType(e.target.value as "RFI" | "RFQ" | "RFP")}
+          >
             <option value="RFI">RFI, to find out what is possible</option>
             <option value="RFQ">RFQ, binding, priced on the numbers</option>
             <option value="RFP">RFP, binding, with a proposal document</option>
@@ -66,6 +87,78 @@ export function NewRequestForm({
             for them.
           </span>
         </div>
+
+        <div className="field full">
+          <label htmlFor="description">{type === "RFP" ? "Problem statement" : "Scope"}</label>
+          <textarea
+            id="description"
+            name="description"
+            rows={5}
+            required
+            maxLength={4000}
+            placeholder={
+              type === "RFP"
+                ? "Our depot despatch runs on spreadsheets and three people reconciling them. We want proposals for how to fix that, not a quote for software we have specified."
+                : "Route-optimisation SaaS integration: connect our TMS to the carrier API, migrate historical routes, and hand over documentation."
+            }
+          />
+          <span className="field-hint">
+            {type === "RFP"
+              ? "The problem you want solved, not the solution. Suppliers propose the method, and it is judged alongside price."
+              : "What you are asking for, in enough detail that a supplier can decide whether to pursue it."}{" "}
+            This is published with the notice, so write it for someone who has not registered yet
+            and cannot open the documents.
+          </span>
+        </div>
+
+        {/*
+          A fieldset of two labelled options rather than a dropdown, which is what `.choice` was
+          built for and what the V1 form used: a dropdown presents whatever is selected as a
+          default nobody chose, and this is the moment a buyer decides whether their requirement is
+          public. `required` on both inputs makes the browser say so before the submission leaves;
+          the action refuses it again on the server, because a radio group is trivially omitted.
+        */}
+        <fieldset className="field full choice">
+          <legend>Visibility</legend>
+          <label className={visibility === "public" ? "opt selected" : "opt"}>
+            <input
+              type="radio"
+              name="visibility"
+              value="public"
+              required
+              checked={visibility === "public"}
+              onChange={() => setVisibility("public")}
+            />
+            <span>
+              <b>Open — any registered company may bid</b>
+              <em>
+                The notice is public and anyone can read it. A company registers to get the
+                documents, and registration is automatic — you cannot decline it.
+              </em>
+            </span>
+          </label>
+          <label className={visibility === "invited" ? "opt selected" : "opt"}>
+            <input
+              type="radio"
+              name="visibility"
+              value="invited"
+              required
+              checked={visibility === "invited"}
+              onChange={() => setVisibility("invited")}
+            />
+            <span>
+              <b>Invited — only suppliers you name</b>
+              <em>
+                Nothing about the tender is public, including that it exists. Only the organisations
+                you invite can see it or answer it.
+              </em>
+            </span>
+          </label>
+          <span className="field-hint">
+            Once the document pack is published, an open tender cannot be closed back up — the
+            notice is already a public record.
+          </span>
+        </fieldset>
 
         {error && <div className="full note warn">{error}</div>}
 

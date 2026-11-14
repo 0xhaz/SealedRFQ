@@ -48,9 +48,9 @@ beforeEach(async () => {
       ('${ORG_BUYER}','Northwind','org_buyer'), ('${ORG_A}','Supplier A','org_a'), ('${ORG_B}','Supplier B','org_b'), ('${ORG_OUT}','Outsider','org_out');
     INSERT INTO memberships (org_id, user_id) VALUES
       ('${ORG_BUYER}','${BUYER}'), ('${ORG_A}','${SUP_A}'), ('${ORG_B}','${SUP_B}'), ('${ORG_OUT}','${OUTSIDER}');
-    INSERT INTO requests (id, org_id, type, status, title) VALUES
-      ('${RFI}','${ORG_BUYER}','RFI','open','Route optimisation'),
-      ('${OTHER_RFI}','${ORG_BUYER}','RFI','open','Warehouse racking');
+    INSERT INTO requests (id, org_id, type, status, title, description) VALUES
+      ('${RFI}','${ORG_BUYER}','RFI','open','Route optimisation','What a 40-vehicle fleet needs to route itself.'),
+      ('${OTHER_RFI}','${ORG_BUYER}','RFI','open','Warehouse racking','Racking for a 6,000 pallet bay.');
     INSERT INTO request_invitations (request_id, org_id) VALUES ('${RFI}','${ORG_A}'), ('${RFI}','${ORG_B}');
   `);
 });

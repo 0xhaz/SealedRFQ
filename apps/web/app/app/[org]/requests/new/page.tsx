@@ -79,6 +79,35 @@ export default async function NewRequest({ params }: { params: Promise<{ org: st
               described rather than counted.
             </div>
           </div>
+
+          {/*
+            Beside the radios rather than inside them, because the consequence is longer than a
+            radio's own line and it is the same consequence either way: the choice decides who may
+            read the documents, and that is not recoverable once the pack is published.
+          */}
+          <div className="panel">
+            <div className="head">What visibility decides</div>
+            <div className="note">
+              The <b>notice</b> — type, title, scope, closing date and the list of addenda — is what
+              a supplier reads before spending anything. On an <b>open</b> request it is public, so
+              anyone can find the tender and see that the requirement has moved. On an{" "}
+              <b>invited</b> request nothing is public, not even that the tender exists.
+            </div>
+            <div className="note">
+              The <b>documents</b> are never public. A company must register to download the pack or
+              to use the clarification register, on either kind of request — the difference is who
+              may register. On an open request any company may, and registration is automatic: a
+              buyer who could decline it could exclude a supplier quietly, which is the thing open
+              tendering exists to prevent. On an invited request only the organisations you name
+              can.
+            </div>
+            <div className="note">
+              Choose before you publish. Once the pack has a published version an open request
+              cannot be made invited again: its page is the public record of what bidders were asked
+              to price, and its address is written into the tender on chain, where it cannot be
+              edited.
+            </div>
+          </div>
         </div>
       </div>
     </>

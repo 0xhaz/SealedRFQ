@@ -48,10 +48,10 @@ beforeEach(async () => {
       ('${ORG_A}','Org A','org_a'), ('${ORG_B}','Org B','org_b'), ('${ORG_STRANGER}','Stranger','org_stranger'), ('${SUPPLIER}','Supplier','org_supplier');
     INSERT INTO memberships (user_id, org_id) VALUES
       ('${USER_BOTH}','${ORG_A}'), ('${USER_BOTH}','${ORG_B}');
-    INSERT INTO requests (id, org_id, type, status, title) VALUES
-      ('${REQ_A}','${ORG_A}','RFI','open','A work'),
-      ('${REQ_B}','${ORG_B}','RFI','open','B work'),
-      ('${REQ_Z}','${ORG_STRANGER}','RFI','open','Z work');
+    INSERT INTO requests (id, org_id, type, status, title, description) VALUES
+      ('${REQ_A}','${ORG_A}','RFI','open','A work','A asks what is possible.'),
+      ('${REQ_B}','${ORG_B}','RFI','open','B work','B asks what is possible.'),
+      ('${REQ_Z}','${ORG_STRANGER}','RFI','open','Z work','Z asks what is possible.');
     -- ORG_B is invited to Z, and a supplier has answered B's request: the two helper functions
     -- must not let that reach the user while acting as A.
     INSERT INTO request_invitations (request_id, org_id) VALUES
@@ -124,7 +124,10 @@ withDb("a user who belongs to two organizations", () => {
   it("cannot write into the organization it is not acting as", async () => {
     await expect(
       withTenant(USER_BOTH, ORG_A, (q) =>
-        q.query("INSERT INTO requests (org_id, type, title) VALUES ($1,'RFI','x')", [ORG_B]),
+        q.query(
+          "INSERT INTO requests (org_id, type, title, description) VALUES ($1,'RFI','x','x')",
+          [ORG_B],
+        ),
       ),
     ).rejects.toThrow(/row-level security/i);
   });

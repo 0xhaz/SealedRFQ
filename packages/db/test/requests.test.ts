@@ -9,6 +9,7 @@ import {
   respond,
   setStatus,
 } from "../src/requests.js";
+import { getRequest } from "../src/workspace.js";
 
 const reachable = await pool
   .query("SELECT 1")
@@ -49,14 +50,26 @@ afterAll(async () => {
 });
 
 const openRfi = async (title = "Route optimisation") => {
-  const rfi = await createRequest(BUYER, { orgId: ORG_BUYER, type: "RFI", title });
+  const rfi = await createRequest(BUYER, {
+    orgId: ORG_BUYER,
+    type: "RFI",
+    title,
+    description: "What a 40-vehicle fleet would need to route itself.",
+    inviteOnly: true,
+  });
   await setStatus(BUYER, ORG_BUYER, rfi.id, "open");
   return rfi;
 };
 
 withDb("an RFI", () => {
   it("starts as a draft only its own organization can see", async () => {
-    const rfi = await createRequest(BUYER, { orgId: ORG_BUYER, type: "RFI", title: "Draft" });
+    const rfi = await createRequest(BUYER, {
+      orgId: ORG_BUYER,
+      type: "RFI",
+      title: "Draft",
+      description: "Not yet shown to anyone.",
+      inviteOnly: true,
+    });
     expect(rfi.status).toBe("draft");
     const supplierSees = await withTenant(
       SUP_A,
@@ -143,7 +156,13 @@ withDb("converting an RFI into a tender", () => {
   });
 
   it("refuses to convert an RFQ", async () => {
-    const rfq = await createRequest(BUYER, { orgId: ORG_BUYER, type: "RFQ", title: "Already" });
+    const rfq = await createRequest(BUYER, {
+      orgId: ORG_BUYER,
+      type: "RFQ",
+      title: "Already",
+      description: "Already a tender.",
+      inviteOnly: true,
+    });
     await expect(
       convertToTender(BUYER, ORG_BUYER, { rfiId: rfq.id, type: "RFQ", title: "nope" }),
     ).rejects.toThrow(/only an RFI can be converted/);
@@ -170,7 +189,13 @@ withDb("converting an RFI into a tender", () => {
 
 withDb("the status machine", () => {
   it("refuses a move that is not on the map", async () => {
-    const rfi = await createRequest(BUYER, { orgId: ORG_BUYER, type: "RFI", title: "D" });
+    const rfi = await createRequest(BUYER, {
+      orgId: ORG_BUYER,
+      type: "RFI",
+      title: "D",
+      description: "A draft that will try an illegal move.",
+      inviteOnly: true,
+    });
     await expect(setStatus(BUYER, ORG_BUYER, rfi.id, "closed")).rejects.toThrow(WorkflowError);
     await expect(setStatus(BUYER, ORG_BUYER, rfi.id, "closed")).rejects.toThrow(
       /can only become open/,
@@ -181,5 +206,65 @@ withDb("the status machine", () => {
     const rfi = await openRfi();
     await setStatus(BUYER, ORG_BUYER, rfi.id, "cancelled");
     await expect(setStatus(BUYER, ORG_BUYER, rfi.id, "open")).rejects.toThrow(/final/);
+  });
+});
+
+/*
+ * The two fields the form stopped asking for.
+ *
+ * Both were on the V1 form — `description` as "Scope / Problem statement", `inviteOnly` as
+ * "visibility: public | invited" — and both went in bd1f801 with everything else. Without a
+ * description there is nothing for a public notice to say, and `inviteOnly` defaulted to true with
+ * no caller ever passing it, which is why every request in this database is invite-only and the
+ * public tender page shows nothing.
+ */
+withDb("the notice a request carries", () => {
+  it("stores the description a buyer typed", async () => {
+    const r = await createRequest(BUYER, {
+      orgId: ORG_BUYER,
+      type: "RFQ",
+      title: "Scanners",
+      description: "200 USB-C barcode scanners, delivered to Rotterdam.",
+      inviteOnly: false,
+    });
+    expect((await getRequest(BUYER, ORG_BUYER, r.id))?.description).toBe(
+      "200 USB-C barcode scanners, delivered to Rotterdam.",
+    );
+  });
+
+  it("refuses a request with no description", async () => {
+    await expect(
+      createRequest(BUYER, {
+        orgId: ORG_BUYER,
+        type: "RFQ",
+        title: "Scanners",
+        description: "   ",
+        inviteOnly: false,
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("records an open tender as open", async () => {
+    const r = await createRequest(BUYER, {
+      orgId: ORG_BUYER,
+      type: "RFQ",
+      title: "Open",
+      description: "Anyone may bid.",
+      inviteOnly: false,
+    });
+    expect((await getRequest(BUYER, ORG_BUYER, r.id))?.invite_only).toBe(false);
+  });
+
+  it("carries the RFI's description into the tender it converts to", async () => {
+    // `convertToTender` already inherits `invite_only` from the RFI, and the description is the
+    // same kind of fact: the tender asks about the thing the RFI asked about. A buyer who wants to
+    // reword it edits the tender, which is a draft until they open it.
+    const rfi = await openRfi();
+    const { tender } = await convertToTender(BUYER, ORG_BUYER, {
+      rfiId: rfi.id,
+      type: "RFQ",
+      title: "Route optimisation, tendered",
+    });
+    expect(tender.description).toBe(rfi.description);
   });
 });

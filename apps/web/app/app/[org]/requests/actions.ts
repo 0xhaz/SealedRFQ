@@ -1,13 +1,7 @@
 "use server";
 
 import { type Tenant, sessionTenant } from "@/lib/v2/tenant";
-import {
-  convertToTender,
-  createRequest,
-  invite,
-  respond,
-  setStatus,
-} from "@sealedrfq/db/requests";
+import { convertToTender, createRequest, invite, respond, setStatus } from "@sealedrfq/db/requests";
 import { revalidatePath } from "next/cache";
 
 /**
@@ -51,12 +45,47 @@ export async function createRequestAction(form: FormData): Promise<ActionResult>
       return { ok: false, error: "choose RFI, RFQ or RFP" };
     }
 
+    /*
+     * Parsed against the allowed pair for the same reason as `type`, and this field has the worse
+     * history of the two. `createRequest` took `inviteOnly?: boolean` and defaulted it to `true`;
+     * no caller ever passed it, so every request in this database is invite-only and the public
+     * tender page shows nothing. A `=== "public" ? false : true` here would reproduce that exactly
+     * — a form that failed to render the radios, or a request that dropped the field in transit,
+     * would quietly produce a closed tender and tell the buyer it was created.
+     *
+     * Refused rather than defaulted, in both directions. There is no safe fallback to pick:
+     * defaulting to invited silently narrows a tender the buyer may have meant to advertise, and
+     * defaulting to open publishes a requirement they may not have meant to publish — and 0027
+     * freezes that choice once the pack is published, so it is not one an unwitting default gets
+     * to make. The spec settles it: "A buyer chooses open or invited for every request, as a
+     * required field. No default."
+     */
+    const visibility = form.get("visibility");
+    if (visibility !== "public" && visibility !== "invited") {
+      return { ok: false, error: "choose whether this request is open or invited" };
+    }
+
+    // Trimmed here only to tell an all-whitespace textarea from an absent field; `createRequest`
+    // holds the length rule and 0028 holds the constraint.
+    const description = String(form.get("description") ?? "").trim();
+    if (!description) {
+      return {
+        ok: false,
+        error:
+          type === "RFP"
+            ? "a request needs a problem statement"
+            : "a request needs a scope; say what you are asking for",
+      };
+    }
+
     const row = await createRequest(userId, {
       // Not the form's orgId: the organization acted as is the session's, so a request cannot be
       // created somewhere the user then cannot see or act on.
       orgId,
       type,
       title,
+      description,
+      inviteOnly: visibility === "invited",
     });
     revalidatePath(`/app/${orgSegment}/inbox`);
     return { ok: true, id: row.id };

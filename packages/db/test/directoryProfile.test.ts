@@ -267,10 +267,10 @@ withDb("company profile", () => {
 withDb("inviting from the directory", () => {
   it("offers only the caller's own draft or open requests", async () => {
     await admin.query(`
-      INSERT INTO requests (id, org_id, type, status, title) VALUES
-        ('bbbbbbbb-0000-0000-0000-000000000001','${ORG_BUYER}','RFQ','open','Mine open'),
-        ('bbbbbbbb-0000-0000-0000-000000000002','${ORG_BUYER}','RFQ','closed','Mine closed'),
-        ('bbbbbbbb-0000-0000-0000-000000000003','${ORG_PUBLIC}','RFQ','open','Theirs');`);
+      INSERT INTO requests (id, org_id, type, status, title, description) VALUES
+        ('bbbbbbbb-0000-0000-0000-000000000001','${ORG_BUYER}','RFQ','open','Mine open','Open, and mine.'),
+        ('bbbbbbbb-0000-0000-0000-000000000002','${ORG_BUYER}','RFQ','closed','Mine closed','Closed, and mine.'),
+        ('bbbbbbbb-0000-0000-0000-000000000003','${ORG_PUBLIC}','RFQ','open','Theirs','Open, and theirs.');`);
     expect((await invitableRequests(BUYER, ORG_BUYER)).map((r) => r.title)).toEqual(["Mine open"]);
   });
 });

@@ -19,9 +19,21 @@ export type RequestRow = {
   type: RequestType;
   status: RequestStatus;
   title: string;
+  /**
+   * What the buyer is actually asking for — the V1 form's "Scope / Problem statement".
+   *
+   * Notice-level rather than pack-level, and the distinction is the reason the column exists: the
+   * pack's documents are behind registration, so a scope kept only in the pack is a scope nobody
+   * can read until they have registered to read a pack they cannot yet assess. 1–4000 characters
+   * after trimming, enforced here and again by `requests_description_states_something` (0028).
+   */
+  description: string;
   parent_rfi_id: string | null;
   invite_only: boolean;
 };
+
+/** 0028's CHECK, in the one place that can turn a violation into a sentence. */
+const DESCRIPTION_MAX = 4000;
 
 /**
  * Which moves are legal.
@@ -40,16 +52,47 @@ const TRANSITIONS: Record<RequestStatus, RequestStatus[]> = {
 
 export class WorkflowError extends Error {}
 
+/**
+ * `inviteOnly` is required and has no default, and that is the point of the parameter rather than a
+ * detail of it.
+ *
+ * It was `inviteOnly?: boolean` defaulting to `true`, and **no caller ever passed it** — not the
+ * server action, not the form, not `convertToTender`'s own insert. So every request in this
+ * database is invite-only, `app.pack_is_public`'s first term (`invite_only = false`) is false for
+ * all of them, and the public tender page shows nothing at all. The column was not wrong; the
+ * silence around it was. A required parameter means the next caller added cannot be silent: it
+ * either states which kind of tender it is creating or it does not compile.
+ *
+ * `description` is required for the same reason one step earlier — there was nowhere to put it.
+ */
 export async function createRequest(
   userId: string,
-  input: { orgId: string; type: RequestType; title: string; inviteOnly?: boolean },
+  input: {
+    orgId: string;
+    type: RequestType;
+    title: string;
+    description: string;
+    inviteOnly: boolean;
+  },
 ): Promise<RequestRow> {
+  /*
+   * Trimmed and checked before the insert, so the refusal is a sentence a buyer can act on instead
+   * of a constraint violation. 0028 holds the same rule and is the one that binds — this is the
+   * message, not the gate, and the gate stays in the database where every writer meets it.
+   */
+  const description = input.description.trim();
+  if (!description) throw new WorkflowError("a request needs a scope; say what you are asking for");
+  if (description.length > DESCRIPTION_MAX)
+    throw new WorkflowError(
+      `a scope is at most ${DESCRIPTION_MAX} characters; this one is ${description.length}. The detail belongs in the document pack.`,
+    );
+
   // The organization being created for is the one acted as, so RLS checks the membership.
   return withTenant(userId, input.orgId, async (q) => {
     const { rows } = await q.query<RequestRow>(
-      `INSERT INTO requests (org_id, type, title, invite_only)
-       VALUES ($1, $2, $3, $4) RETURNING *`,
-      [input.orgId, input.type, input.title, input.inviteOnly ?? true],
+      `INSERT INTO requests (org_id, type, title, description, invite_only)
+       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+      [input.orgId, input.type, input.title, description, input.inviteOnly],
     );
     // RLS refuses an insert for an organization the user is not in, so reaching here means they are.
     const row = rows[0];
@@ -133,10 +176,14 @@ export async function convertToTender(
     if (rfi.type !== "RFI") throw new WorkflowError("only an RFI can be converted");
     assertTransition(rfi.status, "converted");
 
+    // The description comes across with `invite_only`, which this insert has always carried: the
+    // tender asks about the thing the RFI asked about, and inventing a blank scope for it would
+    // fail 0028's CHECK on a path the buyer has no field to fill. Rewording it is an edit to a
+    // draft, which is what the converted tender is until someone opens it.
     const { rows: created } = await q.query<RequestRow>(
-      `INSERT INTO requests (org_id, type, title, parent_rfi_id, invite_only, status)
-       VALUES ($1, $2, $3, $4, $5, 'draft') RETURNING *`,
-      [rfi.org_id, input.type, input.title, rfi.id, rfi.invite_only],
+      `INSERT INTO requests (org_id, type, title, description, parent_rfi_id, invite_only, status)
+       VALUES ($1, $2, $3, $4, $5, $6, 'draft') RETURNING *`,
+      [rfi.org_id, input.type, input.title, rfi.description, rfi.id, rfi.invite_only],
     );
     const { rows: closed } = await q.query<RequestRow>(
       "UPDATE requests SET status = 'converted' WHERE id = $1 RETURNING *",

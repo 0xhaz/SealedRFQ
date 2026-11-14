@@ -173,12 +173,12 @@ beforeEach(async () => {
       ('${ORG}','${BUYER}','org:admin'),
       ('${SUPPLIER_ORG}','${SUPPLIER}','org:admin'),
       ('${STRANGER_ORG}','${STRANGER}','org:admin');
-    INSERT INTO requests (id, org_id, type, status, title, invite_only) VALUES
-      ('${OPEN}','${ORG}','RFQ','open','Cold chain haulage', false),
-      ('${SHUT}','${ORG}','RFQ','open','Warehouse racking', true),
-      ('${DRAFT}','${ORG}','RFQ','draft','Forklift maintenance', false),
-      ('${OPEN_TWO}','${ORG}','RFQ','open','Pallet supply', false),
-      ('${CANCELLED}','${ORG}','RFQ','cancelled','Chilled storage', false);
+    INSERT INTO requests (id, org_id, type, status, title, description, invite_only) VALUES
+      ('${OPEN}','${ORG}','RFQ','open','Cold chain haulage','Refrigerated haulage, Rotterdam to Lyon, weekly.', false),
+      ('${SHUT}','${ORG}','RFQ','open','Warehouse racking','Racking for a 6,000 pallet bay.', true),
+      ('${DRAFT}','${ORG}','RFQ','draft','Forklift maintenance','Planned maintenance for 12 forklifts.', false),
+      ('${OPEN_TWO}','${ORG}','RFQ','open','Pallet supply','Euro pallets, 2,000 a month.', false),
+      ('${CANCELLED}','${ORG}','RFQ','cancelled','Chilled storage','Chilled storage, 400 pallet spaces.', false);
     INSERT INTO request_invitations (request_id, org_id) VALUES
       ('${OPEN}','${SUPPLIER_ORG}'), ('${SHUT}','${SUPPLIER_ORG}');
     INSERT INTO pack_documents

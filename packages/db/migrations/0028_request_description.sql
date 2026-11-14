@@ -1,0 +1,124 @@
+-- The scope a request has never been able to state.
+--
+-- `requests` is `id, org_id, type, status, title, parent_rfi_id, invite_only, created_at`. There is
+-- nowhere in it for a buyer to say what they are actually asking for. The V1 form carried the field
+-- as "Scope / Problem statement" — one textarea whose label changed with the type — and it was
+-- deleted with the rest of that surface in bd1f801, along with the visibility radio beside it.
+--
+-- WHY A COLUMN AND NOT A DOCUMENT. The pack already holds documents, and a scope could have been
+-- one of them. It cannot be, because of where the scope has to be readable: the access model for
+-- supplier participation puts `pack_documents` and their bytes behind registration and keeps the
+-- notice — type, title, description, deadline — public, on the reasoning that "a supplier must be
+-- able to tell whether a tender is for them before spending anything". A scope that lives in the
+-- pack is a scope nobody can read until they have registered to read a pack they cannot assess.
+-- So the notice needs a field of its own, on the row the notice is made of.
+--
+-- NOT NULL, and the reason is this file's whole subject. `invite_only` is the cautionary tale: the
+-- column exists, defaults `true`, and nothing in the product has ever set it, so every request in
+-- this database is invite-only and the public tender page shows nothing. A nullable `description`
+-- would land in the same place — present in the schema, absent in every row, and the notice would
+-- still have nothing to say. A column the product must fill is a column the database should refuse
+-- to leave empty.
+
+-- The two-step, because NOT NULL needs a value for the rows already here and the CHECK must not be
+-- satisfiable by the value that was used to add it.
+--
+-- `DEFAULT ''` fills the existing rows so the column can be NOT NULL in one statement. The default
+-- is dropped at the end of this file, before anything can rely on it: a default would make
+-- `INSERT INTO requests (...)` without a description legal again, which is the failure this file
+-- exists to make impossible. The CHECK is added only after the backfill, so '' never has to be a
+-- legal value.
+ALTER TABLE requests ADD COLUMN description text NOT NULL DEFAULT '';
+
+-- WHAT WAS WRITTEN INTO THE ROWS THAT WERE ALREADY HERE, AND WHY THAT SENTENCE.
+--
+-- Three rows: one request created through the workspace form on 2026-11-12 and the two tenders
+-- seeded on 2026-11-13 that `apps/web/test/packDownload.test.ts` names by id. None of them has a
+-- scope anywhere, because there was nowhere to put one — the form never asked, so nobody ever typed
+-- it and there is no other column, document or log to recover it from.
+--
+-- So there is no true scope to backfill, and the two tempting substitutes are both worse than
+-- saying so:
+--
+--   * Copying `title` would read, on a public notice, as a scope the buyer wrote. It is not. It is
+--     this migration putting words in a buyer's mouth on a page the spec makes world-readable, and
+--     a supplier deciding whether to bid would be weighing a sentence nobody authored as a scope.
+--   * A single space, a dot or "-" would satisfy NOT NULL and then have to be exempted from the
+--     CHECK, which is the same as not having the CHECK for exactly the rows a stranger will read
+--     first.
+--
+-- 0027 met this shape of problem on `pack_downloads.token_presented` and answered it by leaving the
+-- legacy rows NULL behind a `NOT VALID` constraint, because "there is no honest value to backfill
+-- them with" and NULL reads as *not recorded*. That answer is not available here: NULL is what this
+-- column must never be, since the notice needs text. The nearest thing to NULL that is text is a
+-- sentence that says it was not recorded, so that is what these rows get. It is true, it is the
+-- same for all three, it is obviously not a buyer's prose, and a stranger who reads it on the
+-- public page learns the accurate thing rather than a plausible wrong one.
+--
+-- It is not a sentinel the application should ever test for. Nothing keys off this string; the
+-- product's job is to make sure no new row needs it, which the dropped default and the CHECK below
+-- now enforce.
+UPDATE requests
+   SET description = 'No scope was recorded for this request. It was created before the form asked for one.'
+ WHERE btrim(description) = '';
+
+-- 1 to 4000 characters after `btrim`, which is two rules in one expression.
+--
+-- The lower bound is the one that matters: whitespace is what an empty textarea actually submits, so
+-- `length(description) > 0` would admit "   " and the notice would be blank with the constraint
+-- satisfied. `btrim` makes the check ask the question a reader of the page would ask.
+--
+-- The upper bound is a bound on a world-readable, buyer-authored free-text field, which is the same
+-- hazard 0023's `summary` carries: permanent, public and unredactable. 4000 characters is room for a
+-- real scope and not room for a pasted pack, and it keeps the notice a notice. `text` rather than
+-- `varchar(4000)` because the limit is a rule about this field and belongs where the rule is, next
+-- to the whitespace rule, rather than split between a type and a constraint.
+--
+-- VALIDATED, not NOT VALID. Every row in the table satisfies it as of the statement above, so there
+-- is nothing to exempt and no reason to leave a constraint the planner cannot trust.
+ALTER TABLE requests ADD CONSTRAINT requests_description_states_something
+  CHECK (length(btrim(description)) BETWEEN 1 AND 4000);
+
+-- The default goes now. From here an INSERT that names no description fails, which is what makes
+-- `createRequest`'s new required parameter a rule rather than a convention — and it is the half of
+-- `invite_only`'s history this file is trying not to repeat. `invite_only` still has its `true`
+-- default and keeps it: 0027's trigger and `app.pack_is_public` both read the column on rows this
+-- migration must not touch, and an open tender is a decision the *form* must force, which is where
+-- Task 1 forces it. A description, by contrast, has no safe default at all.
+ALTER TABLE requests ALTER COLUMN description DROP DEFAULT;
+
+-- NO GRANT, AND THIS IS A FINDING RATHER THAN AN OMISSION. Read it before adding one.
+--
+-- The rule in this schema is column-level grants and never table-wide — 0008, 0017, 0023, 0024,
+-- 0025 and 0027 all write column lists. `requests` is the table that predates the rule. 0002 ran
+-- `GRANT SELECT ON ALL TABLES IN SCHEMA public` and the equivalent for INSERT, UPDATE and DELETE,
+-- so `sealedrfq_app` holds *relation-level* SELECT, INSERT, UPDATE and DELETE on `requests` to this
+-- day, not a column list — verified before writing this file:
+--
+--   information_schema.table_privileges  → SELECT, INSERT, UPDATE, DELETE for sealedrfq_app
+--   information_schema.column_privileges → every column, inherited from the above, no per-column ACL
+--
+-- A relation-level privilege covers every column of the relation, including columns a later
+-- migration adds. So `description` is already selectable, insertable and updatable by the
+-- application role the moment the ALTER above runs, and `GRANT SELECT (description)` would grant
+-- nothing that is not already held. It would also be actively misleading in two ways: it would make
+-- `requests` look column-granted to the next person reading `pg_attribute.attacl`, and it would
+-- leave one column still reachable if a later migration ever revokes 0002's table-wide grants in
+-- order to adopt the column-list rule properly — which is the one change to this table's privileges
+-- that is worth making, and is a migration of its own rather than a line in this one.
+--
+-- 0026 reached the same conclusion from the other direction and wrote it down: "`requests` holds a
+-- TABLE-WIDE `SELECT` grant from 0002, so there is no column-level grant to revoke… re-granting
+-- `requests` column by column would fix that, and it is not this migration's business." It is not
+-- this one's either.
+--
+-- WHAT THE TABLE-WIDE GRANT MEANS FOR WHO CAN READ THIS COLUMN, stated plainly because it is the
+-- thing to check rather than assume. `requests` has no public SELECT policy — 0026 refused to add
+-- one precisely because a row admits every column the role holds, so a permissive policy here
+-- "would publish every column of `requests` that exists now *and every column a later migration
+-- adds*". This is that later column. It is therefore visible exactly to whom the existing policies
+-- already admit: the owning organisation (`requests_owner_write`, `requests_owner_or_invited`) and
+-- an invited supplier. Nobody public can read it yet. Making the notice public is a definer
+-- function with a column list, in `publicPack.ts`, and adding `description` to that list is a
+-- separate, deliberate act — which is the right shape, because publishing a column is a decision
+-- and should not be a side effect of creating one.

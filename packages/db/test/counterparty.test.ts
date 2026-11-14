@@ -56,8 +56,8 @@ beforeEach(async () => {
       ('${BUYER_ORG}','${BUYER_USER}','org:admin'),
       ('${SUPPLIER_ORG}','${SUPPLIER_USER}','org:admin'),
       ('${STRANGER_ORG}','${STRANGER_USER}','org:admin');
-    INSERT INTO requests (id, org_id, type, status, title) VALUES
-      ('${REQUEST}','${BUYER_ORG}','RFQ','open','Cold chain haulage');
+    INSERT INTO requests (id, org_id, type, status, title, description) VALUES
+      ('${REQUEST}','${BUYER_ORG}','RFQ','open','Cold chain haulage','Refrigerated haulage, Rotterdam to Lyon, weekly.');
     INSERT INTO request_invitations (request_id, org_id) VALUES ('${REQUEST}','${SUPPLIER_ORG}');
     INSERT INTO request_responses (request_id, org_id, body) VALUES
       ('${REQUEST}','${SUPPLIER_ORG}','Our quotation');
