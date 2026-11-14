@@ -57,8 +57,16 @@ for m in migrations/*.sql; do
   # WHY THE FILES MUST NOT WRAP THEMSELVES. An explicit `COMMIT` inside a file ends this outer
   # transaction early, and the ledger INSERT then runs on its own afterwards — which is worse than
   # either arrangement, because it looks atomic and is not. So "wrap the migration" and "wrap the
-  # runner" are alternatives, not layers, and this is the one that covers all 28 files. No migration
-  # in `migrations/` contains `BEGIN` or `COMMIT`; keep it that way.
+  # runner" are alternatives, not layers, and this is the one that covers every file in the
+  # directory. No migration in `migrations/` contains TOP-LEVEL transaction control; keep it that
+  # way.
+  #
+  # The emphasis is the whole correction, because this comment used to read "contains `BEGIN` or
+  # `COMMIT`" and that is literally false: `BEGIN`/`END;` open and close the dollar-quoted plpgsql
+  # bodies in 0002, 0006, 0009, 0014, 0016, 0019, 0024 and 0027. None of those is transaction
+  # control — inside `$$ ... $$` they are a function body's block, and `grep -n 'BEGIN' migrations/`
+  # finds every one of them. The rule holds; it is a rule about statements at the top level of a
+  # file, and the first person to grep for it should not conclude it was already broken.
   #
   # A PIPE RATHER THAN A HEREDOC, and this is not a style choice: an unquoted heredoc expands the
   # body, and these files are full of `$$`-quoted function bodies (0007, 0019, 0026, 0027), which

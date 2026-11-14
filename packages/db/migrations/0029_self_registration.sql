@@ -1,0 +1,183 @@
+-- A supplier puts its own company on an open tender.
+--
+-- This is the smallest change in the supplier half and it unlocks the largest amount of already
+-- built machinery, so it is worth saying plainly what is and is not here.
+--
+-- `request_invitations` has always been `(request_id, org_id, invited_at)` — exactly "this
+-- organisation is a participant on this tender" — and `app.invited_to_request(req)` (0002, repinned
+-- in 0007) is nothing but a test for a row in it. So the clarification register (0024), pack
+-- acknowledgements (0025), the effective document list (0021) and the addendum notification scope
+-- (0023) are already correct for a self-registered supplier: every one of them asks
+-- `app.invited_to_request` and none of them asks *how* the row got there. THIS FILE TOUCHES NONE OF
+-- THEM. A later reader who finds themselves editing a clarification or acknowledgement rule to make
+-- registration work has gone wider than the problem.
+--
+-- What stood in the way was one policy. 0004 gave the table its only INSERT rule:
+--
+--     invitations_buyer_write (INSERT): app.owns_request(request_id)
+--
+-- so a row could only ever be written by the organisation that owns the request. That is right for
+-- an invite-only tender, where the buyer chooses, and it is the whole obstruction on an open one,
+-- where the supplier turns up. The design settles why the buyer does not get a say: "A buyer who
+-- could decline registrations on an open tender could exclude quietly, which is the thing open
+-- tendering exists to prevent." So registration is automatic, and automatic means it is the
+-- supplier's own INSERT.
+--
+-- TWO THINGS, THEREFORE: a column that records which of the two happened, and a second INSERT
+-- policy for the second party.
+
+-- ============================================================================================
+-- 1. Which of the two happened
+-- ============================================================================================
+--
+-- The table records only `invited_at`, and under one INSERT policy that was enough: every row in it
+-- was written by the buyer, because no other party could write one. With two policies the column
+-- becomes the only way to tell "I chose you" from "you turned up" — and the design asks for it in
+-- those words: the buyer "should see which, because it is the difference between 'I chose you' and
+-- 'you turned up', and it matters to the record more than to the code."
+--
+-- It also stops being merely a record once it is a policy term. `source = 'self'` below is what
+-- keeps the supplier's policy from being a general-purpose INSERT on this table, and the forgery it
+-- refuses is a specific one: a supplier writing `'buyer'` into its own row would be claiming, in the
+-- buyer's own record, to have been invited to a tender it walked in on. That is a claim about the
+-- buyer's conduct rather than the supplier's, which is why it is refused by the database and not by
+-- a convention in the accessor.
+--
+-- `DEFAULT 'buyer'`, AND IT STAYS — the opposite of what 0028 did one file ago, so here is the
+-- difference rather than an inconsistency.
+--
+-- 0028 dropped `requests.description`'s default because the default was *permissive*: a raw INSERT
+-- that forgot the column got a blank scope and no error, which was the exact defect the file existed
+-- to close. This default is *restrictive*. An INSERT that does not name `source` gets `'buyer'`,
+-- and `'buyer'` is the one value `invitations_supplier_registers` refuses, so the silent write fails
+-- closed — under the buyer's policy if the session owns the request, and under nothing at all if it
+-- does not. `test/participation.test.ts` asserts that ("refuses an insert that does not say where it
+-- came from"), so the fail-closed direction is a tested property and not a reading of this comment.
+--
+-- The default is also what keeps `requests.invite()` correct without touching it. That function is
+-- the buyer's invitation path and does not name the column; its rows are buyer invitations and the
+-- default says so.
+--
+-- THE BACKFILL IS A FACT RATHER THAN A CHOICE, which is worth one sentence because 0027 and 0028
+-- both had to agonise over this and this file does not. Every row already in this table was written
+-- through `invitations_buyer_write`, which is the only INSERT policy that has ever existed on it, so
+-- every existing row *is* a buyer invitation. `DEFAULT 'buyer'` therefore backfills the truth. There
+-- is no legacy row needing a NULL to say "not recorded" (0027) and no sentence standing in for an
+-- absent value (0028).
+ALTER TABLE request_invitations ADD COLUMN source text NOT NULL DEFAULT 'buyer';
+
+-- Two values and no third, because a policy compares against one of them.
+--
+-- A free-text `source` would make `source = 'self'` a term over an open set: anything that is not
+-- the literal `'self'` is refused by the supplier's policy, so a typo would fail closed rather than
+-- open — but it would fail closed *silently*, as a registration that cannot be written for no
+-- visible reason. The CHECK turns that into a constraint violation at the write, naming the column.
+--
+-- VALIDATED rather than NOT VALID: `'buyer'` satisfies it and every row holds `'buyer'` as of the
+-- statement above, so there is nothing to exempt and no reason to leave the planner a constraint it
+-- cannot trust. Unlike 0028's two-step, the value used to add the column is a permanently legal
+-- value, so there is no ordering hazard here — nothing has to stop being valid later.
+ALTER TABLE request_invitations ADD CONSTRAINT request_invitations_source_known
+  CHECK (source IN ('buyer', 'self'));
+
+-- ============================================================================================
+-- 2. The supplier's own policy
+-- ============================================================================================
+--
+-- A SECOND POLICY, NOT AN EDITED ONE. Permissive policies OR together, so this adds a second party
+-- that may write without changing what `invitations_buyer_write` means. Dropping this policy drops
+-- self-registration and nothing else, and a reviewer can read either policy without reasoning about
+-- the other — the shape 0026 used for its four public read terms and gave the reason for: "a
+-- reviewer can read the public term on its own instead of diffing a compound expression."
+--
+-- FOUR TERMS. Each refuses something different, and three of the four are the only thing refusing
+-- it.
+--
+--   `org_id = app.active_org()`
+--     The row is about the session's own organisation. Without it a member of any registered
+--     organisation could put a competitor's name on a tender that competitor never chose to bid
+--     for — and the competitor would then sit in the buyer's addendum notification scope holding an
+--     acknowledgement obligation it never took on. `app.active_org()` and never `app.member_orgs()`:
+--     0007 replaced the second with the first everywhere, because acting for an organisation is a
+--     claim the session makes and the function is what checks the membership behind it.
+--
+--   `source = 'self'`
+--     The provenance forgery above. Also what stops this policy from being a general INSERT: a row
+--     written under it is always, visibly, a self-registration.
+--
+--   `app.pack_is_public(request_id)`
+--     Open *and* published, in one function from 0026 — `invite_only = false` AND a `pack_versions`
+--     row exists. Both halves are load-bearing. Without the first, an invite-only tender admits
+--     anybody who holds its uuid, which is the buyer's guest list written by strangers. Without the
+--     second, a buyer's unpublished working draft accumulates participants before it has a pack for
+--     them to read, and the buyer would be mid-draft with a notification scope already attached.
+--     SECURITY DEFINER, so it answers for a session that can see neither the `requests` row nor any
+--     `pack_versions` row — which is every supplier, since both tables are organisation-scoped. It
+--     is pinned, and `test/searchPathPinning.test.ts` asserts that over the catalog, so using it
+--     here inherits the proof rather than needing a new one.
+--
+--   `NOT app.owns_request(request_id)`
+--     The buying organisation is not a participant on its own tender.
+--
+-- THE FOURTH TERM DOES NOT, BY ITSELF, REFUSE THE BUYER, AND PRETENDING OTHERWISE WOULD BE THE ONE
+-- MISLEADING SENTENCE IN THIS FILE.
+--
+-- `invitations_buyer_write` admits *any* row on a request the session owns — it has one term,
+-- `app.owns_request(request_id)`, and says nothing about `org_id` or `source`. Permissive policies
+-- OR together. So a buyer inserting its own organisation with `source = 'self'` on its own tender is
+-- admitted by 0004's policy no matter what this one says, and deleting `NOT app.owns_request(...)`
+-- from the expression below changes the set of rows the database accepts by exactly nothing.
+--
+-- What the term does is keep *this* policy honest: `invitations_supplier_registers` on its own
+-- admits only non-owners, so the sentence "this is the policy a supplier registers under" stays
+-- true, and a later migration that narrows or drops 0004 does not silently inherit the buyer into
+-- the supplier's rule. The refusal a user actually meets is in `registerInterest`, which asks
+-- `app.owns_request` and raises a sentence. That is an application-level rule and the file that
+-- holds it says so.
+--
+-- WHY NOT FIX IT HERE. Narrowing `invitations_buyer_write` to `source = 'buyer'` would make the
+-- database refuse it outright, and that is probably the right end state — but it changes an applied
+-- policy's meaning for every existing caller, and this task's scope is explicitly the one new
+-- policy. It belongs in a migration whose whole subject it is, with its own proof that no buyer path
+-- breaks. Written down here so the next person finds the reasoning rather than the gap.
+CREATE POLICY invitations_supplier_registers ON request_invitations
+  FOR INSERT WITH CHECK (
+    org_id = app.active_org()
+    AND source = 'self'
+    AND app.pack_is_public(request_id)
+    AND NOT app.owns_request(request_id)
+  );
+
+-- ============================================================================================
+-- 3. No grant, and this is a finding rather than an omission
+-- ============================================================================================
+--
+-- Read this before adding one. The rule in this schema is column-level grants and never table-wide —
+-- 0008, 0014, 0017, 0023, 0024, 0025 and 0027 all write column lists. `request_invitations` is one
+-- of the tables that predates the rule, and it was checked rather than assumed before this file was
+-- written:
+--
+--   information_schema.table_privileges  → SELECT, INSERT, UPDATE, DELETE for sealedrfq_app
+--   information_schema.column_privileges → every column, inherited from the above, no per-column ACL
+--
+-- 0002 ran `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO sealedrfq_app`,
+-- and a relation-level privilege covers every column of the relation, including columns a later
+-- migration adds. So `source` is selectable, insertable and updatable by the application role the
+-- moment the ALTER above runs, and `GRANT INSERT (source), SELECT (source)` would grant nothing not
+-- already held. 0013 met this exact case on `wallet_links.account_type` and wrote the same
+-- conclusion — "No grant change. 0011 granted SELECT, INSERT on the whole table, not on a column
+-- list, so the new column is covered" — and 0028 met it again on `requests.description`.
+--
+-- A no-op grant is not harmless. It would make `request_invitations` look column-granted to the next
+-- person reading `pg_attribute.attacl`, and it would leave one column still reachable if a later
+-- migration revokes 0002's table-wide grants in order to adopt the column-list rule properly. That
+-- revoke is the one change to this table's privileges worth making, and it is a migration of its own
+-- rather than a line in this one — the same place 0026 and 0028 left it for `requests`.
+--
+-- WHAT THE TABLE-WIDE GRANT MEANS FOR WHO CAN READ `source`, stated because a row admits every
+-- column the role holds. `invitations_visibility` (0007) is `org_id = app.active_org() OR
+-- app.owns_request(request_id)`, so the column is readable by the buyer and by the organisation the
+-- row is about, and by nobody else — a bidder still cannot see the rest of the guest list, which is
+-- 0004's reason for scoping its write policy away from the SELECT rule. There is no public SELECT
+-- policy on this table and this file does not add one: who registered on an open tender is not part
+-- of the public notice, and a rival bidder list is exactly what 0004 refused to publish.

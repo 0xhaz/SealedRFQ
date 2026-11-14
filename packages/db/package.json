@@ -52,6 +52,10 @@
     "./publicPack": {
       "types": "./dist/publicPack.d.ts",
       "import": "./dist/publicPack.js"
+    },
+    "./participation": {
+      "types": "./dist/participation.d.ts",
+      "import": "./dist/participation.js"
     }
   },
   "scripts": {
