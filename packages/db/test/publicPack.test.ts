@@ -293,9 +293,31 @@ withDb("what a reader with no account sees of an openly advertised, published te
     expect(await publicTender(OPEN)).toEqual({
       id: OPEN,
       title: "Cold chain haulage",
+      description: "Refrigerated haulage, Rotterdam to Lyon, weekly.",
       type: "RFQ",
       status: "open",
     });
+  });
+
+  /**
+   * THE DESCRIPTION IS THE REASON THE NOTICE EXISTS, so it gets an assertion of its own rather than
+   * living only inside the equality above.
+   *
+   * The access model puts "Request: type, title, **description**, category, region, deadline" in the
+   * public column with its own justification — "A supplier must be able to tell whether a tender is
+   * for them before spending anything" — and a title cannot do that: "Cold chain haulage" does not
+   * say refrigerated, does not say Rotterdam to Lyon, and does not say weekly. 0028 created the
+   * column and said publishing it "is a separate, deliberate act"; 0032 is that act, and this is the
+   * test that act is for.
+   *
+   * Named separately from the equality because the two fail for different edits. The equality fails
+   * if the shape changes at all, in either direction; this one fails only if the one field a stranger
+   * decides on stops arriving — which is the regression a later migration narrowing the function's
+   * column list would cause, and the one whose failure message should say what was lost.
+   */
+  it("carries the description a stranger needs to decide", async () => {
+    expect((await publicTender(OPEN))?.description).toContain("Refrigerated haulage");
+    expect((await publicTender(OPEN))?.description).toContain("Rotterdam to Lyon");
   });
 
   it("serves the version history with its roots and deadlines", async () => {
@@ -523,6 +545,7 @@ withDb("a cancelled tender's published pack is still served", () => {
     expect(await publicTender(CANCELLED)).toEqual({
       id: CANCELLED,
       title: "Chilled storage",
+      description: "Chilled storage, 400 pallet spaces.",
       type: "RFQ",
       status: "cancelled",
     });
@@ -788,7 +811,7 @@ withDb("the policies and the grants, not the accessors", () => {
       q.query("SELECT id FROM requests WHERE id = $1", [OPEN]),
     );
     expect(direct.rowCount).toBe(0);
-    // And the facts still arrive, through the function that can name four columns.
+    // And the facts still arrive, through the function that can name five columns.
     const viaFunction = await withTenant(null, null, (q) =>
       q.query("SELECT title FROM app.public_tender($1)", [OPEN]),
     );
@@ -799,21 +822,29 @@ withDb("the policies and the grants, not the accessors", () => {
    * THE OTHER HALF OF THE `requests` ARGUMENT: `app.public_tender`'s column list.
    *
    * The safety of reaching `requests` through a definer function instead of a policy rests entirely
-   * on that function naming four columns. Nothing asserted the list: the accessor selects
-   * `id, title, type, status` by name and the test above selects only `title`, so widening the
-   * function to `r.*`, or adding `org_id`, `created_at` or `parent_rfi_id` to its `RETURNS TABLE`,
-   * would publish those columns with no test failing. A `DROP FUNCTION` being needed for a
-   * signature change is friction, not a guard.
+   * on that function naming five columns. Nothing asserted the list: the accessor selects
+   * `id, title, description, type, status` by name and the test above selects only `title`, so
+   * widening the function to `r.*`, or adding `org_id`, `created_at` or `parent_rfi_id` to its
+   * `RETURNS TABLE`, would publish those columns with no test failing. A `DROP FUNCTION` being
+   * needed for a signature change is friction, not a guard.
    *
    * Asserted twice, because the two assertions fail at different times. The served row's keys fail
    * for a function that returns a wider row *and has a row to return*; the catalog's declared
    * result fails for the widened declaration whether or not any tender satisfies the gate, which is
    * the state this database was in for most of its life.
    *
-   * If a fifth column is ever to be served, the question to answer first is the one in 0026's
-   * column list: may a stranger see it? `org_id` is the interesting case and it is answered there.
+   * FOUR BECAME FIVE IN 0032, and the number in this test's name is the point of it. The column
+   * added is `description`, and the question 0026's column list asks was answered before it was
+   * added: may a stranger see it? The access model table says yes, in its own row, with its own
+   * reason — "A supplier must be able to tell whether a tender is for them before spending
+   * anything." The four columns that remain *outside* the list are the four `PublicTender`'s own
+   * docstring says are withheld: `org_id`, `parent_rfi_id`, `invite_only` and `created_at`. None of
+   * them has an argument in the access model, and `org_id` is the interesting case 0026 answers.
+   *
+   * So a sixth column is not a number to bump. It is the same question again, and the answer has to
+   * come from the access model rather than from whatever a page would find convenient.
    */
-  it("serves exactly four columns of a tender, and declares exactly those four", async () => {
+  it("serves exactly five columns of a tender, and declares exactly those five", async () => {
     // The declaration first, because it is the assertion that holds in a database where no tender
     // satisfies the gate — which is the state this one was in for most of its life, and the state
     // any fresh database starts in.
@@ -823,7 +854,7 @@ withDb("the policies and the grants, not the accessors", () => {
         WHERE n.nspname = 'app' AND p.proname = 'public_tender'`,
     );
     expect(rows.map((r) => r.result)).toEqual([
-      "TABLE(id uuid, title text, type request_type, status request_status)",
+      "TABLE(id uuid, title text, description text, type request_type, status request_status)",
     ]);
 
     // And the row as a stranger receives it, which is what the declaration is a claim about.
@@ -831,7 +862,13 @@ withDb("the policies and the grants, not the accessors", () => {
       q.query("SELECT * FROM app.public_tender($1)", [OPEN]),
     );
     expect(served.rows).toHaveLength(1);
-    expect(Object.keys(served.rows[0]).sort()).toEqual(["id", "status", "title", "type"]);
+    expect(Object.keys(served.rows[0]).sort()).toEqual([
+      "description",
+      "id",
+      "status",
+      "title",
+      "type",
+    ]);
   });
 
   /** The other half of that tripwire, as the feature it protects rather than as a policy. */

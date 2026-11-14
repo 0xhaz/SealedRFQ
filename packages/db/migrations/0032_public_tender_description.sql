@@ -1,0 +1,152 @@
+-- Put the description on the notice: `app.public_tender` serves five columns instead of four.
+--
+-- 0028 created `requests.description` and deliberately published it to nobody. Its closing
+-- paragraph says why, and names this file's job:
+--
+--     "Making the notice public is a definer function with a column list, in `publicPack.ts`, and
+--      adding `description` to that list is a separate, deliberate act — which is the right shape,
+--      because publishing a column is a decision and should not be a side effect of creating one."
+--
+-- This is that act. The decision it rests on is the supplier participation design's access model,
+-- which puts the description in the **public** column in its own right:
+--
+--     | Request: type, title, **description**, category, region, deadline | ✅ | | The notice. A
+--     | supplier must be able to tell whether a tender is for them before spending anything. |
+--
+-- WHY THIS IS THE CHANGE THAT MAKES A NOTICE. 0031 put the documents and the clarification register
+-- behind registration, which left the public page explaining a gate it could not justify: a company
+-- was being asked to put its name on a buyer's participant list before it could tell whether the
+-- work was in its line. A title cannot carry that decision — "Cold chain haulage" does not say
+-- refrigerated, does not say Rotterdam to Lyon and does not say weekly. The description is the only
+-- field in this schema that does, and without it the design's own ceiling is in the wrong place:
+-- "Anonymity has a ceiling. It is set at the notice: enough to decide whether a tender is worth
+-- pursuing, and no further without saying who you are."
+--
+-- ============================================================================================
+-- Why a definer function and not a policy — unchanged, and it is the reason this file is small
+-- ============================================================================================
+--
+-- 0026 refused to give `requests` a public SELECT policy, for two reasons either of which is
+-- sufficient, and both of which are *more* true now than when it wrote them:
+--
+--   * `requests` holds a TABLE-WIDE `SELECT` grant from 0002, so a policy admitting a row would
+--     publish every column that table has and every column a later migration adds. `description` is
+--     one of those later columns — 0028 says so explicitly — and the next one will be too.
+--   * `visibleRequests` reads `requests` with no WHERE clause at all, so a permissive policy there
+--     would put every openly-advertised tender into every signed-in organisation's inbox.
+--
+-- So the whole of this change is one function body and one column in its result. Nothing is granted,
+-- nothing is revoked, and no policy is created, dropped or narrowed. A reviewer asking "what else
+-- did this open?" has the answer in the declaration: one column of one table, by name.
+--
+-- WHAT STAYS WITHHELD, because the list is the guarantee and not the function's convenience.
+-- `requests` is `id, org_id, type, status, title, description, parent_rfi_id, invite_only,
+-- created_at`. Five are served; four are not, and each has a reason rather than an omission:
+--
+--   * `org_id`        — 0026 answers this one: the buying organisation's identity is not part of the
+--                       notice, and it is the id that joins a tender to everything else that
+--                       organisation does.
+--   * `parent_rfi_id` — that this RFQ grew out of an RFI, and which one, is the buyer's own market
+--                       research. A stranger holding the parent id could follow it.
+--   * `invite_only`   — the gate's own value. A stranger reaching this function has already been
+--                       answered by it: a row comes back only for a tender where it is false.
+--   * `created_at`    — when a buyer started preparing. `pack_versions.published_at` is the instant
+--                       that matters to a bidder and is already public.
+--
+-- `packages/db/test/publicPack.test.ts`'s "serves exactly five columns of a tender, and declares
+-- exactly those five" asserts the declaration against `pg_get_function_result` and the served row's
+-- keys against a sessionless read. Widening this function to `r.*`, or adding one of the four above
+-- to its `RETURNS TABLE`, fails there by name. The number in that test's name is deliberate: a sixth
+-- column is not a number to bump, it is this same question asked again, and the answer has to come
+-- from the access model rather than from whatever a page would find convenient.
+--
+-- ============================================================================================
+-- DROP and CREATE, not CREATE OR REPLACE
+-- ============================================================================================
+--
+-- `CREATE OR REPLACE FUNCTION` cannot change a function's result type, and a `RETURNS TABLE` column
+-- is an OUT parameter, so adding one *is* a change of result type: PostgreSQL raises 42P13, "cannot
+-- change return type of existing function", and hints at exactly the DROP below. The plan's step for
+-- this file said `CREATE OR REPLACE`; it does not work for this change and the two statements are
+-- what does.
+--
+-- The consequence worth stating is the GRANT. `DROP FUNCTION` takes the privileges with it, so the
+-- `GRANT EXECUTE … TO sealedrfq_app` that 0026 wrote is not inherited by the new function and is
+-- re-stated below. Without it the application role could still execute this function — `EXECUTE` on
+-- a new function is granted to `PUBLIC` by default — which is precisely why the explicit grant is
+-- repeated rather than left to that default: 0026 made it a deliberate, greppable fact that this
+-- function is reachable by the application role, and a reader checking who may execute it should
+-- find a GRANT rather than have to know the default.
+--
+-- No CASCADE. Nothing in this schema depends on this function — no view, no other function, no
+-- constraint — so a plain DROP is the statement that would FAIL if something did, which is the
+-- behaviour to want in a migration. `migrate.sh` runs the file under `--single-transaction`, so if
+-- that DROP fails nothing here lands and the ledger records nothing.
+--
+-- STILL `SECURITY DEFINER`, STILL PINNED, STILL `public.*`-QUALIFIED. 0019 exists because four
+-- unpinned definer functions in this schema were exploitable by a temp-table shadow, proven live:
+-- `sealedrfq_app` holds TEMP on the database, so an unpinned body resolving `requests` through the
+-- caller's `search_path` would read a forged `pg_temp.requests` and serve whatever it said. The
+-- function below keeps `SET search_path = pg_catalog, pg_temp` and names `public.requests`, and
+-- `test/searchPathPinning.test.ts` asserts that over the catalog rather than over a list of names,
+-- so the re-created function is covered by it the moment it lands.
+--
+-- The gate itself is untouched: `app.pack_is_public(r.id)` is 0026's and this file does not restate
+-- it, does not weaken it and adds no second term. A tender is on the notice if it is not invite-only
+-- and has a published pack, which is the one place that sentence lives.
+
+DROP FUNCTION app.public_tender(uuid);
+
+CREATE FUNCTION app.public_tender(req uuid)
+  RETURNS TABLE (id uuid, title text, description text, type request_type, status request_status)
+  LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS
+$$ SELECT r.id, r.title, r.description, r.type, r.status
+     FROM public.requests r
+    WHERE r.id = req AND app.pack_is_public(r.id) $$;
+
+GRANT EXECUTE ON FUNCTION app.public_tender(uuid) TO sealedrfq_app;
+
+-- ============================================================================================
+-- A correction to 0031, which is applied and cannot be edited
+-- ============================================================================================
+--
+-- 0031 §4 lists the code that lost its only caller when the documents moved behind registration.
+-- One member of that list did not lose its caller. The false sentence, quoted exactly so that a
+-- grep for it lands here:
+--
+--     "the `HEAD` handler that answers headers and logs nothing"
+--
+-- It appears in 0031's "What this leaves without a caller, and does not delete", in a list that is
+-- otherwise correct — `pack_downloads.anon_token` and its CHECK, `token_presented`,
+-- `tokenCookiePath`, `mintAnonToken`, `reusableAnonToken` and `app/robots.ts`'s `Disallow` on
+-- `/tender/` really did lose their callers, and 0031 is right that none of them should be deleted in
+-- the same commit as a behaviour change.
+--
+-- WHY IT IS FALSE. The `HEAD` export in `apps/web/app/tender/[request]/download/[document]/route.ts`
+-- exists because Next answers a `HEAD` from `GET` when no `HEAD` is exported, and `GET` still calls
+-- `recordDownload`. So deleting that export does not remove dead code — it makes every `HEAD` probe
+-- write a `pack_downloads` row asserting a download that transferred no bytes. That table has no
+-- UPDATE and no DELETE path through `sealedrfq_app`, so the false statement is permanent and nobody,
+-- the buyer included, can withdraw it. 0031 changed *who sends the probe* — a registered supplier's
+-- client rather than an anonymous crawler — and not whether the row it would write is false.
+--
+-- The handler is the one item on that list whose removal makes the system worse rather than tidier,
+-- and it is sitting in a paragraph written as a to-do list for a future cleanup. That is how a true
+-- sentence about `tokenCookiePath` and a false one about this export come to be worked through
+-- together by somebody acting in good faith.
+--
+-- WHY THE CORRECTION LIVES HERE. 0031 is applied to both databases and committed. An applied
+-- migration's SQL staying byte-identical to what ran is the property that makes "which files has
+-- this database seen?" answer "which SQL has this database seen?", so 0031 is not edited to say it
+-- was wrong. 0030 made the same call about two sentences in 0029 — "Both sentences were accurate
+-- when 0029 ran and are false from this file onward. 0029 is not edited to say so" — and 0028 made
+-- it about a line in its own file. The correction therefore lives in the next file in the chain,
+-- where a reader walking the migrations in order meets it after the sentence it corrects.
+--
+-- THIS FILE IS THE HALF THAT WAS MISSING, not the whole correction. The code has carried it since
+-- 0031 landed: the route's own docstring says "**DO NOT DELETE THE `HEAD` EXPORT, AND MIGRATION 0031
+-- IS WRONG ABOUT IT**", `apps/web/lib/v2/packDownload.ts` repeats it over the exports that genuinely
+-- are retired, and `apps/web/test/publicTenderSurface.test.ts`'s "logs the download in GET and not
+-- in HEAD" is what fails if the list is worked anyway. What none of those reaches is a reader who
+-- greps the migration chain, which is where the false sentence is — so this paragraph is here for
+-- them, and it executes nothing.

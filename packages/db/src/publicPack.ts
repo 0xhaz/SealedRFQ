@@ -5,7 +5,7 @@ import type { RequestStatus, RequestType } from "./requests.js";
 /**
  * Every read in this system that happens without an account. All of them, and only these.
  *
- * WHAT THIS FILE IS, AFTER 0031. It is the **notice** and nothing else: the tender's own public
+ * WHAT THIS FILE IS, AFTER 0031 AND 0032. It is the **notice** and nothing else: the tender's own public
  * facts, the published version history, and the numbered addenda that amended it. The supplier
  * participation design's *access model* table is the whole brief, and it has two columns:
  *
@@ -15,6 +15,11 @@ import type { RequestStatus, RequestType } from "./requests.js";
  * with the design's own reasons: "The pack is the thing registration buys", and for the register,
  * "A conversation among participants. A public Q&A about documents nobody public can read is
  * incoherent."
+ *
+ * The first row of that table was only half true until 0032: the column existed from 0028 and
+ * `app.public_tender` named four columns, so a stranger got a title and no requirement. 0032 made it
+ * five, which is what turns the gated page 0031 produced into a notice — a supplier can now tell
+ * whether a tender is for them before deciding to put their company's name on its participant list.
  *
  * WHAT USED TO BE HERE AND IS NOT. `publicPackDocuments`, `publicClarifications` and
  * `publicPackDocumentBytes` were the anonymous-download model, which the design supersedes by name.
@@ -87,10 +92,30 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const isUuid = (value: unknown): value is string => typeof value === "string" && UUID.test(value);
 
-/** The facts of a tender a stranger may see. Not a `RequestRow`: four of its fields are withheld. */
+/**
+ * The facts of a tender a stranger may see. Not a `RequestRow`: four of its fields are withheld.
+ *
+ * `description` is here because of 0032, and it is the field that makes this a notice rather than a
+ * gate with a title on it. The access model gives it a row of its own with its own reason — "A
+ * supplier must be able to tell whether a tender is for them before spending anything" — and 0028,
+ * which created the column and published it to nobody, says adding it to this list "is a separate,
+ * deliberate act … because publishing a column is a decision and should not be a side effect of
+ * creating one".
+ *
+ * The four withheld are `org_id`, `parent_rfi_id`, `invite_only` and `created_at`. 0032 states the
+ * reason for each; none of them has an argument in the access model, and `org_id` is the one 0026
+ * answers at length. A fifth field added here is the same decision again, taken in the migration
+ * that widens the function, not in this type.
+ *
+ * Buyer-authored free text, up to 4,000 characters, served to readers with no account and with no
+ * redaction path once published. There is no sanitiser in this repository and this type does not
+ * pretend to be one: React escapes interpolated text, so the hazard is a consumer that opts out of
+ * that, and `apps/web/test/publicTenderSurface.test.ts` holds the notice page to never doing so.
+ */
 export type PublicTender = {
   id: string;
   title: string;
+  description: string;
   type: RequestType;
   status: RequestStatus;
 };
@@ -103,7 +128,15 @@ export type PublicTender = {
  * would publish every column it has and every column it is ever given; and `visibleRequests` reads
  * `requests` with no WHERE clause at all, so a permissive policy there would put every openly-
  * advertised tender into every signed-in organisation's inbox. The definer function is the only
- * form that can name four columns and widen nothing else.
+ * form that can name five columns and widen nothing else.
+ *
+ * FIVE SINCE 0032, which added `description`, and the number is not decoration. Both of 0026's
+ * reasons are arguments about *columns a later migration adds*, and `description` is one of them —
+ * 0028 created it and published it to nobody so that publishing it would be a decision of its own.
+ * The statement below names the five rather than selecting `*` from the function, for the same
+ * reason the function names them rather than `r.*`, and `test/publicPack.test.ts`'s "serves exactly
+ * five columns of a tender, and declares exactly those five" fails on either widening. Whoever
+ * makes it six answers 0026's question first: may a stranger see it?
  *
  * Null rather than a refusal, and the same null for a malformed id, an id nothing matches, an
  * invite-only tender and an unpublished one. A stranger must not be able to tell a tender being
@@ -115,7 +148,7 @@ export async function publicTender(requestId: string): Promise<PublicTender | nu
   if (!isUuid(requestId)) return null;
   return withTenant(null, null, async (q) => {
     const { rows } = await q.query<PublicTender>(
-      "SELECT id, title, type, status FROM app.public_tender($1)",
+      "SELECT id, title, description, type, status FROM app.public_tender($1)",
       [requestId],
     );
     return rows[0] ?? null;

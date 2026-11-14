@@ -181,6 +181,75 @@ describe("the public tender surface restates no entitlement rule", () => {
     expect(src).not.toMatch(/a\.summary &&/);
     expect(src).not.toMatch(/v\.ordinal [!=]== /);
   });
+
+  /**
+   * THE REQUIREMENT ITSELF IS ON THE PAGE, AND IT COMES BEFORE THE PRICE OF READING THE REST.
+   *
+   * This is what turns a gated page into a notice. Every panel this page had before 0032 explained
+   * the *gate* — what registering buys, what it records, where to go — and none of them said what
+   * was being asked for. The access model puts the description in the public column with its own
+   * reason: "A supplier must be able to tell whether a tender is for them before spending
+   * anything." A page that asks a company to put its name on a buyer's participant list before it
+   * can tell whether the work is in its line is asking for a decision nobody has the facts to make.
+   *
+   * ASSERTED AS AN ORDER, not merely as a presence. The description must precede both the
+   * registration call to action and the version history, because the order is the argument: read
+   * what is wanted, then decide whether to pay for the documents. A later edit that moves the panel
+   * below the version roots would leave every string here present and the page incoherent, so
+   * presence alone would not hold the property this test is for.
+   *
+   * Rendered unconditionally and never from a truthiness test: `description` is `NOT NULL` with
+   * `CHECK (length(btrim(description)) BETWEEN 1 AND 4000)` since 0028, so there is no empty case to
+   * branch on, and a `tender.description && …` would silently hide the one field this page exists to
+   * carry if that constraint were ever relaxed.
+   */
+  it("renders the requirement itself, before the gate and before the version history", () => {
+    const src = code(PAGE);
+    const described = src.indexOf("{tender.description}");
+    const register = src.indexOf('href="/app"');
+    const versions = src.indexOf("versions.map(");
+    expect([described, register, versions].every((i) => i > -1)).toBe(true);
+    expect(described).toBeLessThan(register);
+    expect(described).toBeLessThan(versions);
+    // Unconditional, and not hidden behind a truthiness test the database makes unreachable.
+    expect(src).not.toMatch(/tender\.description &&/);
+    expect(src).not.toMatch(/tender\.description \?/);
+  });
+
+  /**
+   * NO `dangerouslySetInnerHTML` ANYWHERE ON THIS PAGE — a structural tripwire, and it is weaker
+   * than the thing it stands in for. Read the limitation before trusting it.
+   *
+   * WHAT IT GUARANTEES: that nobody reaches for React's one escape hatch on this file. The
+   * description is buyer-authored free text up to 4,000 characters, served to readers with no
+   * account, with no sanitiser anywhere in this repository and no redaction path once published.
+   * React escapes interpolated text by default, so `{tender.description}` is safe as written; the
+   * only way to make it unsafe is to opt out, and the realistic route is somebody wanting Markdown
+   * or line breaks in a buyer's scope and reaching for `dangerouslySetInnerHTML` to get them. This
+   * test is the refusal that waits for that commit.
+   *
+   * WHAT IT DOES NOT GUARANTEE, said plainly because the plan's test specification asked for a
+   * rendered assertion and this is not one: it never renders anything. There is no jsdom and no
+   * React Testing Library in this suite, so `<img src=x onerror=…>` in a description is not put
+   * through a renderer and the escaping is not *observed* anywhere — it is inherited from React and
+   * asserted by the absence of the opt-out. A hazard that escapes some other way (a `<script>`
+   * written into the page by hand, a third-party component that unescapes its children, an
+   * `innerHTML` assignment in a client component) is not covered by the absence of this one
+   * identifier, which is why two of those three are on the list below as well. Closing the gap
+   * properly means a renderer in this suite, and that is a dependency decision rather than a line
+   * in a test.
+   *
+   * The raw-file assertion is the stripper self-check this file uses everywhere else: the page
+   * discusses this rule in its own comments, so `read` must find it and `code` must not. If the
+   * comment stripper ever breaks, this fails loudly rather than passing on prose.
+   */
+  it("never hands buyer-authored prose to an HTML sink", () => {
+    expect(read(PAGE)).toContain("dangerouslySetInnerHTML");
+    const src = code(PAGE);
+    for (const sink of [/dangerouslySetInnerHTML/, /innerHTML/, /<script/i, /new Function\(/]) {
+      expect([String(sink), sink.test(src)]).toEqual([String(sink), false]);
+    }
+  });
 });
 
 describe("the download route's organisation comes from the session", () => {

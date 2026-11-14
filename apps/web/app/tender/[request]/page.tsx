@@ -24,6 +24,16 @@ const instant = (d: Date) => new Date(d).toISOString().replace(".000Z", "Z");
  * says what registering buys. The design supersedes the anonymous-download model by name: "the
  * documents themselves, and the clarification register, require a registered company."
  *
+ * AND WHAT 0032 ADDED, WHICH IS THE PART THAT MAKES THIS A NOTICE. `app.public_tender` serves five
+ * columns instead of four: the fifth is `description`, the scope the buyer wrote. Until it landed,
+ * this page explained a gate and never said what the tender was for — the access model's first row
+ * ("Request: type, title, **description** …  ✅") was the one line of the table this file could not
+ * satisfy. The panel that carries it is the first in the left column on purpose, above the
+ * registration call to action and above the version history: read what is wanted, then decide
+ * whether to put your company's name on the participant list for the documents. That order is
+ * asserted in `test/publicTenderSurface.test.ts`, because an edit that moved it below the roots
+ * would leave every string on this page intact.
+ *
  * AND WHY THE ADDENDA STAYED WHEN THE DOCUMENTS DID NOT, because this is the asymmetry a reader will
  * want explained and the page itself has to be honest about it. "**Staleness visibility.** A
  * supplier assessing the notice must be able to see the requirement has moved, even behind a gated
@@ -180,6 +190,51 @@ export default async function Page({ params }: { params: Promise<{ request: stri
 
       <div className="grid">
         <div className="col">
+          {/*
+            WHAT IS BEING ASKED FOR, FIRST, AND THAT ORDER IS THE WHOLE ARGUMENT OF THIS PANEL.
+
+            Before 0032 every panel on this page explained the *gate* — what registering buys, what
+            it records, where to go — and none of them said what the tender was for. The title did
+            all of that work, and a title cannot: "Cold chain haulage" does not say refrigerated,
+            does not say Rotterdam to Lyon, and does not say weekly. So a company was being asked to
+            put its name on a buyer's participant list before it could tell whether the work was in
+            its line, which is a decision nobody has the facts to make.
+
+            The access model gives this field a row of its own with its own reason — "A supplier must
+            be able to tell whether a tender is for them before spending anything" — and that is why
+            it sits above the registration panel and above the version history rather than beside
+            them. `test/publicTenderSurface.test.ts` asserts that order, not merely the presence of
+            the field, because an edit that moved this below the roots would leave every string on
+            the page intact and the page incoherent.
+
+            RENDERED AS TEXT, AND `dangerouslySetInnerHTML` IS WHAT MUST NEVER APPEAR HERE. This is
+            buyer-authored free text up to 4,000 characters, served to readers with no account, with
+            no sanitiser anywhere in this repository and no redaction path once it is published.
+            React escapes an interpolated string, so `{tender.description}` is safe exactly as
+            written; the realistic way it stops being safe is somebody wanting Markdown or rich text
+            in a buyer's scope and reaching for the escape hatch to get it. `pre-wrap` is here so
+            that the paragraphs a buyer typed into a textarea survive without needing one.
+
+            No `tender.description &&`. The column is `NOT NULL` with
+            `CHECK (length(btrim(description)) BETWEEN 1 AND 4000)` since 0028, so there is no empty
+            case to branch on — and a truthiness test would silently hide the one field this page
+            exists to carry if that constraint were ever relaxed.
+          */}
+          <div className="panel">
+            <div className="head">
+              What this tender asks for<span className="hint">as the buyer wrote it</span>
+            </div>
+            <div className="panel-body" style={{ whiteSpace: "pre-wrap" }}>
+              {tender.description}
+            </div>
+            <div className="note">
+              This is the scope as the buyer stated it, and it is the whole of the requirement that
+              is public. The documents a bid is priced against — the specification, the conditions,
+              the pricing schedule — are behind registration, below. Read the addenda before you
+              decide: an addendum may have changed what is being asked since this was written.
+            </div>
+          </div>
+
           <div className="panel">
             <div className="head">
               The documents
