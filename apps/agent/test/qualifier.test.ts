@@ -62,6 +62,10 @@ describe("qualify", () => {
     await qualify({ subject: "s", subjectKind: "organisation", bidder: A, tenderId: 5, synthetic: true }, d);
     const expected = await deriveNullifier({ subject: "s", subjectKind: "organisation", tenderId: "5", secret: SECRET });
     expect((d.send.mock.calls[0][0] as unknown[])[2]).toBe(expected);
+    // Compared against the other kind too: a stale build of the package that ignored the kind would
+    // still satisfy the line above, because both sides would use the same function.
+    const other = await deriveNullifier({ subject: "s", subjectKind: "credential", tenderId: "5", secret: SECRET });
+    expect(expected).not.toBe(other);
   });
 
   it("gives two wallets of one subject the same nullifier, which is what the contract refuses on", async () => {
