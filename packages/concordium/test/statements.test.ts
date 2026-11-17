@@ -144,6 +144,20 @@ describe("nullifierPreimage", () => {
   });
 
   it("cannot be made to collide through a colon-bearing tender id or a multibyte subject", () => {
+    /*
+     * THE FIRST PAIR IS THE TENDER'S OWN LENGTH PREFIX, and it is here because every other
+     * assertion in this test survived deleting that prefix.
+     *
+     * The subject is last and needs no prefix of its own; the tender is not last, so without one
+     * the boundary between the tender and the subject is wherever the reader decides. `12` + `x`
+     * and `1` + `2x` then produce the same bytes, which means one tender's nullifier is another
+     * tender's — the exact unlinkability the scoping exists for, lost without a colon anywhere in
+     * sight. The pairs below need a colon to construct their collision, which is why none of them
+     * noticed: this one does not.
+     */
+    expect(text("a", "12", "x")).not.toBe(text("a", "1", "2x"));
+    expect(text("organisation", "71", "")).not.toBe(text("organisation", "7", "1"));
+
     expect(text("organisation", "1:2", "x")).not.toBe(text("organisation", "1", "2:x"));
     expect(text("a", "1:1", "z")).not.toBe(text("a", "1", "1:z"));
     expect(text("a", "1", "é")).not.toBe(text("a", "1", "e"));
