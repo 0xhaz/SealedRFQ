@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "tsc --noEmit",
-    "test": "pnpm --filter @sealedrfq/concordium build && pnpm --filter @sealedrfq/db build && tsc --noEmit && vitest run"
+    "test": "pnpm --filter @sealedrfq/shared build && pnpm --filter @sealedrfq/concordium build && pnpm --filter @sealedrfq/db build && tsc --noEmit && vitest run"
   },
   "dependencies": {
     "@clerk/nextjs": "7.9.21",
