@@ -21,16 +21,22 @@ export type QualifyBodyResult =
   | { ok: true; args: QualifyArgs }
   | { ok: false; message: string };
 
+/** Generous for a DID or an organisation id, and small enough that the value cannot be abused as a payload. */
+export const MAX_SUBJECT_LENGTH = 256;
+
 export function qualifyBody(raw: unknown): QualifyBodyResult {
   const body = (raw ?? {}) as Record<string, unknown>;
   if (
     typeof body.subject !== "string" ||
-    !body.subject ||
+    !body.subject.trim() ||
     typeof body.bidder !== "string" ||
     !body.bidder ||
     body.tenderId === undefined
   ) {
     return { ok: false, message: "subject, bidder and tenderId are required" };
+  }
+  if (body.subject.length > MAX_SUBJECT_LENGTH) {
+    return { ok: false, message: `subject must be at most ${MAX_SUBJECT_LENGTH} characters` };
   }
   if (body.subjectKind !== "credential" && body.subjectKind !== "organisation") {
     return { ok: false, message: 'subjectKind must be "credential" or "organisation"' };
@@ -41,12 +47,17 @@ export function qualifyBody(raw: unknown): QualifyBodyResult {
   if (!/^0x[0-9a-fA-F]{40}$/.test(body.bidder)) {
     return { ok: false, message: "bidder must be an address" };
   }
-  let tenderId: bigint;
-  try {
-    tenderId = BigInt(body.tenderId as string | number);
-  } catch {
-    return { ok: false, message: "tenderId must be an integer" };
+  // A tender id is a positive integer. Anything else is refused rather than coerced: `BigInt("")`
+  // is 0n, `BigInt(false)` is 0n and `BigInt("0x10")` is 16n, and any of them would spend a real
+  // transaction against a tender nobody meant. A number or a string of digits, nothing else.
+  const rawTender =
+    typeof body.tenderId === "number" && Number.isSafeInteger(body.tenderId)
+      ? String(body.tenderId)
+      : body.tenderId;
+  if (typeof rawTender !== "string" || !/^[1-9][0-9]{0,15}$/.test(rawTender)) {
+    return { ok: false, message: "tenderId must be a positive integer" };
   }
+  const tenderId = BigInt(rawTender);
   return {
     ok: true,
     args: {

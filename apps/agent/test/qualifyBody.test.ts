@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { qualifyBody } from "../src/modules/qualifier/qualify-body.js";
+import { MAX_SUBJECT_LENGTH, qualifyBody } from "../src/modules/qualifier/qualify-body.js";
 
 const good = {
   subject: "s",
@@ -49,5 +49,27 @@ describe("qualifyBody", () => {
   it("still refuses an unstated synthetic flag and a malformed bidder", () => {
     expect(refusal({ ...good, synthetic: "true" })).toMatch(/synthetic/);
     expect(refusal({ ...good, bidder: "0x123" })).toMatch(/address/);
+  });
+
+  it("refuses a tender id that names no tender, rather than coercing it", () => {
+    for (const t of ["", " ", false, true, [], {}, 0, "0", -1, "-1", "0x10", "1.5", 1.5, "3x", "12345678901234567", null, Number.NaN]) {
+      expect(refusal({ ...good, tenderId: t }), JSON.stringify(t)).toMatch(/tenderId|required/);
+    }
+  });
+
+  it("accepts a tender id as a number or as digits", () => {
+    for (const t of [1, "1", 16, "16"]) {
+      const r = qualifyBody({ ...good, tenderId: t });
+      expect(r.ok && r.args.tenderId).toBe(BigInt(t));
+    }
+  });
+
+  it("refuses a subject that is only whitespace", () => {
+    expect(refusal({ ...good, subject: "   " })).toMatch(/required/);
+  });
+
+  it("refuses a subject over the length bound and accepts one at it", () => {
+    expect(refusal({ ...good, subject: "a".repeat(MAX_SUBJECT_LENGTH + 1) })).toMatch(/subject/);
+    expect(qualifyBody({ ...good, subject: "a".repeat(MAX_SUBJECT_LENGTH) }).ok).toBe(true);
   });
 });

@@ -416,9 +416,7 @@ export class ApiController {
    */
   @Post("qualifications")
   @UseGuards(TokenGuard)
-  async qualify(
-    @Body() body: unknown,
-  ) {
+  async qualify(@Body() body: unknown) {
     const parsed = qualifyBody(body);
     if (!parsed.ok) throw new BadRequestException(parsed.message);
     const result = await this.qualifier.qualify(parsed.args);
