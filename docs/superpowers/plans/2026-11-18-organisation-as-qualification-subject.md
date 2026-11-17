@@ -43,6 +43,15 @@ plan depends on it.
   never the value.
 - **One test suite at a time.** Run `packages/db`, `apps/web` and `packages/concordium` separately;
   never `vitest --root` from the repo root. Concurrent runs produce false failures.
+- **In `apps/web` and `apps/agent`, never run a bare `npx vitest run`.** Both resolve
+  `@sealedrfq/concordium` through `dist/`, which is gitignored, so a bare run can pass against
+  stale compiled code — demonstrated during Task 2, where a `dist` patched to ignore `subjectKind`
+  still produced a green agent suite. Use `pnpm test`, which builds the package first, or
+  `pnpm --filter @sealedrfq/concordium build && npx vitest run <file>` for a single file.
+  `turbo test` is also safe: its `test` task already declares `dependsOn: ["^build"]`.
+  `packages/db` is exempt: it depends on the package, but only as a **type-only** import in
+  `presentationChallenges.ts`, which is erased at runtime — a stale `dist` cannot change what its
+  tests execute, only what `tsc` sees.
 - **Do not start, restart or kill** the dev server on port 3111 or the Clerk webhook relay.
 - **Do not modify the `sealedrfq` database destructively.** INSERT-only when seeding, and report
   any ids created. The test suites point at their own database via `DB=`.
@@ -173,7 +182,7 @@ same documentation about why a caller may not choose the nullifier itself.
 
 - [ ] **Step 5: Run the suites**
 
-Run: `cd packages/concordium && npx vitest run`, then `cd apps/agent && npx vitest run`
+Run: `cd packages/concordium && npx vitest run`, then `cd apps/agent && pnpm test`
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
@@ -283,7 +292,7 @@ it("never returns the DID or any substring of it", () => { /* Review Focus 5 */ 
 
 - [ ] **Step 2: Run them and watch them fail**
 
-Run: `cd apps/web && npx vitest run test/credentialDigest.test.ts`
+Run: `cd apps/web && pnpm --filter @sealedrfq/concordium build && npx vitest run test/credentialDigest.test.ts`
 Expected: FAIL — module not found.
 
 - [ ] **Step 3: Implement it**
@@ -294,7 +303,7 @@ saying it must differ from the agent's `nullifierSecret` and why.
 
 - [ ] **Step 4: Run the suite and commit**
 
-Run: `cd apps/web && npx vitest run test/credentialDigest.test.ts`
+Run: `cd apps/web && pnpm --filter @sealedrfq/concordium build && npx vitest run test/credentialDigest.test.ts`
 
 ```bash
 git add apps/web/lib/v2/credentialDigest.ts apps/web/test/credentialDigest.test.ts .env.example
@@ -347,7 +356,7 @@ The no-active-organisation case is that mock returning a session without an `org
 
 - [ ] **Step 2: Run them and watch them fail**
 
-Run: `cd apps/web && npx vitest run test/qualificationBinding.test.ts`
+Run: `cd apps/web && pnpm --filter @sealedrfq/concordium build && npx vitest run test/qualificationBinding.test.ts`
 Expected: FAIL.
 
 - [ ] **Step 3: Authenticate the route and resolve the organisation**
@@ -395,7 +404,7 @@ is claimed is a notification, not a warning.
 
 - [ ] **Step 7: Run the suites**
 
-Run: `cd apps/web && npx vitest run`
+Run: `cd apps/web && pnpm test`
 Expected: PASS.
 
 - [ ] **Step 8: Commit**
@@ -427,7 +436,7 @@ position (not the person, whom this surface does not know), and that the existin
 
 - [ ] **Step 2: Run it and watch it fail**
 
-Run: `cd apps/web && npx vitest run`
+Run: `cd apps/web && pnpm test`
 
 - [ ] **Step 3: Update the copy**
 
@@ -466,8 +475,8 @@ Before the branch is considered done:
 
 - `cd packages/concordium && npx vitest run` — green
 - `cd packages/db && DB=sealedrfq_test npx vitest run` — green
-- `cd apps/web && npx vitest run` — green
-- `cd apps/agent && npx vitest run` — green
+- `cd apps/web && pnpm test` — green (this runs `tsc --noEmit` too)
+- `cd apps/agent && pnpm test` — green
 - `npx tsc --noEmit` clean in each workspace that has a config
 - `DB=sealedrfq_test bash packages/db/scripts/migrate.sh` run twice: `apply` then `skip`
 - One manual pass on the dev server already running on port 3111: reach `/qualify` signed out,
