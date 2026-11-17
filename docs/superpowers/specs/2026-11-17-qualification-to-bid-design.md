@@ -1,0 +1,227 @@
+# Qualification to bid
+
+**Status:** design, awaiting review
+**Sub-project 4 of 5.** Extends `2026-11-13-procurement-tender-architecture-design.md`.
+Depends on sub-project 1, specifically the `ConcordiumQualifier` v2 redeploy specified in
+`2026-11-14-supplier-participation-design.md`. Independent of 2, 3 and 5.
+
+## Why this exists
+
+The architecture spec narrowed this deliberately: **qualification to bid, not supplier lifecycle
+management** — *"admission to a pool that gates bidding, and credentials a supplier discloses for a
+tender. Onboarding, category management and periodic re-certification are Ariba SLP's job and stay
+there."*
+
+And the research fixes its position in the order: *"Qualification-pool membership and invited RFQ
+come after that, because they are the thing the completed cycles earn."* The pool is not a feature
+bolted beside open tendering — it is what open tendering produces. A buyer who has completed
+tenders has a list; the list is what makes an invited tender something other than an excuse to
+exclude.
+
+Sub-project 1 built the gate. This builds the thing the gate consults.
+
+## The finding that shapes everything: a pool cannot be made of nullifiers
+
+`ConcordiumQualifier`'s own documentation states the property it was designed for:
+
+> *"The nullifier does not identify anyone across tenders, by construction."*
+
+A pool is membership **across** tenders. A nullifier is unlinkable **across** tenders. These are the
+same sentence with opposite signs, and any design that builds the pool out of nullifiers either
+fails or quietly destroys the unlinkability it was built to provide.
+
+So the two mechanisms answer different questions and never share a key:
+
+| | The pool | The nullifier |
+|---|---|---|
+| Asks | is this company admitted to bid on work of this kind? | has this principal already taken the seat on *this* tender? |
+| Scope | across tenders, durable | one tender, by construction |
+| Lives | Postgres, under row-level security | on chain, in the qualifier |
+| Subject | the organisation | the organisation (after the v2 redeploy) |
+| Links across tenders | yes, that is the point | no, that is the point |
+
+The v2 redeploy makes both subjects the organisation, which is what lets the two coexist without
+either leaking into the other: the pool knows the company and nothing about its bids; the qualifier
+knows a seat was claimed and nothing about which company across tenders.
+
+## The three-rung evidence ladder, which the research hands over intact
+
+The EU's arc, from the research: *"the ESPD is a self-declaration under Art 59, and only the
+tenderer the authority has decided to award is asked to produce all supporting documents — **ask
+once, self-declare, verify at award**."*
+
+That maps onto three states this system already has, and one it is about to:
+
+| Rung | What is held | Where it already is |
+|---|---|---|
+| **Self-declared** | the company's own account of itself | `organizations.legal_name`, `jurisdiction`, `encrypted_company_number`, `verification_status = 'self_declared'` |
+| **Issuer-verified** | a Concordium credential, checked by an identity provider | `verification_status = 'issuer_verified'`; proven at bid time |
+| **Documented** | supporting documents, from the intended awardee only | sub-project 3's **pending** state |
+
+The third rung is the one worth noticing: *"only the tenderer the authority has decided to award"*
+produces documents, and sub-project 3 created exactly that moment — a decision that is on the record
+and not yet binding. Document production belongs in the standstill, not in the pool. A pool that
+demanded documents from every applicant would impose the cost the ESPD exists to remove.
+
+`verification_status` has carried `self_declared | pending | issuer_verified | expired | revoked`
+since migration 0008, and migration 0017 already settled that the organisation cannot write it —
+*"an issuer's finding about this organization, not its own assertion."* The ladder's middle rung is
+built and unused.
+
+## What a condition of participation may be, and the line it draws
+
+The research states the bounds precisely. A condition of participation **cannot** require
+performance insurance in place before award, **cannot** require audited accounts from companies not
+obliged to audit, **cannot** require a previous contract with a particular authority, and **cannot**
+demand specific qualifications without accepting equivalents — but it **may require evidence a third
+party other than the supplier can verify**.
+
+The last clause is a description of a Concordium credential, which is why this sub-project is the
+one where the identity layer earns its place rather than decorating it.
+
+The first clauses draw a line the schema has to respect. **"Must accept equivalents" is hostile to a
+set-membership proof.** A gate of the form `legalCountry ∈ {MY, SG}` admits no equivalent: either
+the commitment is in the set or it is not, and there is nowhere for a supplier to argue. So
+conditions split in two, and the split is structural:
+
+- **Verifiable conditions** — attested by a credential, checked mechanically, no discretion and no
+  appeal needed because there is nothing to disagree about.
+- **Judged conditions** — assessed by a person, recorded with a reason, and **equivalents are
+  argued here**. A refusal is a decision on the record, and a decision on the record can be
+  reconsidered.
+
+A gate that cannot be argued with belongs in the first column only when no equivalent could exist.
+Anything else is a judgment wearing a proof's clothing.
+
+## Open entry and a decision clock
+
+A pool that gates bidding is an exclusion mechanism, and its fairness is entirely procedural. The
+same reasoning already in `participation.ts` applies with more force here — *"a buyer who could
+decline registrations on an open tender could exclude quietly, which is the thing open tendering
+exists to prevent."* An opaque pool is that failure made durable.
+
+So:
+
+- **Anyone may apply.** No invitation, no sponsor, no fee.
+- **A stated decision period**, declared by the pool and visible before applying. The clock starts
+  at a complete application and is part of the pool's published terms, like a deadline in a pack.
+- **A refusal carries its reason**, in the judged-conditions vocabulary above, to the applicant.
+- **Re-application after remedy is allowed**, which is the research's fairness primitive —
+  *remediation precedes publication* — applied at the entrance instead of the exit. A refusal that
+  cannot be remedied is a debarment, and debarment is out of scope.
+- **Expiry is not refusal.** Membership lapses and is renewed; the record keeps both.
+
+The decision period is a commitment the application can measure itself against. An application
+sitting unanswered past it is the pool's failure, shown as such, not a quiet queue.
+
+## Who owns a pool
+
+This is the one decision the spec cannot derive from the code, because both answers are buildable
+and they produce different schemas.
+
+**Buyer-owned pools (recommended).** Each buying organisation keeps its own list. It follows the
+product thesis — trust is built in stages and an invited tender is the last one — and it already has
+a seed: `reputation.partners(buyer)` returns the suppliers this buyer has completed engagements
+with, *"so a buyer running a second tender should be able to invite the people who delivered the
+first."* A buyer-owned pool is that list, made explicit, with an open door added to it.
+
+**A platform-wide pool.** One admission decision serves every buyer, which is the UK Central
+Digital Platform's model — enter data once, release it per procurement with a share code. Cheaper
+for suppliers and far more consequential to get wrong: one refusal would exclude a company from the
+whole market, and the operator becomes a gatekeeper the architecture spec never intended it to be.
+
+The recommendation is buyer-owned, with the share-code idea kept in a narrower form: a supplier's
+**credential and self-declaration are entered once** and presented to any pool, so the applicant's
+cost is paid once even though the decision is made per buyer. The thing that must not be centralised
+is the *judgment*.
+
+## Objects
+
+**`qualification_pools`** — owned by a buying organisation. `name`, `description`, the declared
+decision period, and the conditions of participation as structured data: the verifiable ones as
+credential requirements, the judged ones as prose criteria. Published, like a pack: the terms a
+supplier applies against are versioned, and changing them does not retroactively change a pending
+application.
+
+**`pool_memberships`** — `pool_id`, `org_id`, `state` (`applied` | `admitted` | `refused` |
+`expired` | `withdrawn`), `decided_by`, `decided_at`, `reason`, `expires_at`. Append-only in the
+sense addenda are: a state change is a new fact, and a refused application that was later admitted
+keeps both rows.
+
+**`pool_conditions_met`** — which condition was satisfied by what: a credential proof, or a named
+person's judgment with its reason. This is what makes a refusal answerable and an admission
+auditable.
+
+Tenders reference a pool rather than naming suppliers. `requests` gains the reference;
+`requiresQualification` on chain stays exactly as it is.
+
+### No contract change
+
+`recordQualification(bidder, tenderId, …)` is granted by `QUALIFIER_ROLE`, and the service holding
+that role decides what to check before it records. Making the pool a precondition of that service's
+check needs no Solidity: the on-chain gate already refuses a bid without a qualification
+(`requiresQualification`, with `QualifierNotSet` refusing a tender that demands one with no qualifier
+configured), and the chain does not need to know *why* the service was satisfied.
+
+This sub-project therefore adds no Solidity beyond the v2 redeploy sub-project 1 already specified
+and verified as cheap — no wallet is qualified on any tender, so nothing is stranded by replacing it.
+
+## Expiry, and the hazard it shares with sub-project 3
+
+A qualification carries `expiresAt`, and `award()` re-checks eligibility deliberately: *"a supplier
+eligible when they bid may not be when the money moves."* Sub-project 3 adds a standstill between
+the decision and the award, which lengthens exactly that gap.
+
+So pool membership expiry and the award standstill interact, and the failure is concrete: a winner
+whose membership lapses mid-standstill becomes unawardable, the award transaction reverts, and the
+tender dies at `awardDeadline` with the escrow released by a stranger. Sub-project 3 already owes the
+pending state a warning for this; this sub-project owes it the expiry date to warn about, and renewal
+has to be possible while a decision is pending rather than only between tenders.
+
+## The identity gap ends here
+
+Sub-projects 2, 3 and 5 each record the same unresolved question from a different angle: an
+evaluator who is an address versus a person in an organisation; an award notice owed to an
+organisation but naming an address; a track record keyed to an address that a key rotation resets.
+
+**This sub-project answers it**, because the v2 redeploy moves the nullifier's subject to the
+organisation, and the pool is organisation-keyed by necessity. After it, the system has one answer:
+the subject of a qualification, a seat, a pool membership and a settlement record is the
+**organisation**, and a wallet is how a person exercises it.
+
+That is why sub-project 4 can run in parallel with 2 and 3 but should not run after them: it settles
+something they both assume.
+
+## Out of scope
+
+- **Supplier lifecycle management, category management, managed re-certification programmes.**
+  Excluded by the architecture spec. Credential re-establishment forced by `expiresAt` is mechanical
+  and in scope; a periodic review programme is not.
+- **Debarment and exclusion lists.** A refusal that cannot be remedied is a different instrument
+  with different safeguards, and the research's sources on debarment are explicitly contested.
+- **Anonymity revocation.** Not built, an open question in the V2 RFC, and nothing here depends on
+  it: revealing `legalName` at bid time leaves no pseudonym to unmask.
+- **Sanctions, solvency and authority-to-contract checks.** The credential attests that an issuer
+  checked documents and has not revoked. Sub-project 1 already states what it is not evidence of,
+  and a pool must not imply more than its conditions actually verified.
+- **Connected-persons disclosure.** One person behind two companies remains a declaration at bid
+  time, not a cryptographic property — recorded in sub-project 1 so it would not be lost when the
+  nullifier's subject moved, and still true here.
+
+## Open questions
+
+1. **Buyer-owned or platform-wide?** Recommended above, with reasoning, but it determines the schema
+   and is a product decision rather than a technical one.
+2. **Does a pool's condition set bind the tenders that reference it?** A pack's terms are versioned
+   and an addendum is the only instrument that changes them. Whether a pool tightening its
+   conditions mid-tender is the same kind of event — and therefore needs the same instrument — is
+   unsettled, and the answer affects whether a live tender can be narrowed after bids are committed.
+3. **What does an open tender with a pool mean?** Sub-project 1 made registration on an open tender
+   automatic *because* a buyer who could decline registrations could exclude quietly. A pool
+   reintroduces a decline, upstream and with reasons. Whether an open tender may gate on a pool at
+   all, or whether a pool implies an invited tender, needs an answer before the publish form offers
+   both.
+4. **Who may judge an application?** The verifiable half needs nobody. The judged half needs a named
+   person with authority, and `organization_signers` — now consumed by sub-project 3 for award
+   sign-off — is the obvious mechanism, with the same honest caveat: it is a record the application
+   enforces, not a gate any contract checks.
