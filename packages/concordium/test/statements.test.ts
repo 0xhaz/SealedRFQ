@@ -81,46 +81,73 @@ describe("the nullifier", () => {
   const subject = "did:ccd:testnet:cred/aabb";
 
   it("is the same for the same prover and tender", async () => {
-    expect(await deriveNullifier({ subject, tenderId: 1, secret })).toBe(
-      await deriveNullifier({ subject, tenderId: 1, secret }),
+    expect(await deriveNullifier({ subjectKind: "credential", subject, tenderId: 1, secret })).toBe(
+      await deriveNullifier({ subjectKind: "credential", subject, tenderId: 1, secret }),
     );
   });
 
   it("differs across tenders, so bids cannot be linked by comparing them", async () => {
-    expect(await deriveNullifier({ subject, tenderId: 1, secret })).not.toBe(
-      await deriveNullifier({ subject, tenderId: 2, secret }),
+    expect(await deriveNullifier({ subjectKind: "credential", subject, tenderId: 1, secret })).not.toBe(
+      await deriveNullifier({ subjectKind: "credential", subject, tenderId: 2, secret }),
     );
   });
 
   it("differs across provers, which is what makes a second wallet collide", async () => {
-    expect(await deriveNullifier({ subject, tenderId: 1, secret })).not.toBe(
-      await deriveNullifier({ subject: `${subject}cc`, tenderId: 1, secret }),
+    expect(await deriveNullifier({ subjectKind: "credential", subject, tenderId: 1, secret })).not.toBe(
+      await deriveNullifier({ subjectKind: "credential", subject: `${subject}cc`, tenderId: 1, secret }),
     );
   });
 
   it("cannot be computed without the secret", async () => {
     const other = new Uint8Array(32).fill(8);
-    expect(await deriveNullifier({ subject, tenderId: 1, secret })).not.toBe(
-      await deriveNullifier({ subject, tenderId: 1, secret: other }),
+    expect(await deriveNullifier({ subjectKind: "credential", subject, tenderId: 1, secret })).not.toBe(
+      await deriveNullifier({ subjectKind: "credential", subject, tenderId: 1, secret: other }),
     );
   });
 
   it("cannot be confused by a tender id that runs into the subject", async () => {
     // Without length prefixing, tender 1 with subject "2x" and tender 12 with subject "x" would
     // hash the same bytes and collide, letting one supplier's nullifier block another's.
-    expect(await deriveNullifier({ subject: "2x", tenderId: 1, secret })).not.toBe(
-      await deriveNullifier({ subject: "x", tenderId: 12, secret }),
+    expect(await deriveNullifier({ subjectKind: "credential", subject: "2x", tenderId: 1, secret })).not.toBe(
+      await deriveNullifier({ subjectKind: "credential", subject: "x", tenderId: 12, secret }),
     );
   });
 
   it("refuses a weak secret or a missing subject", async () => {
     await expect(
-      deriveNullifier({ subject, tenderId: 1, secret: new Uint8Array(16) }),
+      deriveNullifier({ subjectKind: "credential", subject, tenderId: 1, secret: new Uint8Array(16) }),
     ).rejects.toThrow(/at least 32 bytes/);
-    await expect(deriveNullifier({ subject: "", tenderId: 1, secret })).rejects.toThrow(/subject/);
+    await expect(deriveNullifier({ subjectKind: "credential", subject: "", tenderId: 1, secret })).rejects.toThrow(/subject/);
   });
 
   it("is a 32-byte hex value, which is what the contract stores", async () => {
-    expect(await deriveNullifier({ subject, tenderId: 1, secret })).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(await deriveNullifier({ subjectKind: "credential", subject, tenderId: 1, secret })).toMatch(/^0x[0-9a-f]{64}$/);
+  });
+
+  it("gives different nullifiers to the same value under different subject kinds", async () => {
+    const secret = new Uint8Array(32).fill(7);
+    const asCredential = await deriveNullifier({ subject: "x", subjectKind: "credential", tenderId: 1, secret });
+    const asOrganisation = await deriveNullifier({ subject: "x", subjectKind: "organisation", tenderId: 1, secret });
+    expect(asCredential).not.toEqual(asOrganisation);
+  });
+
+  it("cannot be made to collide by moving characters between the kind and the subject", async () => {
+    const secret = new Uint8Array(32).fill(7);
+    // Length-prefixing the kind is what makes this hold; concatenation alone would not.
+    const a = await deriveNullifier({ subject: "ax", subjectKind: "organisation", tenderId: 1, secret });
+    const b = await deriveNullifier({ subject: "x", subjectKind: "organisation", tenderId: 1, secret });
+    expect(a).not.toEqual(b);
+  });
+
+  it("is still stable for the same subject, kind and tender", async () => {
+    const secret = new Uint8Array(32).fill(7);
+    const once = await deriveNullifier({ subject: "org-1", subjectKind: "organisation", tenderId: 9, secret });
+    const twice = await deriveNullifier({ subject: "org-1", subjectKind: "organisation", tenderId: 9, secret });
+    expect(once).toEqual(twice);
+  });
+
+  it("still rejects a secret shorter than 32 bytes and an empty subject", async () => {
+    await expect(deriveNullifier({ subject: "a", subjectKind: "organisation", tenderId: 1, secret: new Uint8Array(31) })).rejects.toThrow();
+    await expect(deriveNullifier({ subject: "", subjectKind: "organisation", tenderId: 1, secret: new Uint8Array(32) })).rejects.toThrow();
   });
 });

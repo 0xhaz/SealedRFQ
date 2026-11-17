@@ -51,9 +51,16 @@ function deps(
 describe("qualify", () => {
   it("derives the nullifier from the subject and the agent's secret, never from the caller", async () => {
     const d = deps();
-    const r = await qualify({ subject: "s", bidder: A, tenderId: 5, synthetic: true }, d);
-    const expected = await deriveNullifier({ subject: "s", tenderId: "5", secret: SECRET });
+    const r = await qualify({ subject: "s", subjectKind: "credential", bidder: A, tenderId: 5, synthetic: true }, d);
+    const expected = await deriveNullifier({ subject: "s", subjectKind: "credential", tenderId: "5", secret: SECRET });
     expect(r.status).toBe("recorded");
+    expect((d.send.mock.calls[0][0] as unknown[])[2]).toBe(expected);
+  });
+
+  it("passes the subject kind through to the nullifier rather than choosing one", async () => {
+    const d = deps();
+    await qualify({ subject: "s", subjectKind: "organisation", bidder: A, tenderId: 5, synthetic: true }, d);
+    const expected = await deriveNullifier({ subject: "s", subjectKind: "organisation", tenderId: "5", secret: SECRET });
     expect((d.send.mock.calls[0][0] as unknown[])[2]).toBe(expected);
   });
 
@@ -66,20 +73,20 @@ describe("qualify", () => {
           return "0x01" as Hex;
         }),
       });
-    await qualify({ subject: "same", bidder: A, tenderId: 9, synthetic: true }, mk());
-    await qualify({ subject: "same", bidder: B, tenderId: 9, synthetic: true }, mk());
+    await qualify({ subject: "same", subjectKind: "credential", bidder: A, tenderId: 9, synthetic: true }, mk());
+    await qualify({ subject: "same", subjectKind: "credential", bidder: B, tenderId: 9, synthetic: true }, mk());
     expect(sent[0][2]).toBe(sent[1][2]);
   });
 
   it("sends nothing when already qualified with the same nullifier", async () => {
-    const nullifier = await deriveNullifier({ subject: "s", tenderId: "5", secret: SECRET });
+    const nullifier = await deriveNullifier({ subject: "s", subjectKind: "credential", tenderId: "5", secret: SECRET });
     const d = deps({
       read: async ({ functionName }) =>
         functionName === "isQualified"
           ? true
           : { nullifier, checkedAtEpoch: 1n, expiresAt: 99n, present: true },
     });
-    const r = await qualify({ subject: "s", bidder: A, tenderId: 5, synthetic: false }, d);
+    const r = await qualify({ subject: "s", subjectKind: "credential", bidder: A, tenderId: 5, synthetic: false }, d);
     expect(r.status).toBe("already-qualified");
     expect(d.send).not.toHaveBeenCalled();
   });
@@ -90,7 +97,7 @@ describe("qualify", () => {
         throw revert("NullifierAlreadyUsed", [5n, `0x${"cd".repeat(32)}`, A]);
       },
     });
-    const r = await qualify({ subject: "s", bidder: B, tenderId: 5, synthetic: true }, d);
+    const r = await qualify({ subject: "s", subjectKind: "credential", bidder: B, tenderId: 5, synthetic: true }, d);
     expect(r.status).toBe("nullifier-used");
     expect((r as { claimedBy: string }).claimedBy.toLowerCase()).toBe(A);
     expect(d.send).not.toHaveBeenCalled();
@@ -102,7 +109,7 @@ describe("qualify", () => {
         throw revert("StaleRegistry", [273n, 272n]);
       },
     });
-    const r = await qualify({ subject: "s", bidder: A, tenderId: 5, synthetic: true }, d);
+    const r = await qualify({ subject: "s", subjectKind: "credential", bidder: A, tenderId: 5, synthetic: true }, d);
     expect(r.status).toBe("registry-behind");
   });
 
@@ -112,7 +119,7 @@ describe("qualify", () => {
         throw new Error("only 6000 bps of stake signed; quorum needs 6667");
       },
     });
-    const r = await qualify({ subject: "s", bidder: A, tenderId: 5, synthetic: true }, d);
+    const r = await qualify({ subject: "s", subjectKind: "credential", bidder: A, tenderId: 5, synthetic: true }, d);
     expect(r.status).toBe("below-quorum");
     expect(d.send).not.toHaveBeenCalled();
   });
@@ -124,12 +131,12 @@ describe("qualify", () => {
       },
     });
     await expect(
-      qualify({ subject: "s", bidder: A, tenderId: 5, synthetic: true }, d),
+      qualify({ subject: "s", subjectKind: "credential", bidder: A, tenderId: 5, synthetic: true }, d),
     ).rejects.toThrow();
   });
 
   it("echoes the synthetic flag on every outcome", async () => {
-    const r = await qualify({ subject: "s", bidder: A, tenderId: 5, synthetic: true }, deps());
+    const r = await qualify({ subject: "s", subjectKind: "credential", bidder: A, tenderId: 5, synthetic: true }, deps());
     expect(r.synthetic).toBe(true);
   });
 });

@@ -139,8 +139,16 @@ export function describeStatement(policy: QualificationPolicy): string {
  * count is resistant to casual duplication, not to a deliberate sybil.
  */
 export async function deriveNullifier(input: {
-  /** The credential identifier the proof spoke for, as returned by verification. */
+  /** What `subject` identifies: the value the proof spoke for, or the organisation it was resolved to. */
   subject: string;
+  /**
+   * Which kind of thing `subject` is. Part of the preimage, so a credential identifier and an
+   * organisation id that happen to be the same string still get different nullifiers, and a reader
+   * cannot present a value of one kind as the other. Required, with no default: a caller that could
+   * omit it would get one, and a default is how two namespaces merge by accident. Exactly two kinds;
+   * a verified company registration number would be a third, added deliberately and not before.
+   */
+  subjectKind: "credential" | "organisation";
   tenderId: number | string;
   /** At least 32 bytes. Not derivable from anything public. */
   secret: Uint8Array;
@@ -151,6 +159,11 @@ export async function deriveNullifier(input: {
   if (!input.subject) throw new Error("a nullifier needs a subject");
   const { createHmac } = await import("node:crypto");
   const mac = createHmac("sha256", Buffer.from(input.secret));
+  // The kind is length-prefixed for the same reason as the tender: without it, `organisation` +
+  // `x...` could collide with a kind that is a prefix of it and a subject that begins with the rest.
+  mac.update(input.subjectKind.length.toString());
+  mac.update(":");
+  mac.update(input.subjectKind);
   // Length-prefixed so `tender:1` + `2...` cannot collide with `tender:12` + `...`.
   mac.update(`${input.tenderId}`.length.toString());
   mac.update(":");

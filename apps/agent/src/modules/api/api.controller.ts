@@ -418,6 +418,7 @@ export class ApiController {
   async qualify(
     @Body() body: {
       subject?: string;
+      subjectKind?: string;
       bidder?: string;
       tenderId?: number | string;
       synthetic?: boolean;
@@ -425,6 +426,9 @@ export class ApiController {
   ) {
     if (!body?.subject || !body.bidder || body.tenderId === undefined) {
       throw new BadRequestException("subject, bidder and tenderId are required");
+    }
+    if (body.subjectKind !== "credential" && body.subjectKind !== "organisation") {
+      throw new BadRequestException('subjectKind must be "credential" or "organisation"');
     }
     if (typeof body.synthetic !== "boolean") {
       throw new BadRequestException("synthetic must be stated as true or false");
@@ -434,6 +438,7 @@ export class ApiController {
     }
     const result = await this.qualifier.qualify({
       subject: body.subject,
+      subjectKind: body.subjectKind,
       bidder: body.bidder as `0x${string}`,
       tenderId: BigInt(body.tenderId),
       synthetic: body.synthetic,
