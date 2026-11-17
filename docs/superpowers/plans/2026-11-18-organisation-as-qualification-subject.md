@@ -64,6 +64,9 @@ the task that owns the code.
    Must be impossible by construction, not by luck. Task 2.
 5. **The binding secret is missing or too short at runtime.** Must fail loudly at the boundary
    rather than produce a weak or empty binding. Task 4.
+6. **A company qualifies from a personal EOA rather than its Safe.** The seat binds to that wallet
+   permanently for that tender — `revoke` frees nothing, so this is unrecoverable. The supplier must
+   be warned before the proof, not after. Tasks 5 and 6.
 
 ---
 
@@ -363,18 +366,39 @@ The DID is still never persisted or logged. It is now used for two things in thi
 discarded: the digest, and nothing else. Update the existing comment to say so, since its current
 wording ("goes from here to the agent") stops being true.
 
-- [ ] **Step 5: Gate the qualify page on sign-in**
+- [ ] **Step 5: Gate the act, not the page**
 
-`/qualify` is public today. Require a session and an active organisation, and when either is
-missing say what to do — the page is reached by a supplier who has just read a public notice, so
-"register your company" is the next step, not an error.
+`/qualify` is public today and **stays publicly readable.** The page carries
+`QUALIFICATION_DESCRIPTION`, whose limits spec 1 requires in the UI — a verified identity is not
+evidence of trading, solvency or authority to contract — and the public evidence page links here.
+Hiding that behind sign-in removes public transparency and buys nothing.
 
-- [ ] **Step 6: Run the suites**
+What is gated is the **prove action**: it needs a session and an active organisation, and when
+either is missing the page says so in place of the button, naming the next step. A supplier reaches
+this page straight from a public notice, so "register your company" is a step, not an error.
+
+The page's own comment currently justifies being public on the grounds that *"proving your own
+wallet's attributes needs no account."* That reasoning stops being true when the subject is the
+organisation. Replace it: the page is public because its disclosures are, and the act is gated
+because the organisation must come from the session rather than the request body — otherwise a
+competitor could claim another company's seat against an address they control. That is the whole
+security property of this change and the comment should say so.
+
+- [ ] **Step 6: Tell the surface whether this wallet is a Safe**
+
+`listMemberWallets(userId, orgId)` already returns `account_type: "eoa" | "contract"` for each
+linked wallet. Resolve the link for the `bidder` address and return the kind to the caller, so Task
+6 can warn before the proof rather than after it.
+
+Return it on the *pre-proof* path, not only with the result. A warning that arrives after the seat
+is claimed is a notification, not a warning.
+
+- [ ] **Step 7: Run the suites**
 
 Run: `cd apps/web && npx vitest run`
 Expected: PASS.
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 8: Commit**
 
 ```bash
 git add apps/web
@@ -415,7 +439,17 @@ Three things have to be true on the page, and the first two already are for the 
 - that the seat belongs to the **company**, one per tender;
 - that a taken seat means a colleague already holds it, and what to do about it — which, until the
   v2 contract work lands, is that the seat cannot be moved. Say that rather than implying a
-  transfer exists.
+  transfer exists;
+- **and, when the wallet is an `eoa` rather than a `contract`, that the seat will bind to that
+  personal wallet for this tender and cannot be moved afterwards.** Blunt, because it is
+  unrecoverable: `revoke` deletes the qualification but leaves `claimedBy` set, so re-qualifying the
+  same address works and a different address is refused permanently — not even an operator holding
+  `QUALIFIER_ROLE` can free it. Spec 1's custody decision is that the bidding wallet is a
+  company-owned Safe reused across tenders; this warning is what makes that decision visible at the
+  moment it matters.
+
+The Safe is the recommended path and the copy should say so, rather than treating both wallet kinds
+as equivalent choices.
 
 - [ ] **Step 4: Run the suite and commit**
 
