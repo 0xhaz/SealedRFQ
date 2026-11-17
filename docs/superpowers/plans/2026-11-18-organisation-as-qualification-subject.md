@@ -435,7 +435,24 @@ git commit -m "Qualify as a company: the organisation is the subject, resolved f
 
 ---
 
-### Task 6: Say whose seat it is
+### Task 6: Say whose seat it is — and refuse the bidder that would waste it
+
+> **Amended 2026-11-18 (Rulings 14 and 2 in the ledger).** Two additions to the text below.
+> **(a) An unlinked bidder is REFUSED, not warned about.** A checksum-valid typo in `bidder`
+> permanently burns the company's only seat on that tender: `claimedBy[tender][nullifier]` is set to
+> the wrong address and `revoke` leaves it set. A warning can be clicked through and the loss is
+> irrecoverable, so this fails closed. Requiring the bidder to be a live `wallet_links` row of the
+> acting organisation also agrees with sub-project 1's custody decision, where the bidding wallet is
+> a company-owned Safe — a linked `contract` wallet. The Safe-versus-EOA warning below then applies
+> only to wallets that *are* linked.
+> Refuse in **both** routes: at challenge issuance, so the supplier is never sent to a wallet prompt
+> for a proof that cannot be recorded, and again at verify, because a link can be revoked in the
+> window between the two and verify is where the irreversible claim happens.
+> **(b) The copy decision is a pure function.** This suite has no jsdom and no React Testing
+> Library, so the component cannot be rendered in a test. Which warning applies — given the wallet's
+> `account_type` and the outcome — belongs in a function tested directly, the way
+> `packForm.test.ts` tests `packDocumentFromForm` rather than the form. Only a thin source tripwire
+> asserts the component calls it.
 
 The surface currently describes a personal proof. After Task 5 the act is the company claiming its
 one seat on a tender, and a supplier who hits a taken seat needs to understand that their colleague
