@@ -133,6 +133,13 @@ alongside one who inspects and accepts the same day.
 So the two are never summed. `acceptedOnTime` and `leftToAutoRelease` stay separate columns, and any
 latency figure is reported separately for each.
 
+**Settled: the buyer's record appears on their own tender's public notice**, as counts with their
+denominator, those two columns among them. The decisive argument is that withholding it withholds
+nothing: every figure is derived from a public chain, so a supplier — or anyone — can compute it
+regardless, and leaving it off the page would only make the platform look like it was shielding
+buyers. It is also the signal at the moment it is worth something, which is while a supplier is
+deciding whether to spend a deposit.
+
 ## The index is a cache, not a source
 
 The SQLite file is an index of a public chain. Anyone can rebuild it; nobody has to believe this
@@ -180,11 +187,17 @@ It is now blocking three sub-projects and should be settled once, not three time
 1. **Is `DisputeResolved`'s `reason` resolvable?** It is a `bytes32`, like the accept and reject
    reasons. If it is a hash, the memo behind it needs publishing the way `attestations.memo` is, or
    the record shows that an arbiter moved money and cannot show why.
-2. **Does a buyer's record appear on their own tender's public notice?** It is the strongest reason
-   for a supplier to spend a deposit, and the most contentious thing to put in front of them. There
-   is no technical obstacle; it is a product decision about whose confidence the page serves.
-3. **Is the record portable?** A supplier's argument for it is that it travels — to another buyer,
+2. **Is the record portable?** A supplier's argument for it is that it travels — to another buyer,
    another platform, a lender. That needs a signed, verifiable export rather than an endpoint, and
    it is the one thing here that could plausibly justify its own sub-project later.
-4. **The identity gap above.** Addresses are not companies, and this record is the place where that
-   stops being an abstraction.
+3. **How is a record shown for an organisation whose wallet history predates the ruling?** The
+   identity gap is answered — sub-project 4 makes the organisation the subject — but addresses
+   already have rows, and whether past activity is attributed backwards or the record simply starts
+   fresh is a question with a visible fairness cost either way.
+
+*Resolved while drafting:*
+
+- **Whether the buyer's record appears on the public notice.** It does. See *The buyer's record is
+  the novel half*.
+- **The identity gap.** Answered by sub-project 4: the subject is the **organisation**, and a wallet
+  is how a person exercises it.

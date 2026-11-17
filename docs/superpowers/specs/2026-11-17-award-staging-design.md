@@ -92,6 +92,24 @@ pending state a live warning when the recommended winner's eligibility expires b
 These three are why the standstill is modelled as a **declared, bounded period with a deadline
 budget**, and not as an open-ended "awaiting signature" state.
 
+### What the standstill ships as
+
+**Settled: zero by default, declared per tender, always disclosed.** The architecture spec defines
+`private` as the regime with no statutory minimum — the buyer sets the deadlines — so a non-zero
+default would be inventing a statutory minimum for the one regime defined as having none. The buyer
+declares a standstill when they publish, and it appears on the notice, so a supplier can see before
+committing a deposit how long that deposit may sit after the decision.
+
+Draft → pending → final still exists at zero. The recommendation is anchored before the award
+either way; a zero standstill removes the wait, not the staging.
+
+**The workspace enforces it, and says that is what it is doing.** The application refuses to send
+the award transaction before `standstill_ends_at`. The chain cannot: `award()` authorises on
+`msg.sender == r.buyer || hasRole(AWARDER)` and knows nothing about a standstill, so a buyer holding
+the private key can award on day one. The refusal is therefore an application-level control over the
+application's own path, labelled as such wherever it is shown — the same honesty the row-level
+security claims carry everywhere else in this system.
+
 ## Scenarios, and refusing a recommendation the chain cannot honour
 
 A scenario is a named, comparable candidate award: which bidder, at what price, on what score, with
@@ -192,6 +210,14 @@ reference, so revoking a nomination later does not rewrite who signed.
 **`objections`** — `decision_id`, `org_id`, body, `raised_at`, and the buyer's response. Raised
 during the standstill, and visible afterwards: an objection that can be deleted is not a remedy.
 
+**Settled: the buyer must respond, and the clock does not pause.** The objection and the response
+are both recorded acts, and the workspace refuses the award transaction until a response exists.
+Pausing the clock was rejected rather than deferred, and for a mechanical reason: `awardDeadline` is
+fixed at publication and cannot move, so an objection timed near it would push the award past the
+wall, at which point `closeNoAward()` lets a stranger release the escrow and **nobody** gets the
+contract — including the objector. A pause would hand any bidder a button that destroys the tender.
+An obligation to answer costs nothing and cannot be aimed.
+
 Every table is organisation-scoped under row-level security the way `pack_versions` and `addenda`
 are, with the same honesty as sub-project 2: RLS stops a session through the application, not
 database access.
@@ -219,16 +245,19 @@ is now blocking two sub-projects rather than one.
 
 ## Open questions
 
-1. **Does the standstill bind the buyer, or only inform the bidders?** The workspace can refuse to
-   send the award transaction before `standstill_ends_at`; the chain cannot. A buyer with the
-   private key may award on day one regardless. Whether the workspace should refuse, warn, or record
-   is a product decision with a visible honesty cost either way.
-2. **What is the default standstill under the `private` policy?** Zero is defensible — a private
-   buyer owes nobody a protest window — but zero makes the whole two-step ceremonial. A small
-   non-zero default makes the staging real and costs the losing bidders locked capital.
-3. **Who may object, and what does an objection do?** Recording one is easy. Whether it pauses the
-   clock, requires a response before the award may proceed, or is purely a record is unsettled, and
-   it is the difference between a remedy and a comment box.
-4. **The identity gap from the previous section** — an awarded address with no organisation behind
-   it. It needs an answer before summaries can be sent reliably, and sub-project 4 may be where it
-   gets one.
+1. **Does award sign-off require more than one officer?** `organization_signers` can express it and
+   the application can enforce it; whether it should is unsettled, and the same question stands for
+   sub-project 2's unseal. One answer should serve both.
+2. **How long may a standstill be before the escrow cost becomes the objection?** Every day holds
+   the buyer's budget and every losing bidder's deposit. There is no technical limit; there may want
+   to be a declared one, or at least a warning on the publish form.
+
+*Resolved while drafting:*
+
+- **The standstill's default and who enforces it.** Zero, declared per tender, disclosed on the
+  notice, refused by the application and not by the chain. See *What the standstill ships as*.
+- **What an objection does.** The buyer must respond; the clock does not pause. See *Objects*.
+- **The identity gap** — an awarded address with no organisation behind it. Answered by
+  sub-project 4: the subject of a qualification, a seat, a pool membership and a settlement record
+  is the **organisation**, and a wallet is how a person exercises it. An award notice is owed to the
+  organisation that holds the seat.

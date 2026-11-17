@@ -171,11 +171,18 @@ to a log. Every mechanic in this spec names which mode it applies to; nothing qu
 
 ## Open questions
 
-1. **Who may be an evaluator?** Today the role is an address holding `EVALUATOR` on the attestation
-   log. Section-to-team binding needs evaluators as *people in an organisation*, which is a different
-   identity. How the two relate is unsettled.
-2. **Does unseal require more than one officer?** A two-person rule is ordinary in procurement and
-   trivial to record; whether it should be enforced is a product decision.
-3. **What happens to a sealed envelope when a tender closes with no award?** The documents remain,
+1. **Does unseal require more than one officer?** A two-person rule is ordinary in procurement and
+   trivial to record; whether it should be enforced is a product decision. `organization_signers`
+   is the mechanism — sub-project 3 makes it the first consumer, for award sign-off — and this
+   question is the same one sub-project 3 asks about award sign-off. **One answer should serve both.**
+2. **What happens to a sealed envelope when a tender closes with no award?** The documents remain,
    sealed, indefinitely. Whether that is retention or an obligation to destroy needs an answer before
    this ships to a regulated buyer.
+
+*Resolved since drafting:*
+
+- **Who may be an evaluator.** The identity question is answered by sub-project 4: the subject of a
+  qualification, a seat, a pool membership and a settlement record is the **organisation**, and a
+  wallet is how a person exercises it. An evaluator is therefore a person in an organisation, and
+  the address holding `EVALUATOR` on the attestation log is the mechanism by which they anchor a
+  memo — not the thing being identified. Section-to-team binding attaches to the person.

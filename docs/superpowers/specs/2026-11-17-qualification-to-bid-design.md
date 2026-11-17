@@ -116,10 +116,10 @@ sitting unanswered past it is the pool's failure, shown as such, not a quiet que
 
 ## Who owns a pool
 
-This is the one decision the spec cannot derive from the code, because both answers are buildable
-and they produce different schemas.
+**Settled: buyer-owned, with one application.** Both answers were buildable and they produce
+different schemas, so this was decided before the objects below were fixed.
 
-**Buyer-owned pools (recommended).** Each buying organisation keeps its own list. It follows the
+**Buyer-owned pools.** Each buying organisation keeps its own list. It follows the
 product thesis — trust is built in stages and an invited tender is the last one — and it already has
 a seed: `reputation.partners(buyer)` returns the suppliers this buyer has completed engagements
 with, *"so a buyer running a second tender should be able to invite the people who delivered the
@@ -130,10 +130,15 @@ Digital Platform's model — enter data once, release it per procurement with a 
 for suppliers and far more consequential to get wrong: one refusal would exclude a company from the
 whole market, and the operator becomes a gatekeeper the architecture spec never intended it to be.
 
-The recommendation is buyer-owned, with the share-code idea kept in a narrower form: a supplier's
+The decision is buyer-owned, with the share-code idea kept in a narrower form: a supplier's
 **credential and self-declaration are entered once** and presented to any pool, so the applicant's
 cost is paid once even though the decision is made per buyer. The thing that must not be centralised
 is the *judgment*.
+
+A platform-held verification tier was considered as a third option and collapses into this one:
+`organizations.verification_status` already holds an issuer's finding, and migration 0017 already
+settled that the organisation cannot write it. That is the platform tier, and it is a column rather
+than a pool.
 
 ## Objects
 
@@ -154,6 +159,18 @@ auditable.
 
 Tenders reference a pool rather than naming suppliers. `requests` gains the reference;
 `requiresQualification` on chain stays exactly as it is.
+
+### What an open tender may gate on
+
+**Settled: verifiable conditions only.** An open tender may reference a pool's
+credential-attested conditions — identity, jurisdiction — and may never gate on a judged one. Part
+of this is the status quo made explicit, since bidding already requires the identity layer; the rest
+buys something real, because "open to anyone registered in MY or SG" is a legitimate open-tender
+restriction and there is no equivalent to argue about.
+
+Every discretionary refusal is reserved for an invited tender. That keeps sub-project 1's guarantee
+intact where it matters: on an open tender nobody can be declined by a judgment, so the quiet
+exclusion automatic registration exists to prevent cannot reappear upstream.
 
 ### No contract change
 
@@ -210,18 +227,21 @@ something they both assume.
 
 ## Open questions
 
-1. **Buyer-owned or platform-wide?** Recommended above, with reasoning, but it determines the schema
-   and is a product decision rather than a technical one.
-2. **Does a pool's condition set bind the tenders that reference it?** A pack's terms are versioned
+1. **Does a pool's condition set bind the tenders that reference it?** A pack's terms are versioned
    and an addendum is the only instrument that changes them. Whether a pool tightening its
    conditions mid-tender is the same kind of event — and therefore needs the same instrument — is
-   unsettled, and the answer affects whether a live tender can be narrowed after bids are committed.
-3. **What does an open tender with a pool mean?** Sub-project 1 made registration on an open tender
-   automatic *because* a buyer who could decline registrations could exclude quietly. A pool
-   reintroduces a decline, upstream and with reasons. Whether an open tender may gate on a pool at
-   all, or whether a pool implies an invited tender, needs an answer before the publish form offers
-   both.
-4. **Who may judge an application?** The verifiable half needs nobody. The judged half needs a named
-   person with authority, and `organization_signers` — now consumed by sub-project 3 for award
-   sign-off — is the obvious mechanism, with the same honest caveat: it is a record the application
-   enforces, not a gate any contract checks.
+   unsettled, and the answer decides whether a live tender can be narrowed after bids are committed.
+   The open-tender ruling above bounds the damage without closing the question: a tightened
+   *verifiable* condition can still strand a committed bidder.
+2. **Who may judge an application?** The verifiable half needs nobody. The judged half needs a named
+   person with authority, and `organization_signers` — consumed by sub-project 3 for award sign-off
+   — is the mechanism, with the same honest caveat: it is a record the application enforces, not a
+   gate any contract checks. Whether judging requires more than one person is the same question
+   sub-project 3 leaves open about award sign-off, and should get one answer.
+
+*Resolved while drafting:*
+
+- **Buyer-owned or platform-wide.** Buyer-owned, one application, judgment never centralised. See
+  *Who owns a pool*.
+- **What an open tender with a pool means.** Verifiable conditions only; judged conditions require
+  an invited tender. See *What an open tender may gate on*.
