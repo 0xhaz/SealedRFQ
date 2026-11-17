@@ -58,10 +58,17 @@
 -- id that points at a different tender is exactly the failure this column must not have, since the
 -- tender is half of the key that decides whether a seat is taken.
 --
--- `<= 2^256 - 1` is this file's addition rather than 0018's, and it is the other half of calling the
--- column a uint256: a value above that cannot be a tender id on any chain, so the column may as
--- well say so. 0018 bounds `rfq_id` below only; that divergence is noted and not corrected here,
--- for the same append-only reason as above.
+-- `<= 2^256 - 1` is this file's addition rather than 0018's, and IT IS NOT MERELY A CEILING ON
+-- OVERSIZED IDS — DO NOT REMOVE IT AS REDUNDANT. Postgres `numeric` has a `NaN` value, and `NaN`
+-- satisfies the other two terms: `'NaN'::numeric >= 0` is true and `trunc('NaN') = 'NaN'` is true.
+-- So this third term is the only one that refuses `NaN`, and `NaN` is not a tender id at all — it
+-- would sit in a key, compare equal to no sane value, and name no competition. The ceiling itself is
+-- the other half of calling the column a uint256: a value above it cannot be a tender id on any
+-- chain.
+--
+-- 0018 bounds `rfq_id` below only, so that column — the one its own comment calls "what the evidence
+-- page trusts" — still accepts `NaN`. Noted and not corrected here, for the same append-only reason
+-- as above; it is a follow-up of its own.
 --
 -- A DIVERGENCE WORTH RECORDING WHILE SOMEBODY IS LOOKING AT IT: `chain_tenders.tender_id` — the same
 -- on-chain identifier, in the table that records a published tender — is `bigint`, which is narrower

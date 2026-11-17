@@ -107,6 +107,30 @@ const DIGEST = /^[0-9a-f]{64}$/;
 const NO_SEAT_TO_TAKE =
   "that organisation is not the one you are acting for, so no qualification can be recorded against it";
 
+/*
+ * EVERY SENTENCE THIS MODULE CAN RAISE, NAMED, AND NO TWO OF THEM THE SAME.
+ *
+ * Not tidiness. A guard here exists only to give a better message than a raw SQLSTATE, so the test
+ * that proves the guard must assert the guard's own words — and that test is worthless if the
+ * constraint underneath says the same thing, because then deleting the guard leaves the test green.
+ * This file had exactly that defect: the digest guard and the mapped `23514` shared one string, so
+ * removing the regex changed nothing a test could see. The pairs below are deliberately distinct,
+ * and `test/qualificationBinding.test.ts` asserts the exact string in each case.
+ */
+const BAD_DIGEST = "that is not a credential digest (64 lowercase hex characters)";
+/**
+ * The same column, refused by the database instead. Reachable only with the guard above gone or
+ * bypassed, so it says so: a caller cannot act on this, and whoever sees it has found a bug.
+ */
+const DIGEST_REFUSED_BY_DB =
+  "the database refused that credential digest, which the shape guard should have caught first — this is a bug";
+/** The tender id's *type*, which is this module's to judge. See `tenderParam`. */
+const BAD_TENDER =
+  "that is not a tender id (pass a whole number, or a bigint above 2^53 so it stays exact)";
+/** The tender id's *range*, which is 0035's to judge. Raised only by that constraint. */
+const TENDER_OUT_OF_RANGE =
+  "that tender id is out of range (a whole number from 0 to 2^256 - 1, and not NaN)";
+
 /**
  * Bind this credential to this organisation on this tender, first-wins.
  *
@@ -123,9 +147,7 @@ export async function bindCredentialToOrg(
   // `DIGEST.test(undefined)` would coerce rather than refuse. The sentence names the value and not
   // the credential: there is no credential here to name.
   if (typeof credentialDigest !== "string" || !DIGEST.test(credentialDigest)) {
-    throw new QualificationBindingError(
-      "that is not a credential digest (64 lowercase hex characters)",
-    );
+    throw new QualificationBindingError(BAD_DIGEST);
   }
   const tender = tenderParam(tenderId);
 
@@ -181,9 +203,7 @@ export async function bindCredentialToOrg(
 function tenderParam(tenderId: bigint | number): string {
   if (typeof tenderId === "bigint") return tenderId.toString();
   if (typeof tenderId !== "number" || !Number.isSafeInteger(tenderId)) {
-    throw new QualificationBindingError(
-      "that is not a tender id (a non-negative integer; pass a bigint above 2^53)",
-    );
+    throw new QualificationBindingError(BAD_TENDER);
   }
   return tenderId.toString();
 }
@@ -207,6 +227,27 @@ function asBindingError(e: unknown): Error {
   // in `memberships`, and that column references `organizations` too. Mapped so that a future
   // change which loosens the policy does not turn this into a raw pg error at a route.
   if (code === "23503") return new QualificationBindingError(NO_SEAT_TO_TAKE);
+  // 23502 not_null_violation: a null in one of the three NOT NULL columns. Unreachable by the same
+  // argument as 23503 and 23514 — the guards above refuse a null digest and a null tender, and a
+  // null `organization_id` fails the INSERT policy as a 42501 before NOT NULL is reached. Mapped
+  // for consistency: every state this statement can end in has a sentence, so a route never shows a
+  // caller a raw SQLSTATE.
+  if (code === "23502") {
+    return new QualificationBindingError(
+      "a binding needs a credential digest, an organisation and a tender",
+    );
+  }
+  // 23505 unique_violation: the conflict, arriving as an ERROR rather than as the `{ conflict: true }`
+  // the happy path returns. The accessor's own statement cannot raise it, because `ON CONFLICT
+  // (credential_digest, tender_id) DO NOTHING` suppresses exactly this — so seeing it means the
+  // conflict target and the key have been allowed to diverge, which is a schema bug and not a
+  // caller's mistake. Hence a sentence that says the seat is taken AND that this path should not
+  // exist, rather than a quiet `{ conflict: true }` that would hide the divergence.
+  if (code === "23505") {
+    return new QualificationBindingError(
+      "that credential already holds this tender's seat, raised as a violation rather than a conflict — the ON CONFLICT target no longer matches the key, which is a bug",
+    );
+  }
   // 23514 check_violation, and it is told apart by constraint name because two constraints can
   // raise it and they are not the same mistake.
   //
@@ -215,13 +256,22 @@ function asBindingError(e: unknown): Error {
   // the column's to state, and restating them here would make a test of the CHECK pass with the
   // CHECK deleted. The sentence is produced here; the rule lives in the migration.
   if (code === "23514" && constraint === "qualification_subjects_tender_is_uint256") {
-    return new QualificationBindingError("that is not a tender id (a non-negative integer)");
+    return new QualificationBindingError(TENDER_OUT_OF_RANGE);
   }
   // 0034's digest CHECK, unreachable through the guard above and mapped for a future caller that
-  // reaches the pool another way — it is the constraint's sentence, not a new state.
+  // reaches the pool another way.
+  if (code === "23514" && constraint === "qualification_subjects_digest_is_sha256_hex") {
+    return new QualificationBindingError(DIGEST_REFUSED_BY_DB);
+  }
+  // Any other CHECK on this table — a third one, added by a migration this module has not been
+  // taught about. It is NOT attributed to the digest, which is what this branch used to do: naming
+  // the wrong column is worse than naming none, because it sends the reader to the wrong file. The
+  // constraint's own name is the most useful thing known here, so it is what the sentence carries.
   if (code === "23514") {
     return new QualificationBindingError(
-      "that is not a credential digest (64 lowercase hex characters)",
+      `the database refused that binding on a constraint this module does not know about${
+        constraint ? ` (${constraint})` : ""
+      }`,
     );
   }
   return e as Error;

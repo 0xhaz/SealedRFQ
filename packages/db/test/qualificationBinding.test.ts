@@ -139,6 +139,21 @@ afterAll(async () => {
   await pool.end();
 });
 
+withDb("the fixtures", () => {
+  /**
+   * The same discipline `counterparty.test.ts` and `packs.test.ts` write out, and the reason is
+   * theirs: `discoverable` is the one column that makes an organisation visible to a stranger
+   * without any tender between them, so a fixture with it set would make the cross-organisation
+   * reads below pass on visibility this table never granted. Seeded false; asserted false.
+   */
+  it("asserts no fixture organisation is discoverable, or the tenancy assertions prove nothing", async () => {
+    const { rows } = await admin.query(
+      "SELECT count(*) AS n FROM organizations WHERE discoverable",
+    );
+    expect(Number(rows[0].n)).toBe(0);
+  });
+});
+
 withDb("binding a credential", () => {
   it("binds a credential to one organisation and refuses a second on the same tender", async () => {
     expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST, TENDER)).toBe("bound");
@@ -313,7 +328,17 @@ withDb("what the binding refuses", () => {
     expect(await bindings()).toEqual([]);
   });
 
-  it("refuses a digest that is not 64 hex characters", async () => {
+  /**
+   * ASSERTING THE SENTENCE AND NOT THE CLASS, which is the whole worth of this test.
+   *
+   * Seven of these eleven values are refused by 0034's CHECK just as readily as by the accessor's
+   * regex, so a test that only asserted `QualificationBindingError` would pass with the regex
+   * deleted — it would be a test of the constraint wearing the guard's name. The guard exists to
+   * give a better message than a raw `23514`, so the message is the thing to assert. The strings
+   * are written out here rather than imported from the module on purpose: imported, they would
+   * assert only that the module agrees with itself.
+   */
+  it("refuses a digest that is not 64 hex characters, in the guard's own words", async () => {
     for (const bad of [
       "",
       "a".repeat(63),
@@ -324,7 +349,9 @@ withDb("what the binding refuses", () => {
       `0x${"a".repeat(62)}`,
     ]) {
       await expect(bindCredentialToOrg(ALICE, ORG_A, bad, TENDER)).rejects.toThrow(
-        QualificationBindingError,
+        new QualificationBindingError(
+          "that is not a credential digest (64 lowercase hex characters)",
+        ),
       );
     }
     // Reachable from untyped JavaScript, where a regex test on a non-string coerces rather than
@@ -332,7 +359,11 @@ withDb("what the binding refuses", () => {
     for (const bad of [undefined, null, 42, {}]) {
       await expect(
         bindCredentialToOrg(ALICE, ORG_A, bad as unknown as string, TENDER),
-      ).rejects.toThrow(QualificationBindingError);
+      ).rejects.toThrow(
+        new QualificationBindingError(
+          "that is not a credential digest (64 lowercase hex characters)",
+        ),
+      );
     }
     expect(await bindings()).toEqual([]);
   });
@@ -351,7 +382,9 @@ withDb("what the binding refuses", () => {
   it("refuses a tender id that arrives as a number too large to be exact", async () => {
     for (const bad of [2 ** 53 + 1, 2 ** 70, Number.MAX_VALUE]) {
       await expect(bindCredentialToOrg(ALICE, ORG_A, DIGEST, bad)).rejects.toThrow(
-        /not a tender id/,
+        new QualificationBindingError(
+          "that is not a tender id (pass a whole number, or a bigint above 2^53 so it stays exact)",
+        ),
       );
     }
     // The same value as a bigint is accepted, because it is exact.
@@ -359,17 +392,23 @@ withDb("what the binding refuses", () => {
     expect(await bindings()).toEqual([bound(ORG_A, 2n ** 70n)]);
   });
 
-  it("refuses a tender id that is not an integer, or not a number at all", async () => {
+  /**
+   * The guard's words again, and for the milder form of the same reason: `1.5` would also be
+   * refused by 0035's CHECK (`tender_id = trunc(tender_id)`), so only the sentence distinguishes
+   * "this module refused the type" from "the constraint refused the value".
+   */
+  it("refuses a tender id that is not an integer, or not a number at all, in the guard's own words", async () => {
+    const BAD_TENDER = new QualificationBindingError(
+      "that is not a tender id (pass a whole number, or a bigint above 2^53 so it stays exact)",
+    );
     for (const bad of [1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-      await expect(bindCredentialToOrg(ALICE, ORG_A, DIGEST, bad)).rejects.toThrow(
-        /not a tender id/,
-      );
+      await expect(bindCredentialToOrg(ALICE, ORG_A, DIGEST, bad)).rejects.toThrow(BAD_TENDER);
     }
     // Reachable from untyped JavaScript, as with the digest above.
     for (const bad of [undefined, null, "7", {}]) {
       await expect(
         bindCredentialToOrg(ALICE, ORG_A, DIGEST, bad as unknown as number),
-      ).rejects.toThrow(/not a tender id/);
+      ).rejects.toThrow(BAD_TENDER);
     }
     expect(await bindings()).toEqual([]);
   });
@@ -382,10 +421,15 @@ withDb("what the binding refuses", () => {
    * the constraint's rules and the refusal below is the constraint speaking. Delete 0035's CHECK and
    * this test goes red — which is what makes it a test of the CHECK rather than of a guard.
    */
-  it("refuses a negative tender id, and one above a uint256, from the constraint itself", async () => {
-    for (const bad of [-1n, -(2n ** 64n), 2n ** 256n]) {
+  it("refuses a negative tender id, and one above a uint256, in the constraint's words", async () => {
+    // A DIFFERENT SENTENCE from the two tests above, and that is the assertion: these values reach
+    // the database, so this is 0035's CHECK speaking through `asBindingError` and not the guard.
+    // A negative `number` passes `Number.isSafeInteger`, which is why the guard lets it through.
+    for (const bad of [-1n, -(2n ** 64n), 2n ** 256n, -1, -(2 ** 40)]) {
       await expect(bindCredentialToOrg(ALICE, ORG_A, DIGEST, bad)).rejects.toThrow(
-        /not a tender id/,
+        new QualificationBindingError(
+          "that tender id is out of range (a whole number from 0 to 2^256 - 1, and not NaN)",
+        ),
       );
     }
     expect(await bindings()).toEqual([]);
@@ -400,6 +444,24 @@ withDb("what the binding refuses", () => {
    * First-wins over a degenerate value binds every credential that produced it to whoever arrived
    * first, so the constraint is worth proving separately from the guard that usually hides it.
    */
+  /**
+   * `NaN` is a `numeric` value, and it satisfies both of the other terms of 0035's CHECK:
+   * `'NaN'::numeric >= 0` is true and `trunc('NaN') = 'NaN'` is true. So the `<= 2^256 - 1` term is
+   * the only thing between this table's key and a value that names no competition at all. The
+   * accessor cannot produce it — a `bigint` has no NaN and `Number.isSafeInteger(NaN)` is false —
+   * so the privileged pool is the only session that can show the term doing its work.
+   */
+  it("refuses a NaN tender id, which only the uint256 ceiling rejects", async () => {
+    await expect(
+      admin.query(
+        `INSERT INTO qualification_subjects (credential_digest, organization_id, tender_id)
+         VALUES ($1, $2, 'NaN')`,
+        [DIGEST, ORG_A],
+      ),
+    ).rejects.toThrow(/qualification_subjects_tender_is_uint256/);
+    expect(await bindings()).toEqual([]);
+  });
+
   it("has a CHECK on the digest, and not only a guard in the accessor", async () => {
     await expect(
       admin.query(
@@ -478,9 +540,25 @@ withDb("what the table refuses to anybody", () => {
  * drift from the definition.
  */
 withDb("the schema these answers depend on", () => {
-  it("keeps the read policy narrow, because the policy is the oracle", async () => {
+  /**
+   * `polpermissive` AND `polroles` ARE PINNED, not decoration, and this is the project's own RLS
+   * hazard written as an assertion.
+   *
+   * Permissive policies OR together: a row is refused only when *every* policy refuses it, so a
+   * future `AS PERMISSIVE ... FOR SELECT USING (true)` added beside these two would widen
+   * visibility — and the oracle above would then report another organisation's binding as this
+   * one's. `toEqual` over the whole list is what catches the third row; `polpermissive` is what
+   * catches one of these two being flipped to RESTRICTIVE, which would change what the pair means
+   * without changing either expression. `polroles` pins who they apply to: `{0}` is PUBLIC, and a
+   * policy narrowed to some other role would stop applying to `sealedrfq_app` altogether — that
+   * fails closed rather than open, but silently, and "no rows anywhere" is not a state to debug
+   * from scratch.
+   */
+  it("keeps the read policy narrow and permissive-to-public, because the policy is the oracle", async () => {
     const { rows } = await admin.query(
-      `SELECT polname, polcmd,
+      `SELECT polname, polcmd, polpermissive,
+              CASE WHEN polroles = '{0}' THEN 'public'
+                   ELSE array_to_string(polroles::regrole[], ',') END AS roles,
               pg_get_expr(polqual, polrelid) AS using_expr,
               pg_get_expr(polwithcheck, polrelid) AS check_expr
          FROM pg_policy WHERE polrelid = 'qualification_subjects'::regclass
@@ -490,12 +568,16 @@ withDb("the schema these answers depend on", () => {
       {
         polname: "qualification_subjects_binds_own",
         polcmd: "a",
+        polpermissive: true,
+        roles: "public",
         using_expr: null,
         check_expr: "(organization_id = app.active_org())",
       },
       {
         polname: "qualification_subjects_own_binding",
         polcmd: "r",
+        polpermissive: true,
+        roles: "public",
         using_expr: "(organization_id = app.active_org())",
         check_expr: null,
       },

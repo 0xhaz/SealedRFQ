@@ -15,12 +15,33 @@
 -- `nullifierSecret` — two systems holding one secret is how a secret stops being one.
 --
 -- WHAT THE PRIMARY KEY IS. It is not an identity column and not a convenience: the uniqueness of
--- `credential_digest` across the whole table **is** the first-wins rule. A second organisation
--- presenting the same credential collides on insert, and there is no other place in this system
--- where that collision could be noticed — the chain sees nullifiers, which are per tender, and
--- would see two different ones. Delete the key and the rule is gone with it, which is why
--- `test/qualificationBinding.test.ts` is proved by dropping it and watching the cross-organisation
--- test go red.
+-- `credential_digest` **is** the first-wins rule. A second organisation presenting the same
+-- credential collides on insert, and there is no other place in this system where that collision
+-- could be noticed — the chain sees nullifiers, which are per tender, and would see two different
+-- ones. Delete the key and the rule is gone with it, which is why `test/qualificationBinding.test.ts`
+-- is proved by dropping it and watching the cross-organisation test go red.
+--
+-- ### CORRECTION — READ 0035 BEFORE RELYING ON THE PARAGRAPH ABOVE, added to this file after 0035
+-- landed. Only comments in 0034 have been edited; not one statement has, and the file still applies
+-- exactly as it did.
+--
+-- The paragraph above describes a key on `credential_digest` ALONE, which is what this file creates
+-- and what **0035 replaces with `PRIMARY KEY (credential_digest, tender_id)`**. Three claims below
+-- are therefore stale, and left in place rather than rewritten because the reasoning that produced
+-- them is still worth reading:
+--
+--   * "uniqueness of `credential_digest`" is now uniqueness of the PAIR. One credential may back
+--     two organisations' seats on two DIFFERENT tenders — a person changing employer — and is still
+--     refused a second organisation's seat on the SAME tender, which is the fraud.
+--   * `ON CONFLICT (credential_digest)` below is now
+--     `ON CONFLICT (credential_digest, tender_id)` in `src/qualificationBinding.ts`.
+--   * the global binding this file describes was both too strict (a job change was unrepresentable
+--     for ever, with no surface able to release it) and too weak (one Concordium identity can back
+--     several credentials, so it bound only the honest while reading as a cryptographic guarantee it
+--     never was). 0035's header carries the full argument.
+--
+-- SO DO NOT "TIDY" THE KEY BACK TO ONE COLUMN ON THE STRENGTH OF THIS FILE. That is the regression
+-- 0035 exists to prevent, and `test/qualificationBinding.test.ts` proves it by mutation both ways.
 --
 -- HOW THE THREE OUTCOMES ARE TOLD APART, because this is the part that is easy to get wrong and the
 -- reason is row-level security rather than SQL. The caller must distinguish "newly bound" from
@@ -30,6 +51,8 @@
 -- policy is therefore used as the oracle instead of fought:
 --
 --   INSERT ... ON CONFLICT (credential_digest) DO NOTHING RETURNING credential_digest
+--   -- ^ 0035 widens this to `ON CONFLICT (credential_digest, tender_id)`, and the SELECT below to
+--   --   name both halves of the key. The shape of the argument is unchanged.
 --     a row came back  → the binding is new.
 --     nothing came back → the digest exists somewhere; SELECT it by digest.
 --       visible   → it can only be this organisation's, because that is what the policy allows.
@@ -50,6 +73,8 @@ CREATE TABLE qualification_subjects (
   -- Lowercase only, and refused rather than folded. A digest this table cannot recognise is a bug
   -- in the caller that computed it, and normalising it here would hide the day two callers disagree
   -- about the encoding — at which point the same credential has two digests and takes two seats.
+  -- `PRIMARY KEY` here, on this column alone, is what 0035 replaces with the composite
+  -- `(credential_digest, tender_id)`. See the correction at the top of this file.
   credential_digest text PRIMARY KEY
     CONSTRAINT qualification_subjects_digest_is_sha256_hex
       CHECK (credential_digest ~ '^[0-9a-f]{64}$'),
