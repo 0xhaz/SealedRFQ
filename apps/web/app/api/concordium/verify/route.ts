@@ -21,8 +21,9 @@ const NETWORK = "Testnet" as const;
  * Not tidiness, and not a style the project invented for fun: Task 3 of this plan shipped a guard
  * whose sentence was byte-identical to the database error it was meant to pre-empt, so no test
  * could tell the two layers apart even in principle, and deleting the guard left the test green.
- * The four below are distinct from each other, distinct from the sentences the page shows in place
- * of the button (`PROVE_NEEDS_SIGN_IN`, `PROVE_NEEDS_ORGANISATION`), and distinct from the
+ * The five below are distinct from each other, distinct from the sentences the page shows in place
+ * of the button (`PROVE_NEEDS_SIGN_IN`, `PROVE_NEEDS_ORGANISATION`, `PROVE_SESSION_UNREADABLE`),
+ * distinct from the challenge route's words for the same three session states, and distinct from the
  * `nullifier-used` sentence `recordQualification` returns. `test/qualificationBinding.test.ts`
  * asserts each of them as a literal.
  *
@@ -36,8 +37,18 @@ const NO_ACTIVE_ORGANISATION =
   "this session has no active organisation, so there is no company to record a qualification for; register your company or switch to it, then prove again";
 const CREDENTIAL_SPOKEN_FOR =
   "that credential has already taken this tender's bidding seat for a different organisation, so it cannot take one here as well";
+const SESSION_UNREADABLE =
+  "your session could not be read, so no organisation could be resolved and nothing was recorded; that is ours to fix rather than yours, and the proof itself was not used";
+/*
+ * THE SENTENCE SAYS THE PROOF IS SPENT, because it is. `verifyQualificationPresentation` consumes
+ * the challenge on success — atomically, and before this function returns — so by the time a
+ * binding failure is reported the presentation cannot be submitted again. "Try again" without
+ * "prove again" sends a supplier to retry a request that is now guaranteed to fail as a spent
+ * challenge, and the component's own "you will need to prove again" line lives on the
+ * `not-recorded` branch, which this refusal never reaches.
+ */
 const BINDING_UNAVAILABLE =
-  "the proof was accepted, but this tender's seat could not be reserved for that credential, so nothing was recorded";
+  "the proof was accepted and its challenge is now spent, but this tender's seat could not be reserved for that credential, so nothing was recorded: ask for a new challenge and prove again";
 
 /**
  * Check a proof, and record the qualification for the organisation the session is acting for.
@@ -92,11 +103,20 @@ export async function POST(request: Request) {
    * no Clerk keys, and underneath it is `sessionTenant`, the one place a Clerk session becomes the
    * Postgres tenant whose uuid the binding row and the nullifier must agree on.
    */
-  const { tenant, signedIn } = await optionalTenant();
+  const { tenant, signedIn, readable } = await optionalTenant();
   if (!tenant) {
+    // A read that failed is not a caller who is signed out: the person may be signed in and able to
+    // do nothing about it, and a 400 would also tell whoever is on call that this surface has an
+    // authentication problem it does not have. Fails closed either way — there is no organisation,
+    // so nothing is recorded — but a 503 and its own sentence put the fault where it belongs.
+    if (!readable) {
+      return NextResponse.json(
+        { ok: false, reason: "session_unreadable", detail: SESSION_UNREADABLE },
+        { status: 503 },
+      );
+    }
     // Two different facts about the world, and the next step differs: sign in, or register a
-    // company. A session that could not be read at all arrives here as signed out, which refuses
-    // and grants nothing.
+    // company.
     return NextResponse.json(
       signedIn
         ? { ok: false, reason: "no_active_organisation", detail: NO_ACTIVE_ORGANISATION }

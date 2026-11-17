@@ -77,6 +77,7 @@ vi.mock("@concordium/web-sdk", async (importOriginal) => ({
 import { precheckChallenge } from "@sealedrfq/concordium/presentation";
 import { recordQualification } from "../lib/agent";
 import { purposeFor } from "../lib/v2/qualification";
+import { refusalFrom, refusalIn } from "../lib/v2/refusal";
 
 const A = "0x52908400098527886E0F7030069857D2E4169EE7";
 const B = "0x000000000000000000000000000000000000dEaD";
@@ -85,6 +86,8 @@ const CLERK_USER = "user_31aBc";
 const CLERK_ORG = "org_31xYz";
 const USER_UUID = "11111111-1111-4111-8111-111111111111";
 const ORG_UUID = "22222222-2222-4222-8222-222222222222";
+/** Another company's id, which a request body is not allowed to make this app act for. */
+const RIVAL_UUID = "99999999-9999-4999-8999-999999999999";
 const DID = "did:ccd:testnet:cred:a1b2c3d4e5f6";
 /** Enough to satisfy the route's own shape check; the parser is mocked. */
 const PRESENTATION = { verifiableCredential: [{ id: "urn:x" }] };
@@ -202,23 +205,37 @@ describe("the prove action is gated on the session, not on the request body", ()
     expect(body.challenge).toBeUndefined();
   });
 
-  it("refuses rather than raising when the session cannot be read at all", async () => {
+  it("refuses rather than raising when the session cannot be read, and does not call it signing in", async () => {
     // `proxy.ts` serves every public route without `clerkMiddleware` on a clone with no Clerk keys,
-    // and `auth()` raises when it cannot tell that the middleware ran. A 500 on these two routes
-    // would be the keyless promise broken; the signed-out refusal grants nothing.
+    // and `auth()` raises when it cannot tell that the middleware ran; a Postgres outage lands in
+    // the same place, because the read upserts. A 500 would break the keyless promise, and a
+    // "sign in" refusal would be wrong twice: the person may be signed in and able to do nothing
+    // about it, and whoever is on call would be sent after an authentication fault that is not
+    // there. 503, its own reason, and still nothing recorded.
     authMock.mockRejectedValue(new Error("auth() was called but Clerk cannot detect usage of clerkMiddleware"));
     const { challenge, verify } = await routes();
 
     const issued = await challenge(post({ tenderId: 7, bidder: A }));
-    expect(issued.status).toBe(400);
-    expect((await issued.json()).reason).toBe("not_signed_in");
+    expect(issued.status).toBe(503);
+    const issuedBody = await issued.json();
+    expect(issuedBody.reason).toBe("session_unreadable");
+    expect(issuedBody.detail).toBe(
+      "your session could not be read, so no challenge was issued; that is ours to fix rather than yours, and nothing you hold has been used",
+    );
+    expect(issuedBody.challenge).toBeUndefined();
 
     const proven = await verify(
       post({ tenderId: 7, bidder: A, challenge: ANY_CHALLENGE, presentation: PRESENTATION }),
     );
-    expect(proven.status).toBe(400);
-    expect((await proven.json()).reason).toBe("not_signed_in");
+    expect(proven.status).toBe(503);
+    const provenBody = await proven.json();
+    expect(provenBody.reason).toBe("session_unreadable");
+    expect(provenBody.detail).toBe(
+      "your session could not be read, so no organisation could be resolved and nothing was recorded; that is ours to fix rather than yours, and the proof itself was not used",
+    );
+    // Fails closed: no node round trip, no binding, no agent call.
     expect(nodeClient).not.toHaveBeenCalled();
+    expect(bindCredentialToOrg).not.toHaveBeenCalled();
   });
 });
 
@@ -280,6 +297,39 @@ describe("one credential, one organisation's seat per tender", () => {
     expect(digest).not.toContain(DID);
   });
 
+  it("ignores an organisation named in the request body, and credits the session's", async () => {
+    // THE SECURITY PROPERTY OF THIS WHOLE TASK, asserted rather than inferred. A body-supplied
+    // organisation is what would let a competitor claim another company's one seat on a tender
+    // against an address they control, so the test sends every spelling a future reader might
+    // plausibly add a handler for, and insists the binding row and the nullifier both credit the
+    // session's organisation.
+    const asked = agentReplies(200, { status: "recorded", tx: "0xabc" });
+    const { challenge, verify } = await routes();
+    const issued = await (await challenge(post({ tenderId: 7, bidder: A }))).json();
+    const response = await verify(
+      post({
+        tenderId: 7,
+        bidder: A,
+        challenge: issued.challenge,
+        presentation: PRESENTATION,
+        orgId: RIVAL_UUID,
+        organizationId: RIVAL_UUID,
+        organisationId: RIVAL_UUID,
+        subject: RIVAL_UUID,
+        subjectKind: "credential",
+        tenant: { userId: RIVAL_UUID, orgId: RIVAL_UUID },
+      }),
+    );
+    expect(response.status).toBe(200);
+
+    expect(bindCredentialToOrg.mock.calls[0][1]).toBe(ORG_UUID);
+    const sent = asked();
+    expect(sent.subject).toBe(ORG_UUID);
+    expect(sent.subjectKind).toBe("organisation");
+    expect(JSON.stringify(sent)).not.toContain(RIVAL_UUID);
+    expect(JSON.stringify(bindCredentialToOrg.mock.calls)).not.toContain(RIVAL_UUID);
+  });
+
   it("refuses a credential already bound to another organisation, without saying whose", async () => {
     bindCredentialToOrg.mockResolvedValue({ conflict: true });
     const asked = agentReplies(200, { status: "recorded", tx: "0xabc" });
@@ -335,8 +385,11 @@ describe("one credential, one organisation's seat per tender", () => {
     const body = await response.json();
     expect(body.reason).toBe("binding_unavailable");
     expect(body.detail).toBe(
-      "the proof was accepted, but this tender's seat could not be reserved for that credential, so nothing was recorded",
+      "the proof was accepted and its challenge is now spent, but this tender's seat could not be reserved for that credential, so nothing was recorded: ask for a new challenge and prove again",
     );
+    // The challenge is consumed inside the verification, so "try again" without "prove again" would
+    // send a supplier to retry a request that can now only fail as a spent challenge.
+    expect(body.detail).toMatch(/prove again/);
     expect(() => asked()).toThrow();
   });
 });
@@ -371,6 +424,64 @@ describe("what the pre-proof call says about the bidder address", () => {
     expect(issued.bidderAccountType).toBe("unknown");
     // A missing warning must not cost the supplier their challenge.
     expect(issued.challenge).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("the sentence the screen shows for a refusal", () => {
+  /*
+   * `ProveQualification` reads the challenge call's refusal through `refusalFrom` and the verify
+   * call's through `refusalIn`. It used to read `.error` on the first, which exists only on the
+   * shape refusals — so the session refusals, whose whole job is to name the next step, arrived at
+   * the one screen a human reads as "could not get a challenge". These feed the reader the routes'
+   * own responses, so a route that changes the shape of a refusal fails here rather than silently
+   * going mute.
+   */
+  it("shows the session refusal that names the next step, not the generic fallback", async () => {
+    const { challenge } = await routes();
+
+    authMock.mockResolvedValue({ userId: CLERK_USER, orgId: null, orgSlug: null });
+    expect(await refusalFrom(await challenge(post({ tenderId: 7, bidder: A })), "could not get a challenge")).toBe(
+      "no organisation is active on this session, so a proof answering this challenge could not be recorded for any company; register your company or switch to it first",
+    );
+
+    authMock.mockResolvedValue({ userId: null, orgId: null, orgSlug: null });
+    expect(await refusalFrom(await challenge(post({ tenderId: 7, bidder: A })), "could not get a challenge")).toBe(
+      "sign in before asking for a challenge: a proof is made on behalf of a company, and which company that is comes from your session",
+    );
+  });
+
+  it("still shows a shape refusal, which arrives in the other field", async () => {
+    const { challenge, verify } = await routes();
+    expect(await refusalFrom(await challenge(post({ tenderId: 0, bidder: A })), "fallback")).toBe(
+      "tenderId must be a positive integer",
+    );
+    expect(
+      await refusalFrom(
+        await verify(post({ tenderId: 7, bidder: A, challenge: "nope", presentation: PRESENTATION })),
+        "fallback",
+      ),
+    ).toBe("challenge must be 32 bytes of hex");
+  });
+
+  it("shows the verify route's own refusals from the parsed body", async () => {
+    const { challenge, verify } = await routes();
+    bindCredentialToOrg.mockResolvedValue({ conflict: true });
+    const issued = await (await challenge(post({ tenderId: 7, bidder: A }))).json();
+    const refused = await verify(
+      post({ tenderId: 7, bidder: A, challenge: issued.challenge, presentation: PRESENTATION }),
+    );
+    expect(refusalIn(await refused.json(), "the proof was refused")).toBe(
+      "that credential has already taken this tender's bidding seat for a different organisation, so it cannot take one here as well",
+    );
+  });
+
+  it("falls back only when there is nothing to show, and prefers a reason to a fallback", () => {
+    expect(refusalIn(null, "fallback")).toBe("fallback");
+    expect(refusalIn({}, "fallback")).toBe("fallback");
+    expect(refusalIn({ detail: "   " }, "fallback")).toBe("fallback");
+    // A machine code is worse than a sentence and better than a fallback: it is about this refusal.
+    expect(refusalIn({ ok: false, reason: "wrong_purpose" }, "fallback")).toBe("wrong_purpose");
+    expect(refusalIn({ reason: "x", detail: "the sentence" }, "fallback")).toBe("the sentence");
   });
 });
 

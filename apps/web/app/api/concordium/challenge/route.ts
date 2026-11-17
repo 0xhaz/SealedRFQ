@@ -20,6 +20,8 @@ const NOT_SIGNED_IN =
   "sign in before asking for a challenge: a proof is made on behalf of a company, and which company that is comes from your session";
 const NO_ACTIVE_ORGANISATION =
   "no organisation is active on this session, so a proof answering this challenge could not be recorded for any company; register your company or switch to it first";
+const SESSION_UNREADABLE =
+  "your session could not be read, so no challenge was issued; that is ours to fix rather than yours, and nothing you hold has been used";
 
 /**
  * Ask for something to prove.
@@ -58,9 +60,17 @@ export async function POST(request: Request) {
   // Resolved before the challenge is minted, so the response is assembled from facts gathered
   // before anything was spent. `optionalTenant()` returns null rather than redirecting — a redirect
   // thrown in a route is swallowed — and never raises on a clone with no Clerk keys.
-  const { tenant, signedIn } = await optionalTenant();
+  const { tenant, signedIn, readable } = await optionalTenant();
   if (!tenant) {
-    // Two facts, two next steps. A session that could not be read at all arrives as signed out.
+    // A read that failed is ours, not the caller's: fail closed, but with its own sentence and a
+    // 503, so nobody is told to sign in while they already are.
+    if (!readable) {
+      return NextResponse.json(
+        { ok: false, reason: "session_unreadable", detail: SESSION_UNREADABLE },
+        { status: 503 },
+      );
+    }
+    // Two facts, two next steps.
     return NextResponse.json(
       signedIn
         ? { ok: false, reason: "no_active_organisation", detail: NO_ACTIVE_ORGANISATION }

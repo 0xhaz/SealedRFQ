@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { isAddress } from "viem";
+import { refusalFrom, refusalIn } from "@/lib/v2/refusal";
 
 /**
  * Ask the Concordium wallet for a proof, then have the server check it.
@@ -43,7 +44,11 @@ export function ProveQualification({ tenderId }: { tenderId: number }) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ tenderId, bidder }),
       });
-      if (!issued.ok) throw new Error((await issued.json()).error ?? "could not get a challenge");
+      // Through `refusalFrom`, because this route refuses in more than one shape: a malformed body
+      // answers `{ error }`, and a session with no account or no active organisation answers
+      // `{ reason, detail }` — the one refusal whose sentence names the next step, and the one this
+      // line used to replace with "could not get a challenge".
+      if (!issued.ok) throw new Error(await refusalFrom(issued, "could not get a challenge"));
       const { challenge, statement, description }: ChallengeResponse = await issued.json();
       setDescription(description);
 
@@ -91,8 +96,10 @@ export function ProveQualification({ tenderId }: { tenderId: number }) {
       });
       const result = await checked.json();
       if (!checked.ok || !result.ok) {
-        // The server's reason is worth showing: it tells a supplier whether to try again.
-        throw new Error(result.detail ?? result.error ?? result.reason ?? "the proof was refused");
+        // The server's reason is worth showing: it tells a supplier whether to try again. The body
+        // is already parsed here, so this is the same reader applied to a value rather than a
+        // response — both paths must say the same kind of thing.
+        throw new Error(refusalIn(result, "the proof was refused"));
       }
       setRecorded(result.qualification);
       setPhase("done");

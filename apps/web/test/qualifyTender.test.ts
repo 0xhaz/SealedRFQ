@@ -58,11 +58,13 @@ describe("tenderFrom", () => {
  */
 describe("proveAvailability", () => {
   it("lets a session with an active organisation prove", () => {
-    expect(proveAvailability({ signedIn: true, organisation: true })).toEqual({ can: true });
+    expect(proveAvailability({ signedIn: true, organisation: true, readable: true })).toEqual({
+      can: true,
+    });
   });
 
   it("sends a visitor with no session to sign in", () => {
-    expect(proveAvailability({ signedIn: false, organisation: false })).toEqual({
+    expect(proveAvailability({ signedIn: false, organisation: false, readable: true })).toEqual({
       can: false,
       because: "signed-out",
       say: "Sign in to prove a qualification. The seat a proof claims belongs to a company, and which company that is is read from your session rather than from anything typed on this page.",
@@ -70,7 +72,7 @@ describe("proveAvailability", () => {
   });
 
   it("sends a signed-in user with no active organisation to register, not to sign in again", () => {
-    const gate = proveAvailability({ signedIn: true, organisation: false });
+    const gate = proveAvailability({ signedIn: true, organisation: false, readable: true });
     expect(gate).toEqual({
       can: false,
       because: "no-organisation",
@@ -80,10 +82,26 @@ describe("proveAvailability", () => {
     expect(gate.can === false && gate.say).toMatch(/Register your company/);
   });
 
-  it("never gives the two unavailable states the same words", () => {
-    const out = proveAvailability({ signedIn: false, organisation: false });
-    const noOrg = proveAvailability({ signedIn: true, organisation: false });
-    expect(out.can === false && out.say).not.toBe(noOrg.can === false && noOrg.say);
+  it("blames nobody when the session could not be read, and offers no step", () => {
+    // Reached by an outage, not by a state of the caller: `signedIn` is unknown rather than false,
+    // so advising a sign-in would be a guess presented as advice. Checked for both inputs, because
+    // a failed read must win over whatever `signedIn` happens to carry.
+    for (const signedIn of [false, true]) {
+      expect(proveAvailability({ signedIn, organisation: false, readable: false })).toEqual({
+        can: false,
+        because: "unreadable",
+        say: "Your session could not be read just now, so the proof cannot be made. Nothing is wrong with your account or your credential and nothing you hold has been used; this is ours to fix. Everything else on this page still applies.",
+      });
+    }
+  });
+
+  it("never gives two unavailable states the same words", () => {
+    const says = [
+      proveAvailability({ signedIn: false, organisation: false, readable: true }),
+      proveAvailability({ signedIn: true, organisation: false, readable: true }),
+      proveAvailability({ signedIn: true, organisation: false, readable: false }),
+    ].map((g) => (g.can === false ? g.say : "can"));
+    expect(new Set(says).size).toBe(3);
   });
 });
 
@@ -110,6 +128,18 @@ describe("the qualify page", () => {
     // The component is reached through the gate and from nowhere else in this file.
     expect(page.match(/<ProveQualification/g)).toHaveLength(1);
     expect(page).toMatch(/gate\.can \?\s*\(?\s*<ProveQualification/);
+  });
+
+  it("reads the refusal the routes actually send, at both of the component's call sites", () => {
+    // The challenge route refuses a session with `{ reason, detail }` and a malformed body with
+    // `{ error }`. `ProveQualification` read `.error` alone, so the one refusal whose sentence
+    // names the next step was replaced by "could not get a challenge" at the only place a human
+    // reads it. Both paths now go through `lib/v2/refusal`, whose own tests feed it real responses.
+    const component = readFileSync(join(process.cwd(), "components/site/ProveQualification.tsx"), "utf8");
+    expect(component).toContain("refusalFrom(issued,");
+    expect(component).toContain("refusalIn(result,");
+    expect(component).not.toMatch(/\.json\(\)\)\.error/);
+    expect(component).not.toMatch(/result\.detail \?\?/);
   });
 
   it("still carries the policy's disclosures for a reader who cannot prove", () => {

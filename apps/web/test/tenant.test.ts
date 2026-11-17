@@ -150,23 +150,53 @@ describe("optionalTenant", () => {
     await expect(optionalTenant()).resolves.toEqual({
       tenant: { userId: USER, orgId: ORG, orgSegment: "acme", role: "" },
       signedIn: true,
+      readable: true,
     });
   });
 
   it("tells a signed-in user with no organization apart from a visitor with no session", async () => {
     authMock.mockResolvedValue({ userId: "user_1", orgId: null, orgSlug: null });
-    await expect(optionalTenant()).resolves.toEqual({ tenant: null, signedIn: true });
+    await expect(optionalTenant()).resolves.toEqual({ tenant: null, signedIn: true, readable: true });
 
     authMock.mockResolvedValue({ userId: null, orgId: null, orgSlug: null });
-    await expect(optionalTenant()).resolves.toEqual({ tenant: null, signedIn: false });
+    await expect(optionalTenant()).resolves.toEqual({ tenant: null, signedIn: false, readable: true });
   });
 
-  it("degrades to signed out when the session cannot be read, rather than raising", async () => {
+  it("reports a failed read as unreadable rather than as a visitor with no session", async () => {
+    // `proxy.ts`'s keyless branch, where `auth()` raises because `clerkMiddleware` never ran.
     authMock.mockRejectedValue(new Error("auth() was called but Clerk cannot detect clerkMiddleware"));
-    await expect(optionalTenant()).resolves.toEqual({ tenant: null, signedIn: false });
+    await expect(optionalTenant()).resolves.toEqual({
+      tenant: null,
+      signedIn: false,
+      readable: false,
+    });
     // Nothing was written on behalf of a caller we could not identify.
     expect(upsertUser).not.toHaveBeenCalled();
     expect(upsertOrganization).not.toHaveBeenCalled();
+  });
+
+  it("reports a database outage the same way, which is the case that is not about Clerk at all", async () => {
+    // The read upserts, so Postgres being down lands in the same catch — and "sign in" would then
+    // be advice to somebody who already is and can do nothing about it.
+    authMock.mockResolvedValue({ userId: "user_1", orgId: "org_1", orgSlug: "acme" });
+    upsertUser.mockRejectedValue(new Error("connect ECONNREFUSED 127.0.0.1:5432"));
+    await expect(optionalTenant()).resolves.toEqual({
+      tenant: null,
+      signedIn: false,
+      readable: false,
+    });
+  });
+
+  it("fails closed in every unavailable state: no tenant, so nothing can be acted on", async () => {
+    for (const session of [
+      { userId: "user_1", orgId: null, orgSlug: null },
+      { userId: null, orgId: null, orgSlug: null },
+    ]) {
+      authMock.mockResolvedValue(session);
+      expect((await optionalTenant()).tenant).toBeNull();
+    }
+    authMock.mockRejectedValue(new Error("down"));
+    expect((await optionalTenant()).tenant).toBeNull();
   });
 });
 

@@ -47,12 +47,13 @@ export default async function QualifyPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const tenderId = tenderFrom((await searchParams).tender);
-  // `optionalTenant` rather than `sessionTenant`, for both of its differences: it says which kind
-  // of nothing a missing tenant is — sign in, or register a company — and it does not raise on a
-  // clone with no Clerk keys, which `proxy.ts` promises still serves every public page. Degrading
-  // to the signed-out gate grants nothing: the disclosures render and the button does not.
-  const { tenant, signedIn } = await optionalTenant();
-  const gate = proveAvailability({ signedIn, organisation: tenant !== null });
+  // `optionalTenant` rather than `sessionTenant`, for all three of its differences: it says which
+  // kind of nothing a missing tenant is — sign in, register a company, or a read that failed — and
+  // it does not raise on a clone with no Clerk keys, which `proxy.ts` promises still serves every
+  // public page. Every unavailable state grants nothing: the disclosures render, the button does
+  // not, and nothing is recorded by a page that only reads.
+  const { tenant, signedIn, readable } = await optionalTenant();
+  const gate = proveAvailability({ signedIn, organisation: tenant !== null, readable });
   return (
     <div className="shell">
       <Header />
@@ -88,17 +89,27 @@ export default async function QualifyPage({
               <div className="head">
                 Prove you may bid
                 <span className="hint">
-                  {gate.because === "signed-out" ? "needs an account" : "needs a company"}
+                  {gate.because === "unreadable"
+                    ? "not available just now"
+                    : gate.because === "signed-out"
+                      ? "needs an account"
+                      : "needs a company"}
                 </span>
               </div>
               <div className="note">{gate.say}</div>
-              <div className="note">
-                {gate.because === "signed-out" ? (
-                  <Link href="/sign-in">Sign in to continue →</Link>
-                ) : (
-                  <Link href="/app/choose-organization">Register or choose your company →</Link>
-                )}
-              </div>
+              {/*
+                No link on the unreadable branch, deliberately: there is no step the reader can
+                take, and offering one would turn our outage into their errand.
+              */}
+              {gate.because !== "unreadable" && (
+                <div className="note">
+                  {gate.because === "signed-out" ? (
+                    <Link href="/sign-in">Sign in to continue →</Link>
+                  ) : (
+                    <Link href="/app/choose-organization">Register or choose your company →</Link>
+                  )}
+                </div>
+              )}
               <div className="note">
                 A qualification is recorded against the company, so one company holds one bidding
                 seat on a tender however many wallets its people hold. That only works while the

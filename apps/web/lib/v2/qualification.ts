@@ -72,14 +72,30 @@ export const PROVE_NEEDS_SIGN_IN =
 export const PROVE_NEEDS_ORGANISATION =
   "Register your company, or switch to it, and then prove. You are signed in, but no organisation is active on this session, and a qualification is recorded for a company rather than for a person.";
 
+/**
+ * The third state, and it is about us rather than about the reader.
+ *
+ * The session read also upserts the user and the organisation, so an outage arrives as a failed
+ * read — and showing "sign in" then is wrong for somebody who already is and can do nothing about
+ * it. The page below it is unchanged and still worth reading, which is the one useful thing to say.
+ */
+export const PROVE_SESSION_UNREADABLE =
+  "Your session could not be read just now, so the proof cannot be made. Nothing is wrong with your account or your credential and nothing you hold has been used; this is ours to fix. Everything else on this page still applies.";
+
 export type ProveAvailability =
   | { can: true }
-  | { can: false; because: "signed-out" | "no-organisation"; say: string };
+  | { can: false; because: "signed-out" | "no-organisation" | "unreadable"; say: string };
 
 export function proveAvailability(session: {
   signedIn: boolean;
   organisation: boolean;
+  readable: boolean;
 }): ProveAvailability {
+  // First, because it is the one state that is not a fact about the caller: with the read failed,
+  // `signedIn` is not false so much as unknown, and naming it would be a guess presented as advice.
+  if (!session.readable) {
+    return { can: false, because: "unreadable", say: PROVE_SESSION_UNREADABLE };
+  }
   if (!session.signedIn) {
     return { can: false, because: "signed-out", say: PROVE_NEEDS_SIGN_IN };
   }
