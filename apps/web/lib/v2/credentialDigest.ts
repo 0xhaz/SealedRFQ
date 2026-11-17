@@ -39,3 +39,27 @@ function bindingSecret(): Buffer {
 export function credentialDigest(did: string): string {
   return createHmac("sha256", bindingSecret()).update(TAG).update(did).digest("hex");
 }
+
+/**
+ * Whether `credentialDigest` can work at all, answerable without a DID.
+ *
+ * WHY A SEPARATE FUNCTION AND NOT JUST THE THROW. `credentialDigest` is called at one place — the
+ * Concordium verify route — and at that point `verifyQualificationPresentation` has already
+ * consumed the challenge. A secret that is missing or under 32 bytes therefore burned every
+ * presentation anybody made, answered each with a sentence about this tender's seat, and reported
+ * nothing anywhere that said the deployment was misconfigured. The route checks this BEFORE the
+ * challenge is looked at, so a misconfiguration costs a supplier nothing and is named as ours.
+ *
+ * It deliberately does not say which of the two faults it found, and does not return the secret or
+ * its length: the operator needs to look at the environment either way, and a route must not be
+ * able to answer a caller with a fact about a key. The log line at the call site is where the
+ * distinction belongs, and `bindingSecret`'s own two messages carry it.
+ */
+export function bindingSecretUsable(): boolean {
+  try {
+    bindingSecret();
+    return true;
+  } catch {
+    return false;
+  }
+}

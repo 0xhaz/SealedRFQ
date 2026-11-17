@@ -80,7 +80,43 @@ import { withTenant } from "./index.js";
  * reasons and a caller that has to tell "you are not registered" from "that credential is spoken
  * for" is making a distinction its user interface also has to make.
  */
-export class QualificationBindingError extends Error {}
+export class QualificationBindingError extends Error {
+  constructor(
+    message: string,
+    readonly refusal: BindingRefusal = "rejected",
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * WHICH STATE A REFUSAL IS ABOUT, so a caller can choose what to tell somebody without reading the
+ * sentence back and matching on it.
+ *
+ * The sentences below are this module's and a caller is meant to show them: they say what is true
+ * about the row that was attempted, which is the only thing this layer knows. What they cannot say
+ * is what the person in front of the caller should DO, because that depends on what the caller
+ * spent to get here — and for the Concordium verify route it spent an unrepeatable presentation.
+ * So the tag is what lets that route replace one sentence and propagate the other four rather than
+ * flatten all five into a single "ask for a new challenge and prove again", which is what it did
+ * and which was advice the one reachable case could not act on.
+ *
+ * `"no-seat"` IS THE ONE THAT MATTERS AND IT IS USUALLY NOT A REFUSAL AT ALL. It is raised when the
+ * INSERT policy finds no membership behind the organisation the session named — and `memberships`
+ * is written only by the Clerk webhook (`migrations/0009_membership_projection.sql`), so the
+ * ordinary cause is a workspace created moments ago whose projection has not landed yet, not
+ * somebody naming a company they are not in. A caller that tells such a person to prove again sends
+ * them to spend a second credential on a request that will fail the same way.
+ */
+export type BindingRefusal =
+  /** No membership behind the named organisation on this session, so there is no seat to write. */
+  | "no-seat"
+  /** The digest is not the 64 lowercase hex characters this table stores. A caller's bug. */
+  | "bad-digest"
+  /** The tender id is not a tender id, by type or by range. A caller's bug. */
+  | "bad-tender"
+  /** Refused for a reason this module did not expect to be reachable. Ours to look at. */
+  | "rejected";
 
 /**
  * What a binding attempt can report.
@@ -103,7 +139,17 @@ export type BindingOutcome = "bound" | "already-bound-here" | { conflict: true }
  */
 const DIGEST = /^[0-9a-f]{64}$/;
 
-/** Said to anybody whose session cannot support the row they are asking for. */
+/**
+ * Said to anybody whose session cannot support the row they are asking for.
+ *
+ * It describes the row and not the world, deliberately, and it carries the `"no-seat"` tag so a
+ * caller can say something more useful. The INSERT policy is `organization_id = app.active_org()`
+ * and `app.active_org()` reads `memberships`, which only the Clerk webhook writes (0009) — so the
+ * common cause is a projection that has not landed for a workspace created moments ago, not a
+ * session naming a company it is not in. This module cannot tell those two apart, which is exactly
+ * why it states the fact and leaves the instruction to the layer that knows what it spent getting
+ * here.
+ */
 const NO_SEAT_TO_TAKE =
   "that organisation is not the one you are acting for, so no qualification can be recorded against it";
 
@@ -147,7 +193,7 @@ export async function bindCredentialToOrg(
   // `DIGEST.test(undefined)` would coerce rather than refuse. The sentence names the value and not
   // the credential: there is no credential here to name.
   if (typeof credentialDigest !== "string" || !DIGEST.test(credentialDigest)) {
-    throw new QualificationBindingError(BAD_DIGEST);
+    throw new QualificationBindingError(BAD_DIGEST, "bad-digest");
   }
   const tender = tenderParam(tenderId);
 
@@ -203,7 +249,7 @@ export async function bindCredentialToOrg(
 function tenderParam(tenderId: bigint | number): string {
   if (typeof tenderId === "bigint") return tenderId.toString();
   if (typeof tenderId !== "number" || !Number.isSafeInteger(tenderId)) {
-    throw new QualificationBindingError(BAD_TENDER);
+    throw new QualificationBindingError(BAD_TENDER, "bad-tender");
   }
   return tenderId.toString();
 }
@@ -221,12 +267,12 @@ function asBindingError(e: unknown): Error {
   // 42501 insufficient_privilege: the INSERT policy refused the row. Reached when the session has
   // no active organisation — no user, or a user that is not a member of the organisation it named,
   // so `app.active_org()` is NULL and the term is not true.
-  if (code === "42501") return new QualificationBindingError(NO_SEAT_TO_TAKE);
+  if (code === "42501") return new QualificationBindingError(NO_SEAT_TO_TAKE, "no-seat");
   // 23503 foreign_key_violation: an `organization_id` no organisation has. Unreachable from here,
   // because the policy refuses that row first — `app.active_org()` cannot return an id that is not
   // in `memberships`, and that column references `organizations` too. Mapped so that a future
   // change which loosens the policy does not turn this into a raw pg error at a route.
-  if (code === "23503") return new QualificationBindingError(NO_SEAT_TO_TAKE);
+  if (code === "23503") return new QualificationBindingError(NO_SEAT_TO_TAKE, "no-seat");
   // 23502 not_null_violation: a null in one of the three NOT NULL columns. Unreachable by the same
   // argument as 23503 and 23514 — the guards above refuse a null digest and a null tender, and a
   // null `organization_id` fails the INSERT policy as a 42501 before NOT NULL is reached. Mapped
@@ -235,6 +281,7 @@ function asBindingError(e: unknown): Error {
   if (code === "23502") {
     return new QualificationBindingError(
       "a binding needs a credential digest, an organisation and a tender",
+      "rejected",
     );
   }
   // 23505 unique_violation: the conflict, arriving as an ERROR rather than as the `{ conflict: true }`
@@ -246,6 +293,7 @@ function asBindingError(e: unknown): Error {
   if (code === "23505") {
     return new QualificationBindingError(
       "that credential already holds this tender's seat, raised as a violation rather than a conflict — the ON CONFLICT target no longer matches the key, which is a bug",
+      "rejected",
     );
   }
   // 23514 check_violation, and it is told apart by constraint name because two constraints can
@@ -256,12 +304,12 @@ function asBindingError(e: unknown): Error {
   // the column's to state, and restating them here would make a test of the CHECK pass with the
   // CHECK deleted. The sentence is produced here; the rule lives in the migration.
   if (code === "23514" && constraint === "qualification_subjects_tender_is_uint256") {
-    return new QualificationBindingError(TENDER_OUT_OF_RANGE);
+    return new QualificationBindingError(TENDER_OUT_OF_RANGE, "bad-tender");
   }
   // 0034's digest CHECK, unreachable through the guard above and mapped for a future caller that
   // reaches the pool another way.
   if (code === "23514" && constraint === "qualification_subjects_digest_is_sha256_hex") {
-    return new QualificationBindingError(DIGEST_REFUSED_BY_DB);
+    return new QualificationBindingError(DIGEST_REFUSED_BY_DB, "bad-digest");
   }
   // Any other CHECK on this table — a third one, added by a migration this module has not been
   // taught about. It is NOT attributed to the digest, which is what this branch used to do: naming
@@ -272,6 +320,7 @@ function asBindingError(e: unknown): Error {
       `the database refused that binding on a constraint this module does not know about${
         constraint ? ` (${constraint})` : ""
       }`,
+      "rejected",
     );
   }
   return e as Error;

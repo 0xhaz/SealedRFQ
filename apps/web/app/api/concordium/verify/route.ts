@@ -3,12 +3,16 @@ import {
   precheckChallenge,
   verifyQualificationPresentation,
 } from "@sealedrfq/concordium/presentation";
-import { PostgresChallengeStore, bindCredentialToOrg } from "@sealedrfq/db";
+import {
+  PostgresChallengeStore,
+  QualificationBindingError,
+  bindCredentialToOrg,
+} from "@sealedrfq/db";
 import { NextResponse } from "next/server";
 import { isAddress } from "viem";
 import { recordQualification } from "@/lib/agent";
 import { bidderAccountType } from "@/lib/v2/bidderWallet";
-import { credentialDigest } from "@/lib/v2/credentialDigest";
+import { bindingSecretUsable, credentialDigest } from "@/lib/v2/credentialDigest";
 import { optionalTenant } from "@/lib/v2/tenant";
 
 export const dynamic = "force-dynamic";
@@ -22,11 +26,17 @@ const NETWORK = "Testnet" as const;
  * Not tidiness, and not a style the project invented for fun: Task 3 of this plan shipped a guard
  * whose sentence was byte-identical to the database error it was meant to pre-empt, so no test
  * could tell the two layers apart even in principle, and deleting the guard left the test green.
- * The seven below are distinct from each other, distinct from the sentences the page shows in place
+ * The nine below are distinct from each other, distinct from the sentences the page shows in place
  * of the button (`PROVE_NEEDS_SIGN_IN`, `PROVE_NEEDS_ORGANISATION`, `PROVE_SESSION_UNREADABLE`),
  * distinct from the challenge route's words for the same three session states, and distinct from the
  * `nullifier-used` sentence `recordQualification` returns. `test/qualificationBinding.test.ts`
  * asserts each of them as a literal.
+ *
+ * AND DISTINCT FROM THE FIVE `bindCredentialToOrg` RAISES, which this route now propagates rather
+ * than flattening (see `MEMBERSHIP_NOT_READY`). Those sentences are the binding layer's and live in
+ * `packages/db/src/qualificationBinding.ts`; none of them is repeated here, and a new sentence
+ * below must not repeat one of them either — a route sentence that matched a propagated one would
+ * make the two layers indistinguishable again, which is the defect this whole comment is about.
  *
  * The last two are the pair that must never be confused. A credential bound to ANOTHER
  * organisation is somebody else's seat and a refusal; this organisation having already bound this
@@ -73,6 +83,37 @@ const BIDDER_LINK_UNVERIFIABLE =
  */
 const BINDING_UNAVAILABLE =
   "the proof was accepted and its challenge is now spent, but this tender's seat could not be reserved for that credential, so nothing was recorded: ask for a new challenge and prove again";
+/*
+ * AND THE ONE STATE THAT USED TO WEAR THAT SENTENCE WHILE BEING UNABLE TO ACT ON IT.
+ *
+ * `bindCredentialToOrg` raises five distinct named sentences and this route used to catch all five
+ * and answer with the one above. That was not merely lossy: the one case actually reachable in
+ * production is `"no-seat"`, raised when the INSERT policy finds no `memberships` row behind the
+ * organisation the session named — and `memberships` is written only by the Clerk webhook
+ * (`packages/db/migrations/0009_membership_projection.sql`). So the supplier whose company was
+ * registered moments ago, before the projection landed, spent a real and unrepeatable presentation
+ * and was told to go and spend another one, which would fail in exactly the same way.
+ *
+ * WHAT THIS SENTENCE DOES INSTEAD IS NAME THE WAIT. Nothing is wrong with the credential and
+ * nothing is wrong with the request; a row is a second or two behind. So it says so, says the proof
+ * is gone — it is, and pretending otherwise is how the old sentence got here — and sends them to
+ * wait and reload rather than back to their wallet. The other four sentences are propagated as the
+ * binding layer wrote them: they are a caller's bug or ours, each names its own column, and
+ * flattening them is how a 42501 and a malformed digest became the same incident in the logs.
+ */
+const MEMBERSHIP_NOT_READY =
+  "the proof was accepted and its challenge is spent, but your company's workspace here is still being set up — the membership record this seat is written against has not reached our database yet — so nothing was recorded: there is nothing wrong with your credential and nothing you can do from your wallet, so wait a few seconds and reload this page before starting over";
+/*
+ * AND THE ONE REFUSAL THAT IS NOT ABOUT THE SUPPLIER AT ALL, raised before the challenge is read.
+ *
+ * `QUALIFICATION_BINDING_SECRET` had no check anywhere: it was read inside `credentialDigest`,
+ * which runs after the presentation has been verified and the challenge consumed, so a deployment
+ * that never set it spent every proof it was given and said so in the words above. The check now
+ * sits with the other cheap ones; this sentence is what it says, and it says the fault is ours
+ * because it is — nothing about the request or the credential could have avoided it.
+ */
+const BINDING_MISCONFIGURED =
+  "this installation cannot record qualifications right now: the secret it binds a credential to a company with is missing or too short, which is our misconfiguration and nothing to do with you or your credential — no proof was checked and the presentation you are holding has not been used, so it will still work once an operator here has fixed the deployment";
 
 /**
  * Check a proof, and record the qualification for the organisation the session is acting for.
@@ -167,6 +208,31 @@ export async function POST(request: Request) {
     // check is as permanent as one written for a typo.
     return NextResponse.json(
       { ok: false, reason: "bidder_link_unchecked", detail: BIDDER_LINK_UNVERIFIABLE },
+      { status: 503 },
+    );
+  }
+
+  /*
+   * AND OUR OWN CONFIGURATION, WHICH IS THE CHEAPEST CHECK OF ALL AND WAS THE LAST ONE MADE.
+   *
+   * `credentialDigest` reads `QUALIFICATION_BINDING_SECRET`, and it is called below — inside the
+   * try whose catch answers `binding_unavailable`, and after `verifyQualificationPresentation` has
+   * consumed the challenge. A missing or too-short secret therefore burned every presentation any
+   * supplier made, told each of them their seat could not be reserved, and reported the
+   * misconfiguration nowhere. Reading an environment variable costs nothing, so it is read here
+   * instead: before the challenge row is touched, before the node, and so before anything the
+   * supplier is holding is spent.
+   *
+   * The same principle as the two bidder checks above. A refusal we were always going to make must
+   * not cost the caller anything and must not be dressed up as the node's fault — and this one is
+   * not even a refusal of the request, which is why the sentence says whose problem it is.
+   */
+  if (!bindingSecretUsable()) {
+    console.error(
+      "QUALIFICATION_BINDING_SECRET is unset or decodes to under 32 bytes, so no qualification can be recorded; see .env.example",
+    );
+    return NextResponse.json(
+      { ok: false, reason: "binding_misconfigured", detail: BINDING_MISCONFIGURED },
       { status: 503 },
     );
   }
@@ -289,6 +355,21 @@ export async function POST(request: Request) {
       );
     } catch (e) {
       console.error("could not bind a credential to an organisation", e);
+      /*
+       * The binding layer's own words, except for the one state whose next step this layer is the
+       * only one that knows. `QualificationBindingError` is the boundary: anything else thrown from
+       * there is a raw driver or network failure whose message is not a supplier's to read, and it
+       * keeps `BINDING_UNAVAILABLE` — which is still true of it, and is now the only thing that
+       * sentence covers.
+       */
+      if (e instanceof QualificationBindingError) {
+        return NextResponse.json(
+          e.refusal === "no-seat"
+            ? { ok: false, reason: "membership_not_ready", detail: MEMBERSHIP_NOT_READY }
+            : { ok: false, reason: "binding_refused", detail: e.message },
+          { status: 503 },
+        );
+      }
       return NextResponse.json(
         { ok: false, reason: "binding_unavailable", detail: BINDING_UNAVAILABLE },
         { status: 503 },

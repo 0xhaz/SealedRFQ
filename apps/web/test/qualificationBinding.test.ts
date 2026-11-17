@@ -48,12 +48,22 @@ const nodeClient = vi.hoisted(() =>
 );
 
 vi.mock("@clerk/nextjs/server", () => ({ auth: authMock }));
-vi.mock("@sealedrfq/db", () => ({
+/**
+ * `QualificationBindingError` IS THE REAL CLASS AND NOT A STAND-IN, which is the one thing this
+ * mock cannot fake. The route tells a binding refusal from a raw driver failure with `instanceof`,
+ * and a hand-written class here would make that check pass against something the binding layer
+ * never raises — so the test would prove the route recognises the test's own class. `importOriginal`
+ * costs nothing: the module builds a `pg.Pool` at import, which opens no connection, and nothing
+ * else in it runs.
+ */
+vi.mock("@sealedrfq/db", async (importOriginal) => ({
   PostgresChallengeStore: class {
     constructor() {
       return store;
     }
   },
+  QualificationBindingError: (await importOriginal<typeof import("@sealedrfq/db")>())
+    .QualificationBindingError,
   bindCredentialToOrg,
   orgLiveWalletKind,
 }));
@@ -76,6 +86,7 @@ vi.mock("@concordium/web-sdk", async (importOriginal) => ({
 
 import { CHAIN_ID } from "@/lib/chain";
 import { precheckChallenge } from "@sealedrfq/concordium/presentation";
+import { QualificationBindingError } from "@sealedrfq/db";
 import { recordQualification } from "../lib/agent";
 import { purposeFor } from "../lib/v2/qualification";
 import { bodyOrNull, refusalFrom, refusalIn } from "../lib/v2/refusal";
@@ -397,8 +408,75 @@ describe("one credential, one organisation's seat per tender", () => {
     );
   });
 
-  it("says nothing was recorded when the seat cannot be written, and does not ask the agent", async () => {
-    bindCredentialToOrg.mockRejectedValue(new Error("42501"));
+  /*
+   * WHAT A BINDING FAILURE SAYS, AND THE THREE ANSWERS ARE NOT ONE ANSWER.
+   *
+   * This route used to catch everything `bindCredentialToOrg` raises — five distinct named
+   * sentences — and answer with a single one about asking for a new challenge. The case that is
+   * actually reachable in production is `"no-seat"`: the INSERT policy finds no `memberships` row,
+   * and `memberships` is written only by the Clerk webhook (0009), so a company registered moments
+   * ago lands here. That supplier spent an unrepeatable presentation and was told to go and spend
+   * another one on a request guaranteed to fail the same way.
+   *
+   * These three tests therefore pin the OPPOSITE of the old one: the no-seat case gets its own
+   * sentence about waiting, the other four are propagated as the binding layer wrote them, and only
+   * a failure that is not a `QualificationBindingError` at all keeps the old words. Each sentence is
+   * written out as a literal and each is asserted NOT to be either of the others, because a test
+   * that could not tell these three apart is the test that let the flattening ship.
+   */
+  it("tells a brand-new organisation to wait and reload, not to prove again", async () => {
+    // The sentence the binding layer raises for 42501, which this route must NOT pass on: it names
+    // the row and gives no next step, and the real cause is a projection a second behind.
+    bindCredentialToOrg.mockRejectedValue(
+      new QualificationBindingError(
+        "that organisation is not the one you are acting for, so no qualification can be recorded against it",
+        "no-seat",
+      ),
+    );
+    const asked = agentReplies(200, { status: "recorded", tx: "0xabc" });
+
+    const response = await prove();
+    expect(response.status).toBe(503);
+    const body = await response.json();
+    expect(body.reason).toBe("membership_not_ready");
+    expect(body.detail).toBe(
+      "the proof was accepted and its challenge is spent, but your company's workspace here is still being set up — the membership record this seat is written against has not reached our database yet — so nothing was recorded: there is nothing wrong with your credential and nothing you can do from your wallet, so wait a few seconds and reload this page before starting over",
+    );
+    // The advice is the point of this test: wait and reload, and NOT the old instruction, which
+    // sent a supplier to spend a second credential on a request that would fail identically.
+    expect(body.detail).toMatch(/wait a few seconds and reload/);
+    expect(body.detail).not.toContain("ask for a new challenge and prove again");
+    // And it is not the binding layer's own words either: propagating those would have given a
+    // supplier a sentence about an organisation they are in fact acting for.
+    expect(body.detail).not.toContain("not the one you are acting for");
+    expect(() => asked()).toThrow();
+  });
+
+  it("propagates the binding layer's other sentences instead of flattening them", async () => {
+    // A malformed digest and a missing membership are a bug of ours and a wait of theirs. One
+    // sentence for both is how the two became the same line in the log.
+    bindCredentialToOrg.mockRejectedValue(
+      new QualificationBindingError(
+        "that is not a credential digest (64 lowercase hex characters)",
+        "bad-digest",
+      ),
+    );
+    const asked = agentReplies(200, { status: "recorded", tx: "0xabc" });
+
+    const response = await prove();
+    expect(response.status).toBe(503);
+    const body = await response.json();
+    expect(body.reason).toBe("binding_refused");
+    expect(body.detail).toBe("that is not a credential digest (64 lowercase hex characters)");
+    expect(body.detail).not.toContain("ask for a new challenge and prove again");
+    expect(body.detail).not.toContain("wait a few seconds and reload");
+    expect(() => asked()).toThrow();
+  });
+
+  it("keeps the spent-challenge sentence for a failure the binding layer did not name", async () => {
+    // A raw driver or network failure. Its message is not a supplier's to read, so this is the one
+    // case the old sentence still covers — and it is still true of it.
+    bindCredentialToOrg.mockRejectedValue(new Error("connection terminated unexpectedly"));
     const asked = agentReplies(200, { status: "recorded", tx: "0xabc" });
 
     const response = await prove();
@@ -411,7 +489,68 @@ describe("one credential, one organisation's seat per tender", () => {
     // The challenge is consumed inside the verification, so "try again" without "prove again" would
     // send a supplier to retry a request that can now only fail as a spent challenge.
     expect(body.detail).toMatch(/prove again/);
+    // And the driver's own words are not shown to a supplier.
+    expect(JSON.stringify(body)).not.toContain("connection terminated");
     expect(() => asked()).toThrow();
+  });
+});
+
+/**
+ * THE SECRET THAT BINDS A CREDENTIAL TO A COMPANY IS CHECKED BEFORE ANYTHING IS SPENT.
+ *
+ * `QUALIFICATION_BINDING_SECRET` was read only inside `credentialDigest`, which the route calls
+ * after `verifyQualificationPresentation` has consumed the challenge. A deployment that never set
+ * it therefore burned every presentation it was given, answered each with a sentence about this
+ * tender's seat, and reported the misconfiguration nowhere at all.
+ *
+ * So the properties are: refused, named as ours, and — the one that matters — the presentation is
+ * still good afterwards. That last one is asserted by what did NOT happen: the verifier was never
+ * called, so the challenge row is untouched and the same proof can be presented again once an
+ * operator has fixed the environment.
+ */
+describe("a missing binding secret is our misconfiguration, refused before a proof is spent", () => {
+  const prove = async (tenderId = 7, bidder = A) => {
+    const { challenge, verify } = await routes();
+    const issued = await (await challenge(post({ tenderId, bidder }))).json();
+    return verify(
+      post({ tenderId, bidder, challenge: issued.challenge, presentation: PRESENTATION }),
+    );
+  };
+
+  it("refuses with its own sentence, without verifying or consuming the challenge", async () => {
+    delete process.env.QUALIFICATION_BINDING_SECRET;
+    const asked = agentReplies(200, { status: "recorded", tx: "0xabc" });
+
+    const response = await prove();
+    expect(response.status).toBe(503);
+    const body = await response.json();
+    expect(body.reason).toBe("binding_misconfigured");
+    expect(body.detail).toBe(
+      "this installation cannot record qualifications right now: the secret it binds a credential to a company with is missing or too short, which is our misconfiguration and nothing to do with you or your credential — no proof was checked and the presentation you are holding has not been used, so it will still work once an operator here has fixed the deployment",
+    );
+    // Nothing was spent: no verification, no node, no binding, no agent. The supplier can present
+    // the same proof again, which is what the sentence promises them.
+    expect(verifyQualificationPresentation).not.toHaveBeenCalled();
+    expect(nodeClient).not.toHaveBeenCalled();
+    expect(bindCredentialToOrg).not.toHaveBeenCalled();
+    expect(() => asked()).toThrow();
+  });
+
+  it("refuses a secret that is present but too short to be one", async () => {
+    // The floor is on decoded bytes, and 31 characters of a non-hex value is 31 bytes. A short
+    // secret is as unusable as none, and it is the failure an operator is most likely to create.
+    process.env.QUALIFICATION_BINDING_SECRET = "x".repeat(31);
+    const response = await prove();
+    expect((await response.json()).reason).toBe("binding_misconfigured");
+    expect(verifyQualificationPresentation).not.toHaveBeenCalled();
+  });
+
+  it("does not refuse a usable one, which is what keeps the check from being a block", async () => {
+    // The guard must be about the secret and not about the request: with a usable secret the same
+    // call records, so a green suite above is not the guard quietly refusing everything.
+    process.env.QUALIFICATION_BINDING_SECRET = "0123456789abcdef".repeat(4);
+    agentReplies(200, { status: "recorded", tx: "0xabc" });
+    expect((await prove()).status).toBe(200);
   });
 });
 
