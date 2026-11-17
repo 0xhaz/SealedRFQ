@@ -66,9 +66,11 @@ the task that owns the code.
    says to register a company. Task 5.
 2. **Two members of one organisation qualify the same tender from two wallets.** The second must be
    refused as a taken seat, not admitted as a second bidder. Task 5.
-3. **One credential is presented for two different organisations.** First-wins; the second is
-   refused. This is the case the credential-level nullifier could never see. Tasks 3 and 5 — once
-   at the database and once as the refusal a supplier reads.
+3. **One credential is presented for two different organisations on the same tender.** First-wins;
+   the second is refused. This is the case the credential-level nullifier could never see. Tasks 3
+   and 5 — once at the database and once as the refusal a supplier reads. Its mirror is a required
+   test too: the same credential on a *different* tender for a different organisation must be
+   **allowed**, because changing employer is not fraud.
 4. **A credential-subject nullifier and an organisation nullifier for the same tender collide.**
    Must be impossible by construction, not by luck. Task 2.
 5. **The binding secret is missing or too short at runtime.** Must fail loudly at the boundary
@@ -196,8 +198,17 @@ git commit -m "Separate a credential subject from an organisation subject in the
 
 ### Task 3: Store the credential-to-organisation binding without storing the credential
 
-One credential must not back two organisations' seats. Detecting that needs a stable per-credential
-value in a row — and the existing rule forbids putting the DID in one.
+One credential must not back two organisations' seats **on the same tender**. Detecting that needs a
+stable per-credential value in a row — and the existing rule forbids putting the DID in one.
+
+> **Amended 2026-11-18, after this task was first built (Rulings 7 and 8 in the ledger).** Two
+> things below were wrong when written and are corrected in the text that follows:
+> the binding is scoped **per tender**, not globally, and the accessor takes a `userId`.
+> A global binding was both too strict — a person changing employer could never qualify at the new
+> one — and too weak, since sub-project 1's spec records that one identity can back several
+> credentials, so it bound only the honest. The fraud worth preventing is two seats on one tender
+> via two companies. Migration `0034` created the global form and has already run, so `0035`
+> rescopes it; append-only, both files stay.
 
 **So the row holds `HMAC(binding_secret, "binding:v1" || did)`**: stable for the same credential, so
 first-wins works; one-way, so a leaked table identifies nobody; and the same treatment the nullifier
@@ -212,15 +223,23 @@ itself already gets. The secret is the web application's own, **not** the agent'
 
 **Interfaces:**
 - Consumes: `withTenant` / `withUser` from `packages/db/src/index.js`, following `participation.ts`.
-- Produces: `bindCredentialToOrg(orgId: string, credentialDigest: string): Promise<"bound" | "already-bound-here" | { conflict: true }>` and `orgDigest(orgId: string): string` is **not** part of this module — the organisation subject is the organisation id itself (Task 5).
+- Produces: `bindCredentialToOrg(userId: string, credentialDigest: string, tenderId: number | string, orgId: string): Promise<"bound" | "already-bound-here" | { conflict: true }>` — argument order follows `registerInterest(userId, orgId, requestId)`, so in practice `(userId, orgId, credentialDigest, tenderId)`. The `userId` is required, not decorative: `withTenant(userId, orgId, fn)` needs it, and `app.active_org()` returns the named organisation only when the session's user is a member of it, so a call without it makes every insert `42501`.
+- `orgDigest(orgId: string): string` is **not** part of this module — the organisation subject is the organisation id itself (Task 5).
 
 - [ ] **Step 1: Write the migration**
 
-`qualification_subjects`: `credential_digest text PRIMARY KEY` (64 hex characters, CHECK it),
-`organization_id uuid NOT NULL REFERENCES organizations(id)`, `bound_at timestamptz NOT NULL DEFAULT now()`.
+`qualification_subjects`: `credential_digest text` (64 hex characters, CHECK it),
+`tender_id numeric NOT NULL` with a CHECK that it is a non-negative integer, `organization_id uuid
+NOT NULL REFERENCES organizations(id)`, `bound_at timestamptz NOT NULL DEFAULT now()`, and
+`PRIMARY KEY (credential_digest, tender_id)`.
 
-The primary key on the digest **is** the first-wins rule: a second organisation presenting the same
-credential collides on insert. Enable RLS. Grant `SELECT, INSERT` on the named columns only. No
+`tender_id` is `numeric` rather than `bigint` for the reason `0018_chain_tenders.sql` already gives
+about `rfq_id`: it is a Solidity `uint256`, and "an id above 2^63 stored in a bigint either errors
+or points at a different tender."
+
+The composite primary key **is** the first-wins rule: a second organisation presenting the same
+credential for the same tender collides on insert, while the same credential on a later tender is a
+new row — which is what lets a person change employer. Enable RLS. Grant `SELECT, INSERT` on the named columns only. No
 `UPDATE` grant and no `DELETE` grant — a binding is a fact, and re-binding a credential to another
 organisation is the exact thing this table exists to refuse.
 
