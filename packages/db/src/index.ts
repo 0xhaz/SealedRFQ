@@ -113,3 +113,8 @@ export async function assertNotPrivileged(): Promise<void> {
 }
 export * from "./workspace.js";
 export * from "./presentationChallenges.js";
+// The credential-to-organisation binding, from the package root rather than a subpath: its one
+// caller is the Concordium verify route, which already imports `pool` from here for the challenge
+// store, and the cycle below is the same one `workspace.ts` has always had — this module imports
+// `withTenant` from this file and is re-exported by it.
+export * from "./qualificationBinding.js";
