@@ -7,6 +7,7 @@ import { PostgresChallengeStore, bindCredentialToOrg } from "@sealedrfq/db";
 import { NextResponse } from "next/server";
 import { isAddress } from "viem";
 import { recordQualification } from "@/lib/agent";
+import { bidderAccountType } from "@/lib/v2/bidderWallet";
 import { credentialDigest } from "@/lib/v2/credentialDigest";
 import { optionalTenant } from "@/lib/v2/tenant";
 
@@ -21,7 +22,7 @@ const NETWORK = "Testnet" as const;
  * Not tidiness, and not a style the project invented for fun: Task 3 of this plan shipped a guard
  * whose sentence was byte-identical to the database error it was meant to pre-empt, so no test
  * could tell the two layers apart even in principle, and deleting the guard left the test green.
- * The five below are distinct from each other, distinct from the sentences the page shows in place
+ * The seven below are distinct from each other, distinct from the sentences the page shows in place
  * of the button (`PROVE_NEEDS_SIGN_IN`, `PROVE_NEEDS_ORGANISATION`, `PROVE_SESSION_UNREADABLE`),
  * distinct from the challenge route's words for the same three session states, and distinct from the
  * `nullifier-used` sentence `recordQualification` returns. `test/qualificationBinding.test.ts`
@@ -39,6 +40,23 @@ const CREDENTIAL_SPOKEN_FOR =
   "that credential has already taken this tender's bidding seat for a different organisation, so it cannot take one here as well";
 const SESSION_UNREADABLE =
   "your session could not be read, so no organisation could be resolved and nothing was recorded; that is ours to fix rather than yours, and the proof itself was not used";
+/*
+ * AND THE TWO THAT STOP A SEAT LANDING ON AN ADDRESS NOBODY CAN SHOW IS THE COMPANY'S.
+ *
+ * The challenge route refuses these two states as well, which is not redundancy: a wallet link can
+ * be revoked in the window between asking for a challenge and presenting a proof, and this is where
+ * the claim becomes irreversible. `claimedBy[tenderId][nullifier]` is written once and `revoke`
+ * leaves it set, so an address recorded here holds the company's only seat on this tender for good
+ * — not even an operator with `QUALIFIER_ROLE` can move it.
+ *
+ * Checked before `precheckChallenge` and before the node, so a refusal costs no round trip and,
+ * more importantly, cannot reach `verifyQualificationPresentation`, which consumes the challenge.
+ * The presentation the supplier is holding is therefore still good, and both sentences say so.
+ */
+const BIDDER_LINK_GONE =
+  "that address is not a live wallet link of this organisation's, so this tender's seat was not claimed for it: a seat is written against one address and cannot be moved off it afterwards, which makes a wrong address unrecoverable; re-link the wallet you intend to bid from and prove again, since the challenge you answered has not been spent";
+const BIDDER_LINK_UNVERIFIABLE =
+  "this organisation's wallet links could not be read, so nothing was recorded for that address; we could not check whether it is linked rather than finding that it is not, and that is ours to fix — the proof you are holding was not used, so it can be presented again";
 /*
  * THE SENTENCE SAYS THE PROOF IS SPENT, because it is. `verifyQualificationPresentation` consumes
  * the challenge on success — atomically, and before this function returns — so by the time a
@@ -122,6 +140,28 @@ export async function POST(request: Request) {
         ? { ok: false, reason: "no_active_organisation", detail: NO_ACTIVE_ORGANISATION }
         : { ok: false, reason: "not_signed_in", detail: NOT_SIGNED_IN },
       { status: 400 },
+    );
+  }
+
+  /*
+   * Then the address the seat would be written against, still before the node and still before the
+   * challenge is looked at — because this is the one check whose failure cannot be undone later.
+   * `bidderAccountType` is the same function the challenge route answers the browser with, so the
+   * two endpoints cannot come to disagree about whether an address is the company's.
+   */
+  const accountType = await bidderAccountType(tenant, bidder);
+  if (accountType === "unlinked") {
+    return NextResponse.json(
+      { ok: false, reason: "bidder_not_linked", detail: BIDDER_LINK_GONE },
+      { status: 400 },
+    );
+  }
+  if (accountType === "unknown") {
+    // A failed lookup is ours. Fails closed all the same: a seat written for an address we could not
+    // check is as permanent as one written for a typo.
+    return NextResponse.json(
+      { ok: false, reason: "bidder_link_unchecked", detail: BIDDER_LINK_UNVERIFIABLE },
+      { status: 503 },
     );
   }
 

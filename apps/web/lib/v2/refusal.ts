@@ -33,5 +33,21 @@ export function refusalIn(body: unknown, fallback: string): string {
  * anybody can act on.
  */
 export async function refusalFrom(response: Response, fallback: string): Promise<string> {
-  return refusalIn(await response.json().catch(() => null), fallback);
+  return refusalIn(await bodyOrNull(response), fallback);
+}
+
+/**
+ * The parsed body, or null when there is no JSON to parse.
+ *
+ * For the caller that needs the VALUE and not only the sentence: the verify call has to read
+ * `ok` and `qualification` out of a success, so it cannot go through `refusalFrom`, and it was
+ * therefore calling `response.json()` unguarded — which turns a non-JSON 502 from whatever sits in
+ * front of this app into "Unexpected token '<'" on the one screen a supplier reads. `refusalIn(null,
+ * …)` answers the fallback, so a caller that parses through here degrades to its own sentence.
+ *
+ * A function rather than a `.catch` repeated at each call site, for the reason the module exists:
+ * the next person to add a call site should not have to rediscover that a proxy can answer HTML.
+ */
+export async function bodyOrNull(response: Response): Promise<unknown> {
+  return response.json().catch(() => null);
 }

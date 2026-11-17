@@ -1,8 +1,13 @@
 "use client";
 
+import {
+  type BidderAccountType,
+  SEAT_BELONGS_TO_COMPANY,
+  seatWarningFor,
+} from "@/lib/v2/qualification";
+import { bodyOrNull, refusalFrom, refusalIn } from "@/lib/v2/refusal";
 import { useState } from "react";
 import { isAddress } from "viem";
-import { refusalFrom, refusalIn } from "@/lib/v2/refusal";
 
 /**
  * Ask the Concordium wallet for a proof, then have the server check it.
@@ -25,6 +30,12 @@ type ChallengeResponse = {
   // biome-ignore lint/suspicious/noExplicitAny: passed to the wallet unchanged.
   statement: any;
   description: string;
+  /*
+   * What the server's own wallet links say the bidder address is. Only `"eoa"` or `"contract"` can
+   * arrive: the challenge route refuses an address it cannot show to be this organisation's, so an
+   * unlinked or unchecked one comes back as a refusal rather than as a field to warn about.
+   */
+  bidderAccountType: BidderAccountType;
 };
 
 export function ProveQualification({ tenderId }: { tenderId: number }) {
@@ -33,10 +44,13 @@ export function ProveQualification({ tenderId }: { tenderId: number }) {
   const [message, setMessage] = useState<string>();
   const [bidder, setBidder] = useState("");
   const [recorded, setRecorded] = useState<Recorded>();
+  const [accountType, setAccountType] = useState<BidderAccountType>();
 
   async function run() {
     setMessage(undefined);
     setRecorded(undefined);
+    // Cleared, so a warning about the previous address cannot survive into an attempt on another.
+    setAccountType(undefined);
     try {
       setPhase("requesting");
       const issued = await fetch("/api/concordium/challenge", {
@@ -49,8 +63,10 @@ export function ProveQualification({ tenderId }: { tenderId: number }) {
       // `{ reason, detail }` — the one refusal whose sentence names the next step, and the one this
       // line used to replace with "could not get a challenge".
       if (!issued.ok) throw new Error(await refusalFrom(issued, "could not get a challenge"));
-      const { challenge, statement, description }: ChallengeResponse = await issued.json();
+      const { challenge, statement, description, bidderAccountType }: ChallengeResponse =
+        await issued.json();
       setDescription(description);
+      setAccountType(bidderAccountType);
 
       setPhase("connecting");
       // Imported here rather than at the top: it touches `window` and must not run on the server.
@@ -94,8 +110,14 @@ export function ProveQualification({ tenderId }: { tenderId: number }) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ tenderId, bidder, challenge, presentation }),
       });
-      const result = await checked.json();
-      if (!checked.ok || !result.ok) {
+      // Guarded like the challenge call above: a 502 from a proxy in front of this app is HTML, and
+      // "Unexpected token '<'" is not a refusal anybody can act on. `refusalIn` answers the
+      // fallback for a null body, so an unparseable response still reads as a refusal.
+      const result = (await bodyOrNull(checked)) as {
+        ok?: boolean;
+        qualification?: Recorded;
+      } | null;
+      if (!checked.ok || !result?.ok) {
         // The server's reason is worth showing: it tells a supplier whether to try again. The body
         // is already parsed here, so this is the same reader applied to a value rather than a
         // response — both paths must say the same kind of thing.
@@ -110,6 +132,14 @@ export function ProveQualification({ tenderId }: { tenderId: number }) {
   }
 
   const validBidder = isAddress(bidder);
+  /*
+   * Which sentence this panel says about the wallet, decided in `lib/v2/qualification` and not here.
+   * There is no jsdom in this suite, so a copy decision written as ternaries in the JSX below would
+   * be a decision no test can reach; the function has one assertion per branch, and this line is
+   * all that is left of it. `recorded` goes in because a taken seat changes the answer: it is the
+   * `nullifier-used` outcome, and the function is where that mapping is pinned.
+   */
+  const seat = seatWarningFor({ accountType, recorded });
   const busy =
     phase === "requesting" ||
     phase === "connecting" ||
@@ -125,6 +155,14 @@ export function ProveQualification({ tenderId }: { tenderId: number }) {
       <div className="note">
         Your wallet will show exactly what is being asked and prove it without sending us the
         underlying details. We learn whether the answer is yes, not what the answer was made of.
+      </div>
+
+      {/*
+        Whose seat it is, before anything about wallets or proofs: the subject of the nullifier is
+        the organisation, so this is the one fact that changes what the act means.
+      */}
+      <div className="note">
+        <b>One seat, and it is the company's.</b> {SEAT_BELONGS_TO_COMPANY}
       </div>
 
       {description && <div className="note">{description}</div>}
@@ -153,6 +191,12 @@ export function ProveQualification({ tenderId }: { tenderId: number }) {
         for one address is refused if it is submitted for another. Nothing here checks that you hold
         the address's key, and that check is not built yet.
       </div>
+
+      {seat && (
+        <div className={seat.tone === "warn" ? "note warn" : "note"}>
+          <b>{seat.heading}</b> {seat.say}
+        </div>
+      )}
 
       <button
         className="btn-primary"

@@ -77,7 +77,7 @@ vi.mock("@concordium/web-sdk", async (importOriginal) => ({
 import { precheckChallenge } from "@sealedrfq/concordium/presentation";
 import { recordQualification } from "../lib/agent";
 import { purposeFor } from "../lib/v2/qualification";
-import { refusalFrom, refusalIn } from "../lib/v2/refusal";
+import { bodyOrNull, refusalFrom, refusalIn } from "../lib/v2/refusal";
 
 const A = "0x52908400098527886E0F7030069857D2E4169EE7";
 const B = "0x000000000000000000000000000000000000dEaD";
@@ -129,7 +129,13 @@ beforeEach(() => {
   upsertUser.mockResolvedValue(USER_UUID);
   upsertOrganization.mockResolvedValue(ORG_UUID);
   bindCredentialToOrg.mockResolvedValue("bound");
-  listMemberWallets.mockResolvedValue([]);
+  /*
+   * BOTH TEST ADDRESSES ARE LINKED SAFES BY DEFAULT, because an unlinked bidder is now refused by
+   * both routes — a seat claimed for an address nobody can show is the company's is permanent, so
+   * failing closed is the only safe answer. Every test about something else therefore needs a
+   * linked address, and the tests about the refusal name an address that is deliberately absent.
+   */
+  listMemberWallets.mockResolvedValue([link(A.toLowerCase(), "contract"), link(B, "contract")]);
   verifyQualificationPresentation.mockResolvedValue({ ok: true, subjects: [DID] });
   getPublicData.mockResolvedValue([{}]);
 });
@@ -394,36 +400,135 @@ describe("one credential, one organisation's seat per tender", () => {
   });
 });
 
-describe("what the pre-proof call says about the bidder address", () => {
+/**
+ * THE BIDDER ADDRESS MUST BE A LIVE WALLET LINK OF THE ACTING ORGANISATION'S, and the refusal is a
+ * refusal rather than a warning.
+ *
+ * The qualifier writes `claimedBy[tenderId][nullifier] = bidder` and the nullifier's subject is now
+ * the organisation, so it is the same value for every attempt that company makes on that tender. A
+ * checksum-valid typo therefore parks the company's only seat on an address nobody holds: `revoke`
+ * deletes the qualification and leaves `claimedBy` set, so the seat cannot be freed by the supplier
+ * or by an operator holding `QUALIFIER_ROLE`. A warning can be clicked through; this cannot be
+ * undone. Both routes refuse — the challenge route so no wallet prompt is ever spent on a proof
+ * that could not be recorded, the verify route because a link can be revoked in between and that
+ * is where the write happens.
+ *
+ * FOUR SENTENCES, FOUR LITERALS. `"unlinked"` is a fact about the address and `"unknown"` is a fact
+ * about us, and the two routes do not share words for either: a supplier told their wallet is not
+ * linked when the truth is that we could not check goes off to re-link a wallet that was linked all
+ * along, and nobody goes to look at our database.
+ */
+describe("an unlinked bidder address is refused rather than warned about", () => {
+  /**
+   * An address with no link at all, so neither route can vouch for it. All lowercase, which is
+   * checksum-valid in viem's eyes — the point of the refusal is that a wrong address can be
+   * perfectly well formed.
+   */
+  const STRANGER = "0x00000000000000000000000000000000000dec4f";
+
   const issue = async (bidder = A) => {
     const { challenge } = await routes();
-    return (await challenge(post({ tenderId: 7, bidder }))).json();
+    return challenge(post({ tenderId: 7, bidder }));
   };
 
   it("names a linked Safe as a contract, before any proof is made", async () => {
     // Lowercased in the row, checksummed in the request: one address.
     listMemberWallets.mockResolvedValue([link(A.toLowerCase(), "contract")]);
-    const issued = await issue();
+    const issued = await (await issue()).json();
     expect(issued.bidderAccountType).toBe("contract");
     expect(issued.challenge).toMatch(/^[0-9a-f]{64}$/);
   });
 
-  it("names an ordinary key as an eoa", async () => {
+  it("names a linked ordinary key as an eoa, and still issues a challenge for it", async () => {
+    // A linked EOA is warned about, not refused: it is the company's wallet, and the warning is
+    // that the seat binds to a personal key. Refusing it would be refusing a custody choice we
+    // only recommend against.
     listMemberWallets.mockResolvedValue([link(A, "eoa")]);
-    expect((await issue()).bidderAccountType).toBe("eoa");
-  });
-
-  it("says unlinked for an address this organisation has no live link for", async () => {
-    listMemberWallets.mockResolvedValue([link(B, "contract")]);
-    expect((await issue()).bidderAccountType).toBe("unlinked");
-  });
-
-  it("says unknown when the lookup fails, rather than claiming the address is ordinary", async () => {
-    listMemberWallets.mockRejectedValue(new Error("no connection"));
-    const issued = await issue();
-    expect(issued.bidderAccountType).toBe("unknown");
-    // A missing warning must not cost the supplier their challenge.
+    const issued = await (await issue()).json();
+    expect(issued.bidderAccountType).toBe("eoa");
     expect(issued.challenge).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("refuses to issue a challenge for an address this organisation has no live link for", async () => {
+    const refused = await issue(STRANGER);
+    expect(refused.status).toBe(400);
+    const body = await refused.json();
+    expect(body.ok).toBe(false);
+    expect(body.reason).toBe("bidder_not_linked");
+    expect(body.detail).toBe(
+      "that address is not one of your organisation's linked wallets, so no challenge was issued for it: a tender's seat is recorded against the address that claims it and can never be moved off it, so link the wallet you will bid from and ask again",
+    );
+    // Nothing to take to a wallet: the whole point of refusing here is that the prompt is not spent.
+    expect(body.challenge).toBeUndefined();
+    expect(body.bidderAccountType).toBeUndefined();
+  });
+
+  it("refuses a failed link lookup as ours, without telling the supplier their wallet is unlinked", async () => {
+    listMemberWallets.mockRejectedValue(new Error("no connection"));
+    const refused = await issue();
+    // 503, because a seat written for an address we could not check is as permanent as one written
+    // for a typo — but the fault is ours and the status says so.
+    expect(refused.status).toBe(503);
+    const body = await refused.json();
+    expect(body.reason).toBe("bidder_link_unchecked");
+    expect(body.detail).toBe(
+      "your organisation's wallet links could not be read, so no challenge was issued; this is not us saying that address is unlinked — we could not check at all — and it is ours to fix rather than yours",
+    );
+    expect(body.challenge).toBeUndefined();
+    // The two facts are not the same fact, and the sentence must not claim the stronger one.
+    expect(body.detail).not.toBe(
+      "that address is not one of your organisation's linked wallets, so no challenge was issued for it: a tender's seat is recorded against the address that claims it and can never be moved off it, so link the wallet you will bid from and ask again",
+    );
+    expect(body.detail).toMatch(/could not check/);
+  });
+
+  it("refuses at verify too, because a link can be revoked after the challenge was issued", async () => {
+    const { challenge, verify } = await routes();
+    // Linked when the challenge is asked for, gone by the time the proof arrives.
+    const issued = await (await challenge(post({ tenderId: 7, bidder: A }))).json();
+    expect(issued.challenge).toMatch(/^[0-9a-f]{64}$/);
+    listMemberWallets.mockResolvedValue([link(B, "contract")]);
+
+    const refused = await verify(
+      post({ tenderId: 7, bidder: A, challenge: issued.challenge, presentation: PRESENTATION }),
+    );
+    expect(refused.status).toBe(400);
+    const body = await refused.json();
+    expect(body.reason).toBe("bidder_not_linked");
+    expect(body.detail).toBe(
+      "that address is not a live wallet link of this organisation's, so this tender's seat was not claimed for it: a seat is written against one address and cannot be moved off it afterwards, which makes a wrong address unrecoverable; re-link the wallet you intend to bid from and prove again, since the challenge you answered has not been spent",
+    );
+    // Its own words, not the challenge route's, so a test of one cannot pass against the other.
+    expect(body.detail).not.toBe(
+      "that address is not one of your organisation's linked wallets, so no challenge was issued for it: a tender's seat is recorded against the address that claims it and can never be moved off it, so link the wallet you will bid from and ask again",
+    );
+    // Refused before anything irreversible: no node round trip, no verification — which is what
+    // spends the challenge — no binding row, and no agent call.
+    expect(nodeClient).not.toHaveBeenCalled();
+    expect(verifyQualificationPresentation).not.toHaveBeenCalled();
+    expect(bindCredentialToOrg).not.toHaveBeenCalled();
+    expect(await store.peek(issued.challenge)).toBeDefined();
+  });
+
+  it("refuses a failed lookup at verify as ours, and says the proof was not spent", async () => {
+    const { challenge, verify } = await routes();
+    const issued = await (await challenge(post({ tenderId: 7, bidder: A }))).json();
+    listMemberWallets.mockRejectedValue(new Error("no connection"));
+
+    const refused = await verify(
+      post({ tenderId: 7, bidder: A, challenge: issued.challenge, presentation: PRESENTATION }),
+    );
+    expect(refused.status).toBe(503);
+    const body = await refused.json();
+    expect(body.reason).toBe("bidder_link_unchecked");
+    expect(body.detail).toBe(
+      "this organisation's wallet links could not be read, so nothing was recorded for that address; we could not check whether it is linked rather than finding that it is not, and that is ours to fix — the proof you are holding was not used, so it can be presented again",
+    );
+    expect(body.detail).not.toBe(
+      "your organisation's wallet links could not be read, so no challenge was issued; this is not us saying that address is unlinked — we could not check at all — and it is ours to fix rather than yours",
+    );
+    expect(verifyQualificationPresentation).not.toHaveBeenCalled();
+    expect(await store.peek(issued.challenge)).toBeDefined();
   });
 });
 
@@ -473,6 +578,33 @@ describe("the sentence the screen shows for a refusal", () => {
     expect(refusalIn(await refused.json(), "the proof was refused")).toBe(
       "that credential has already taken this tender's bidding seat for a different organisation, so it cannot take one here as well",
     );
+  });
+
+  it("reads a body that is not JSON at all as nothing to show, rather than throwing", async () => {
+    /*
+     * The verify call needs the VALUE and not only the sentence — it reads `ok` and `qualification`
+     * out of a success — so it cannot go through `refusalFrom`, and it was calling
+     * `response.json()` unguarded. A 502 from a proxy in front of this app is HTML, so that turned
+     * an outage into "Unexpected token '<'" on the one screen a supplier reads.
+     */
+    const proxied = () =>
+      new Response("<html><body>502 Bad Gateway</body></html>", {
+        status: 502,
+        headers: { "content-type": "text/html" },
+      });
+    expect(await bodyOrNull(proxied())).toBeNull();
+    expect(refusalIn(await bodyOrNull(proxied()), "the proof was refused")).toBe(
+      "the proof was refused",
+    );
+    // An empty body is the same kind of nothing: a 204 or a dropped connection.
+    expect(await bodyOrNull(new Response("", { status: 503 }))).toBeNull();
+    // And a real refusal still arrives intact through the same reader.
+    expect(
+      refusalIn(
+        await bodyOrNull(new Response(JSON.stringify({ ok: false, detail: "no" }), { status: 400 })),
+        "fallback",
+      ),
+    ).toBe("no");
   });
 
   it("falls back only when there is nothing to show, and prefers a reason to a fallback", () => {

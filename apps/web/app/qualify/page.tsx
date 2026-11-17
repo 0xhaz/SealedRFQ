@@ -3,6 +3,7 @@ import { Header } from "@/components/site/Header";
 import { ProveQualification } from "@/components/site/ProveQualification";
 import {
   QUALIFICATION_DESCRIPTION,
+  SEAT_BELONGS_TO_COMPANY,
   proveAvailability,
   tenderFrom,
 } from "@/lib/v2/qualification";
@@ -78,8 +79,8 @@ export default async function QualifyPage({
                 <span className="mono-sm">/qualify?tender=3</span>.
               </div>
               <div className="note">
-                Binding the proof to a tender is what stops it being replayed against another one,
-                and it is why one credential can qualify one wallet per tender and no more.
+                Binding the proof to a tender is what stops it being replayed against another one.
+                It is also the unit the seat is counted in: {SEAT_BELONGS_TO_COMPANY}
               </div>
             </div>
           ) : gate.can ? (
@@ -141,6 +142,19 @@ export default async function QualifyPage({
               <b>4. The challenge is spent.</b> The proof is bound to it cryptographically, so it
               cannot be replayed under a different challenge, and the challenge itself works once,
               so it cannot be replayed under the same one.
+            </div>
+            {/*
+              Said on the public half of the page, because it changes what the act is rather than
+              how it works: whoever is deciding whether to prove is deciding on behalf of a company,
+              and a colleague may have decided already.
+            */}
+            <div className="note">
+              <b>5. The seat is the company's, and it stays where it lands.</b>{" "}
+              {SEAT_BELONGS_TO_COMPANY} If a colleague has already proved for this tender, the seat
+              is held by their wallet and cannot be moved to another address — by them, by you, or
+              by us — so bid it from the wallet that holds it. The address a seat is claimed for has
+              to be one of the company's linked wallets, which is what stops a mistyped address
+              taking a seat nobody can free.
             </div>
           </div>
 

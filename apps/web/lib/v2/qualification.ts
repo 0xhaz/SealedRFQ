@@ -107,6 +107,124 @@ export function proveAvailability(session: {
   return { can: true };
 }
 
+/**
+ * What this organisation's own wallet links say about the address a seat would be claimed for.
+ *
+ * The four answers are four different facts and `"unknown"` is not a worse `"unlinked"`: it means
+ * the lookup failed, so nothing is known about the address at all.
+ */
+export type BidderAccountType = "eoa" | "contract" | "unlinked" | "unknown";
+
+/**
+ * Whose seat this is, said on the screen that claims it.
+ *
+ * Unconditional, because it is true of every proof made here: the nullifier's subject is the
+ * organisation, so a company holds one seat per tender however many wallets its people hold.
+ */
+export const SEAT_BELONGS_TO_COMPANY =
+  "The seat this proof claims belongs to your company rather than to you: one seat on this tender, however many wallets your colleagues hold. Whichever of you proves first takes it.";
+
+/**
+ * THE WALLET WARNINGS, ONE SENTENCE EACH AND NO TWO OF THEM THE SAME.
+ *
+ * Distinct wording is not tidiness here. These are what a supplier reads at the moment they decide
+ * which address to spend an unrepeatable seat on, and a test that cannot tell two of them apart
+ * cannot tell whether the screen is saying the right one — a defect this plan has already had to
+ * fix twice in the routes. Each is asserted as a literal in `test/qualifyTender.test.ts`.
+ */
+export const SEAT_BINDS_TO_PERSONAL_WALLET =
+  "That address is a personal wallet of your company's rather than a company Safe. Prove with it and your company's one seat on this tender is held by that address for good: revoking the qualification does not free the seat, and nobody — not you, not an operator here — can move it to another address, because transferring a seat is not built. A company-owned Safe is the wallet to bid from, because the seat then outlives whoever holds the keys.";
+
+export const SEAT_BINDS_TO_COMPANY_SAFE =
+  "That address is one of your company's linked Safes, which is the wallet to bid from: the seat it takes is held by the company and not by one person's keys. It still binds for this tender and cannot be moved to another address afterwards, so prove with the Safe you mean to bid from.";
+
+export const SEAT_WALLET_NOT_LINKED =
+  "That address is not one of your company's linked wallets, so no proof will be made for it. This is refused rather than warned about, because a seat taken by a mistyped address can never be freed: link the wallet you mean to bid from, then prove with it.";
+
+export const SEAT_LINK_NOT_CHECKED =
+  "Your company's wallet links could not be read just now, so the proof cannot be made for that address. That is not us saying the address is unlinked — we could not check — and it is ours to fix rather than yours.";
+
+export const SEAT_TAKEN_BY_A_COLLEAGUE =
+  "The seat is your company's and a colleague's wallet is already holding it. It cannot be moved to this address, by you or by us: moving a seat between wallets is not built yet, so bid this tender from the wallet that holds the seat.";
+
+export type SeatWarning = {
+  because:
+    | "personal-wallet"
+    | "company-safe"
+    | "wallet-not-linked"
+    | "link-not-checked"
+    | "seat-taken";
+  /** `warn` is the panel's red-edged note; `company-safe` is a confirmation and reads as a note. */
+  tone: "warn" | "note";
+  /** The bold opening line. Here rather than in the JSX, for the same reason `say` is. */
+  heading: string;
+  say: string;
+};
+
+/**
+ * Which sentence the prove panel shows about the wallet, given what the server said about it.
+ *
+ * A FUNCTION RATHER THAN A CHAIN OF TERNARIES IN THE COMPONENT, because this suite has no jsdom and
+ * no React Testing Library: a component cannot be rendered in a test, so a copy decision left in
+ * JSX is a decision nothing checks. Here it is five branches with five literal assertions, the way
+ * `packDocumentFromForm` is tested rather than the form, and the component keeps only the call.
+ *
+ * A TAKEN SEAT WINS over everything the wallet is. Once a colleague holds the seat, whether this
+ * address is a Safe or a personal key changes nothing the reader can do about it, and advice about
+ * which wallet to prove with would read as though proving again were the answer.
+ *
+ * `undefined` is "we have not asked yet" and says nothing: before the challenge call there is no
+ * fact about the address, and inventing a reassurance there would be the one lie on the page.
+ */
+export function seatWarningFor(input: {
+  accountType?: BidderAccountType | null;
+  recorded?: { status: string; reason?: string } | null;
+}): SeatWarning | null {
+  if (input.recorded?.status === "not-recorded" && input.recorded.reason === "nullifier-used") {
+    return {
+      because: "seat-taken",
+      tone: "warn",
+      heading: "This tender's seat is already taken.",
+      say: SEAT_TAKEN_BY_A_COLLEAGUE,
+    };
+  }
+  switch (input.accountType) {
+    case "eoa":
+      return {
+        because: "personal-wallet",
+        tone: "warn",
+        heading: "That is a personal wallet, and the seat will not come off it.",
+        say: SEAT_BINDS_TO_PERSONAL_WALLET,
+      };
+    case "contract":
+      return {
+        because: "company-safe",
+        tone: "note",
+        heading: "Bidding from a company Safe.",
+        say: SEAT_BINDS_TO_COMPANY_SAFE,
+      };
+    // Both routes refuse these two before a proof is made, so neither should reach the screen as a
+    // state. They are answered anyway: if a route ever stops refusing, the screen says something
+    // that fails closed instead of going silent about an address nobody checked.
+    case "unlinked":
+      return {
+        because: "wallet-not-linked",
+        tone: "warn",
+        heading: "That address is not one of your company's.",
+        say: SEAT_WALLET_NOT_LINKED,
+      };
+    case "unknown":
+      return {
+        because: "link-not-checked",
+        tone: "warn",
+        heading: "We could not check that address.",
+        say: SEAT_LINK_NOT_CHECKED,
+      };
+    default:
+      return null;
+  }
+}
+
 export function tenderFrom(value: string | string[] | undefined): number | null {
   const raw = Array.isArray(value) ? value[0] : value;
   if (raw === undefined) return null;
