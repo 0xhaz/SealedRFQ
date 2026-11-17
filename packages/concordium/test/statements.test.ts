@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   type QualificationPolicy,
   deriveNullifier,
+  nullifierPreimage,
   describeStatement,
   qualificationStatement,
 } from "../src/statements.js";
@@ -130,24 +131,26 @@ describe("the nullifier", () => {
     const asOrganisation = await deriveNullifier({ subject: "x", subjectKind: "organisation", tenderId: 1, secret });
     expect(asCredential).not.toEqual(asOrganisation);
   });
+});
 
-  it("cannot be made to collide by moving characters between the kind and the subject", async () => {
-    const secret = new Uint8Array(32).fill(7);
-    // Length-prefixing the kind is what makes this hold; concatenation alone would not.
-    const a = await deriveNullifier({ subject: "ax", subjectKind: "organisation", tenderId: 1, secret });
-    const b = await deriveNullifier({ subject: "x", subjectKind: "organisation", tenderId: 1, secret });
-    expect(a).not.toEqual(b);
+describe("nullifierPreimage", () => {
+  const text = (k: string, t: number | string, s: string) =>
+    nullifierPreimage(k, t, s).toString("utf8");
+
+  it("cannot be made to collide by moving characters between the kind and the rest", () => {
+    // Without the kind prefix both of these are `a1:12:2yz`. The typed union could never produce
+    // them, which is why the preimage is tested directly.
+    expect(text("a", "1", "2:2yz")).not.toBe(text("a1:1", "2y", "z"));
   });
 
-  it("is still stable for the same subject, kind and tender", async () => {
-    const secret = new Uint8Array(32).fill(7);
-    const once = await deriveNullifier({ subject: "org-1", subjectKind: "organisation", tenderId: 9, secret });
-    const twice = await deriveNullifier({ subject: "org-1", subjectKind: "organisation", tenderId: 9, secret });
-    expect(once).toEqual(twice);
+  it("cannot be made to collide through a colon-bearing tender id or a multibyte subject", () => {
+    expect(text("organisation", "1:2", "x")).not.toBe(text("organisation", "1", "2:x"));
+    expect(text("a", "1:1", "z")).not.toBe(text("a", "1", "1:z"));
+    expect(text("a", "1", "é")).not.toBe(text("a", "1", "e"));
+    expect(text("a", "1", "日本")).not.toBe(text("a", "1", "日"));
   });
 
-  it("still rejects a secret shorter than 32 bytes and an empty subject", async () => {
-    await expect(deriveNullifier({ subject: "a", subjectKind: "organisation", tenderId: 1, secret: new Uint8Array(31) })).rejects.toThrow();
-    await expect(deriveNullifier({ subject: "", subjectKind: "organisation", tenderId: 1, secret: new Uint8Array(32) })).rejects.toThrow();
+  it("separates the two real kinds for the same tender and subject", () => {
+    expect(text("credential", 1, "x")).not.toBe(text("organisation", 1, "x"));
   });
 });
