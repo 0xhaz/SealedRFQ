@@ -2,15 +2,20 @@ import pg from "pg";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 
 /**
- * One credential backs one organisation's seat.
+ * One credential backs one organisation's seat on one tender.
  *
  * The organisation is the subject of the qualification nullifier, so a company gets one bidding
- * seat per tender however many wallets its people hold. `qualification_subjects` (0034) closes the
- * mirror-image hole: one credential walking into two organisations and taking a seat in each, which
- * is one person bidding twice under two company names.
+ * seat per tender however many wallets its people hold. `qualification_subjects` (0034, rescoped by
+ * 0035) closes the mirror-image hole: one credential walking into two organisations and taking a
+ * seat in each on the same tender, which is one person bidding twice under two company names.
+ *
+ * PER TENDER, AND BOTH HALVES OF THAT ARE TESTED, because the pair is the rule. The same credential
+ * on the same tender under a second organisation collides; on a *different* tender it does not,
+ * which is a person changing employer and is not fraud. A test file that only had the first half
+ * would pass against the single-column key 0035 replaced.
  *
  * WHAT IS BEING TESTED IS THE DATABASE AND NOT THIS REPOSITORY'S CODE, as in `tenancy.test.ts`.
- * The rule is a primary key plus two policies; a mock would pass with all three deleted.
+ * The rule is a composite primary key plus two policies; a mock would pass with all three deleted.
  *
  * SEEDING AND EVERY NEGATIVE ASSERTION ABOUT A ROW GO THROUGH THE PRIVILEGED POOL, for the reason
  * `participation.test.ts`, `packs.test.ts` and `publicPack.test.ts` all give: asserting "it was not
@@ -28,12 +33,14 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
  *
  * THREE REFUSALS THAT MUST NOT BE CONFLATED, and keeping them apart is most of this file:
  *
- *   conflict   another organisation already holds this credential. Not an error: `{ conflict: true }`,
- *              and it says nothing about who holds it.
+ *   conflict   another organisation already holds this credential's seat on this tender. Not an
+ *              error: `{ conflict: true }`, and it says nothing about who holds it.
  *   42501      the row names an organisation that is not the acting one. A forgery, reachable only
  *              with raw SQL, because the accessor takes one organisation and uses it for both.
- *   23514      the digest is not 64 lowercase hex characters. The column's domain, visible only to
- *              the privileged pool for the reason that test states.
+ *   23514      the digest is not 64 lowercase hex characters, or the tender id is not a uint256.
+ *              Two separate constraints, told apart by name — the digest's is visible only to the
+ *              privileged pool, for the reason that test states, and the tender's is reachable
+ *              through the accessor on purpose.
  */
 
 const admin = new pg.Pool({
@@ -65,13 +72,31 @@ const ORG_B = "aaaaaaaa-0000-0000-0000-000000000002";
 const DIGEST = "a".repeat(64);
 const OTHER_DIGEST = `${"b".repeat(63)}7`;
 
+/** Two tenders, because the key's second half is only visible when there is more than one. */
+const TENDER = 7n;
+const LATER_TENDER = 8n;
+/**
+ * A tender id past 2^63, which is the value a `bigint` column would have silently mangled. Held as
+ * a `bigint` on this side for the same reason `chainTenders.ts` does: a JavaScript `number` cannot
+ * carry it either.
+ */
+const HUGE_TENDER = 2n ** 200n + 12345n;
+
 /** Every binding, read with privilege, so an invisible row can be shown to exist and be whose. */
 const bindings = async () => {
   const { rows } = await admin.query(
-    "SELECT credential_digest, organization_id FROM qualification_subjects ORDER BY credential_digest",
+    `SELECT credential_digest, organization_id, tender_id::text AS tender_id
+       FROM qualification_subjects ORDER BY credential_digest, tender_id`,
   );
-  return rows as { credential_digest: string; organization_id: string }[];
+  return rows as { credential_digest: string; organization_id: string; tender_id: string }[];
 };
+
+/** One binding as the privileged reader sees it, for the assertions that name a single row. */
+const bound = (orgId: string, tenderId: bigint, digest = DIGEST) => ({
+  credential_digest: digest,
+  organization_id: orgId,
+  tender_id: tenderId.toString(),
+});
 
 beforeEach(async () => {
   if (!reachable) return;
@@ -115,19 +140,44 @@ afterAll(async () => {
 });
 
 withDb("binding a credential", () => {
-  it("binds a credential to one organisation and refuses a second", async () => {
-    expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST)).toBe("bound");
+  it("binds a credential to one organisation and refuses a second on the same tender", async () => {
+    expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST, TENDER)).toBe("bound");
     // The row Bob is about to collide with, and whose it is. Without this read the refusal below
     // would also pass against an empty table.
-    expect(await bindings()).toEqual([{ credential_digest: DIGEST, organization_id: ORG_A }]);
+    expect(await bindings()).toEqual([bound(ORG_A, TENDER)]);
 
-    expect(await bindCredentialToOrg(BOB, ORG_B, DIGEST)).toEqual({ conflict: true });
+    expect(await bindCredentialToOrg(BOB, ORG_B, DIGEST, TENDER)).toEqual({ conflict: true });
     // Still Alpha's, and still one row: a conflict writes nothing and overwrites nothing.
-    expect(await bindings()).toEqual([{ credential_digest: DIGEST, organization_id: ORG_A }]);
+    expect(await bindings()).toEqual([bound(ORG_A, TENDER)]);
   });
 
   /**
-   * A second proof from the same organisation is not an error.
+   * THE TEST THAT PROVES 0035, and the reason the key has two columns.
+   *
+   * A person who changes employer is not committing fraud. Under 0034's single-column key this call
+   * returned a conflict and the new company could never qualify at all, with no surface able to
+   * release the old binding — so the one state the schema made unreachable was an ordinary career
+   * move. The fraud worth refusing is two companies taking one seat on ONE competition, which is
+   * the test above; this is the same credential on the *next* competition, under a new employer,
+   * and it must succeed.
+   *
+   * It is also the test that fails if somebody "tidies" the key back to `(credential_digest)`.
+   */
+  it("lets the same credential back a different organisation on a different tender, because changing employer is not fraud", async () => {
+    expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST, TENDER)).toBe("bound");
+    expect(await bindCredentialToOrg(BOB, ORG_B, DIGEST, LATER_TENDER)).toBe("bound");
+    expect(await bindings()).toEqual([bound(ORG_A, TENDER), bound(ORG_B, LATER_TENDER)]);
+  });
+
+  /** And the ordinary case of the same: the same company qualifying again on the next tender. */
+  it("lets the same credential back the same organisation on a different tender", async () => {
+    expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST, TENDER)).toBe("bound");
+    expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST, LATER_TENDER)).toBe("bound");
+    expect(await bindings()).toEqual([bound(ORG_A, TENDER), bound(ORG_A, LATER_TENDER)]);
+  });
+
+  /**
+   * A second proof from the same organisation on the same tender is not an error.
    *
    * The same company qualifying a second wallet, or the same person clicking twice on a slow
    * connection, must not be told its credential belongs to somebody else — which is what the
@@ -136,21 +186,38 @@ withDb("binding a credential", () => {
    * everything.
    */
   it("is idempotent for the same organisation presenting the same credential", async () => {
-    expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST)).toBe("bound");
-    expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST)).toBe("already-bound-here");
+    expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST, TENDER)).toBe("bound");
+    expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST, TENDER)).toBe("already-bound-here");
     // A different member of the same organisation, because the binding is the company's and not
     // the person's — the whole point of the change this table serves.
-    expect(await bindCredentialToOrg(ALICE_2, ORG_A, DIGEST)).toBe("already-bound-here");
-    expect(await bindings()).toEqual([{ credential_digest: DIGEST, organization_id: ORG_A }]);
+    expect(await bindCredentialToOrg(ALICE_2, ORG_A, DIGEST, TENDER)).toBe("already-bound-here");
+    expect(await bindings()).toEqual([bound(ORG_A, TENDER)]);
   });
 
   it("lets one organisation hold two credentials, and two organisations hold one each", async () => {
     // Nothing here is one-per-organisation: a company may link several wallets, and the seat per
     // tender is enforced on chain by the nullifier rather than by this table.
-    expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST)).toBe("bound");
-    expect(await bindCredentialToOrg(ALICE, ORG_A, OTHER_DIGEST)).toBe("bound");
-    expect(await bindCredentialToOrg(BOB, ORG_B, "c".repeat(64))).toBe("bound");
+    expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST, TENDER)).toBe("bound");
+    expect(await bindCredentialToOrg(ALICE, ORG_A, OTHER_DIGEST, TENDER)).toBe("bound");
+    expect(await bindCredentialToOrg(BOB, ORG_B, "c".repeat(64), TENDER)).toBe("bound");
     expect(await bindings()).toHaveLength(3);
+  });
+
+  /**
+   * A uint256 tender id, stored and read back exactly.
+   *
+   * `numeric` and not `bigint`, copying `chain_tenders.rfq_id` and its reason: "an id above 2^63
+   * stored in a bigint either errors or points at a different tender". Pointing at a different
+   * tender is the failure that matters here, because the tender is half of the key that decides
+   * whether a seat is taken — a mangled id would check the wrong competition. Read back through the
+   * privileged pool as text, so nothing on this side rounds it either.
+   */
+  it("carries a tender id above 2^63 without mangling it", async () => {
+    expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST, HUGE_TENDER)).toBe("bound");
+    expect(await bindings()).toEqual([bound(ORG_A, HUGE_TENDER)]);
+    // And it is still the key: the same huge id collides, while one that differs by 1 does not.
+    expect(await bindCredentialToOrg(BOB, ORG_B, DIGEST, HUGE_TENDER)).toEqual({ conflict: true });
+    expect(await bindCredentialToOrg(BOB, ORG_B, DIGEST, HUGE_TENDER + 1n)).toBe("bound");
   });
 });
 
@@ -164,36 +231,26 @@ withDb("what the binding refuses", () => {
    * not the asker's business.
    */
   it("does not let one organisation read another's binding", async () => {
-    await bindCredentialToOrg(ALICE, ORG_A, DIGEST);
+    await bindCredentialToOrg(ALICE, ORG_A, DIGEST, TENDER);
     // The row exists. Asserted with privilege first, so the empty reads below mean "hidden" and
     // cannot mean "absent" — which is the only way this test can fail honestly.
-    expect(await bindings()).toEqual([{ credential_digest: DIGEST, organization_id: ORG_A }]);
+    expect(await bindings()).toEqual([bound(ORG_A, TENDER)]);
 
+    const byKey = (q: pg.PoolClient) =>
+      q.query(
+        "SELECT organization_id FROM qualification_subjects WHERE credential_digest = $1 AND tender_id = $2",
+        [DIGEST, TENDER.toString()],
+      );
     const seen = await withTenant(BOB, ORG_B, async (q) => ({
       // By primary key, because the attack is a caller who already holds the digest — it computed
       // the same one from the same credential — rather than somebody listing the table.
-      byKey: (
-        await q.query(
-          "SELECT organization_id FROM qualification_subjects WHERE credential_digest = $1",
-          [DIGEST],
-        )
-      ).rows,
+      byKey: (await byKey(q)).rows,
       all: (await q.query("SELECT credential_digest FROM qualification_subjects")).rows,
     }));
     expect(seen).toEqual({ byKey: [], all: [] });
 
     // And the organisation that does hold it still sees it, so the policy is not simply off.
-    const mine = await withTenant(
-      ALICE,
-      ORG_A,
-      async (q) =>
-        (
-          await q.query(
-            "SELECT organization_id FROM qualification_subjects WHERE credential_digest = $1",
-            [DIGEST],
-          )
-        ).rows,
-    );
+    const mine = await withTenant(ALICE, ORG_A, async (q) => (await byKey(q)).rows);
     expect(mine).toEqual([{ organization_id: ORG_A }]);
   });
 
@@ -212,8 +269,9 @@ withDb("what the binding refuses", () => {
   it("refuses a binding filed under another organisation's name", async () => {
     const refusal = await withTenant(ALICE, ORG_A, (q) =>
       q.query(
-        "INSERT INTO qualification_subjects (credential_digest, organization_id) VALUES ($1, $2)",
-        [DIGEST, ORG_B],
+        `INSERT INTO qualification_subjects (credential_digest, organization_id, tender_id)
+         VALUES ($1, $2, $3)`,
+        [DIGEST, ORG_B, TENDER.toString()],
       ),
     ).then(
       () => null,
@@ -233,23 +291,23 @@ withDb("what the binding refuses", () => {
    * "quietly succeeded" and "was refused" are the two outcomes a caller must not confuse, so the
    * behaviour is pinned here rather than inferred from the manual.
    */
-  it("refuses that forgery too when the digest is already bound elsewhere", async () => {
-    await bindCredentialToOrg(BOB, ORG_B, DIGEST);
+  it("refuses that forgery too when the seat is already taken elsewhere", async () => {
+    await bindCredentialToOrg(BOB, ORG_B, DIGEST, TENDER);
     await expect(
       withTenant(ALICE, ORG_A, (q) =>
         q.query(
-          `INSERT INTO qualification_subjects (credential_digest, organization_id)
-           VALUES ($1, $2) ON CONFLICT (credential_digest) DO NOTHING`,
-          [DIGEST, ORG_B],
+          `INSERT INTO qualification_subjects (credential_digest, organization_id, tender_id)
+           VALUES ($1, $2, $3) ON CONFLICT (credential_digest, tender_id) DO NOTHING`,
+          [DIGEST, ORG_B, TENDER.toString()],
         ),
       ),
     ).rejects.toMatchObject({ code: "42501" });
-    expect(await bindings()).toEqual([{ credential_digest: DIGEST, organization_id: ORG_B }]);
+    expect(await bindings()).toEqual([bound(ORG_B, TENDER)]);
   });
 
   /** A user acting for an organisation it is not in has no active organisation, so no seat to take. */
   it("refuses a user who is not a member of the organisation it names", async () => {
-    await expect(bindCredentialToOrg(BOB, ORG_A, DIGEST)).rejects.toThrow(
+    await expect(bindCredentialToOrg(BOB, ORG_A, DIGEST, TENDER)).rejects.toThrow(
       QualificationBindingError,
     );
     expect(await bindings()).toEqual([]);
@@ -265,15 +323,69 @@ withDb("what the binding refuses", () => {
       ` ${"a".repeat(63)}`,
       `0x${"a".repeat(62)}`,
     ]) {
-      await expect(bindCredentialToOrg(ALICE, ORG_A, bad)).rejects.toThrow(
+      await expect(bindCredentialToOrg(ALICE, ORG_A, bad, TENDER)).rejects.toThrow(
         QualificationBindingError,
       );
     }
     // Reachable from untyped JavaScript, where a regex test on a non-string coerces rather than
     // refuses — the same `typeof` guard `participation.ts` carries and for the same reason.
     for (const bad of [undefined, null, 42, {}]) {
-      await expect(bindCredentialToOrg(ALICE, ORG_A, bad as unknown as string)).rejects.toThrow(
-        QualificationBindingError,
+      await expect(
+        bindCredentialToOrg(ALICE, ORG_A, bad as unknown as string, TENDER),
+      ).rejects.toThrow(QualificationBindingError);
+    }
+    expect(await bindings()).toEqual([]);
+  });
+
+  /**
+   * The one rule this module holds that the database cannot, which is why it is tested here and
+   * not through a constraint.
+   *
+   * A `number` past `Number.MAX_SAFE_INTEGER` has already lost precision before it arrives: it is
+   * a whole, non-negative, in-range integer, so it satisfies 0035's CHECK and binds the credential
+   * to a tender that was never asked about — the wrong competition's seat, with no error anywhere.
+   * Only the type the caller used can reveal that, so `tenderParam` refuses it and points at
+   * `bigint`. The ids below are each one more than `MAX_SAFE_INTEGER`, where `2^53 + 1 === 2^53` is
+   * already true of the literal.
+   */
+  it("refuses a tender id that arrives as a number too large to be exact", async () => {
+    for (const bad of [2 ** 53 + 1, 2 ** 70, Number.MAX_VALUE]) {
+      await expect(bindCredentialToOrg(ALICE, ORG_A, DIGEST, bad)).rejects.toThrow(
+        /not a tender id/,
+      );
+    }
+    // The same value as a bigint is accepted, because it is exact.
+    expect(await bindCredentialToOrg(ALICE, ORG_A, DIGEST, 2n ** 70n)).toBe("bound");
+    expect(await bindings()).toEqual([bound(ORG_A, 2n ** 70n)]);
+  });
+
+  it("refuses a tender id that is not an integer, or not a number at all", async () => {
+    for (const bad of [1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(bindCredentialToOrg(ALICE, ORG_A, DIGEST, bad)).rejects.toThrow(
+        /not a tender id/,
+      );
+    }
+    // Reachable from untyped JavaScript, as with the digest above.
+    for (const bad of [undefined, null, "7", {}]) {
+      await expect(
+        bindCredentialToOrg(ALICE, ORG_A, DIGEST, bad as unknown as number),
+      ).rejects.toThrow(/not a tender id/);
+    }
+    expect(await bindings()).toEqual([]);
+  });
+
+  /**
+   * And the column's own bounds, reached THROUGH the accessor on purpose.
+   *
+   * This is the opposite arrangement from the digest below, and the difference is deliberate: the
+   * guard in `tenderParam` does not restate "non-negative, whole, within a uint256", so those stay
+   * the constraint's rules and the refusal below is the constraint speaking. Delete 0035's CHECK and
+   * this test goes red — which is what makes it a test of the CHECK rather than of a guard.
+   */
+  it("refuses a negative tender id, and one above a uint256, from the constraint itself", async () => {
+    for (const bad of [-1n, -(2n ** 64n), 2n ** 256n]) {
+      await expect(bindCredentialToOrg(ALICE, ORG_A, DIGEST, bad)).rejects.toThrow(
+        /not a tender id/,
       );
     }
     expect(await bindings()).toEqual([]);
@@ -291,8 +403,9 @@ withDb("what the binding refuses", () => {
   it("has a CHECK on the digest, and not only a guard in the accessor", async () => {
     await expect(
       admin.query(
-        "INSERT INTO qualification_subjects (credential_digest, organization_id) VALUES ($1, $2)",
-        ["not-a-digest", ORG_A],
+        `INSERT INTO qualification_subjects (credential_digest, organization_id, tender_id)
+         VALUES ($1, $2, $3)`,
+        ["not-a-digest", ORG_A, TENDER.toString()],
       ),
     ).rejects.toThrow(/qualification_subjects_digest_is_sha256_hex/);
     expect(await bindings()).toEqual([]);
@@ -311,7 +424,7 @@ withDb("what the table refuses to anybody", () => {
    * raised — so the grant is what makes them errors, and an error is what a caller can notice.
    */
   it("gives the application no way to move or remove a binding", async () => {
-    await bindCredentialToOrg(ALICE, ORG_A, DIGEST);
+    await bindCredentialToOrg(ALICE, ORG_A, DIGEST, TENDER);
     await expect(
       withTenant(ALICE, ORG_A, (q) =>
         q.query("UPDATE qualification_subjects SET organization_id = $1", [ORG_A]),
@@ -320,7 +433,7 @@ withDb("what the table refuses to anybody", () => {
     await expect(
       withTenant(ALICE, ORG_A, (q) => q.query("DELETE FROM qualification_subjects")),
     ).rejects.toMatchObject({ code: "42501" });
-    expect(await bindings()).toEqual([{ credential_digest: DIGEST, organization_id: ORG_A }]);
+    expect(await bindings()).toEqual([bound(ORG_A, TENDER)]);
   });
 
   /**
@@ -331,12 +444,112 @@ withDb("what the table refuses to anybody", () => {
     await expect(
       withTenant(ALICE, ORG_A, (q) =>
         q.query(
-          `INSERT INTO qualification_subjects (credential_digest, organization_id, bound_at)
-           VALUES ($1, $2, now() - interval '1 year')`,
-          [DIGEST, ORG_A],
+          `INSERT INTO qualification_subjects (credential_digest, organization_id, tender_id, bound_at)
+           VALUES ($1, $2, $3, now() - interval '1 year')`,
+          [DIGEST, ORG_A, TENDER.toString()],
         ),
       ),
     ).rejects.toMatchObject({ code: "42501" });
     expect(await bindings()).toEqual([]);
+  });
+});
+
+/**
+ * The schema the answers above are *derived from*, asserted over the catalog.
+ *
+ * WHY THIS BLOCK EXISTS, and what it does and does not prove, because a catalog assertion is easy
+ * to mistake for a behavioural one.
+ *
+ * `bindCredentialToOrg` tells "already bound here" from "another organisation holds this" by
+ * whether the row is VISIBLE. That makes the read policy's narrowness the load-bearing part of an
+ * answer the caller acts on, and the failure mode is silent in the worst direction: widen that
+ * policy and a credential held by a rival is reported as this organisation's own, so the second
+ * company is handed the seat with no error anywhere. That was demonstrated by mutation —
+ * `ALTER POLICY qualification_subjects_own_binding ON qualification_subjects USING (true)` makes
+ * exactly two tests above go red — and the demonstration is in this task's report, because a test
+ * cannot both perform that mutation and be trusted to restore it.
+ *
+ * What stands here instead is a tripwire over the catalog: it fails the day somebody widens the
+ * policy, drops RLS, or narrows the key back to one column, and it names the reason in the failure.
+ * It proves the *precondition* and not the behaviour; the behaviour is proved by the tests above,
+ * which need both. The house has precedent for reading rules out of the catalog rather than
+ * restating them — `searchPathPinning.test.ts` over `pg_proc`, `directoryProfile.test.ts` over
+ * `information_schema` — and the reason is the same: a rule asserted where it is defined cannot
+ * drift from the definition.
+ */
+withDb("the schema these answers depend on", () => {
+  it("keeps the read policy narrow, because the policy is the oracle", async () => {
+    const { rows } = await admin.query(
+      `SELECT polname, polcmd,
+              pg_get_expr(polqual, polrelid) AS using_expr,
+              pg_get_expr(polwithcheck, polrelid) AS check_expr
+         FROM pg_policy WHERE polrelid = 'qualification_subjects'::regclass
+        ORDER BY polname`,
+    );
+    expect(rows).toEqual([
+      {
+        polname: "qualification_subjects_binds_own",
+        polcmd: "a",
+        using_expr: null,
+        check_expr: "(organization_id = app.active_org())",
+      },
+      {
+        polname: "qualification_subjects_own_binding",
+        polcmd: "r",
+        using_expr: "(organization_id = app.active_org())",
+        check_expr: null,
+      },
+    ]);
+  });
+
+  /**
+   * A table carrying policies with row-level security switched off is the defect this repository
+   * guards against hardest, and it raises no error anywhere: every policy still exists and every
+   * tenant sees every other tenant's rows. `assertNotPrivileged` covers the connection; this covers
+   * the table.
+   */
+  it("has row-level security enabled, not merely policies written", async () => {
+    const { rows } = await admin.query(
+      "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = 'qualification_subjects'::regclass",
+    );
+    expect(rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: false });
+  });
+
+  /**
+   * The key is BOTH columns, and the failure message should say why so that nobody re-tidies it.
+   * A single-column key makes a job change unrepresentable for ever with no surface able to release
+   * it, and adds no protection against the fraud — see 0035.
+   */
+  it("keys a binding on the credential and the tender together", async () => {
+    const { rows } = await admin.query(
+      `SELECT conname, pg_get_constraintdef(oid) AS def
+         FROM pg_constraint WHERE conrelid = 'qualification_subjects'::regclass AND contype = 'p'`,
+    );
+    expect(rows).toEqual([
+      {
+        conname: "qualification_subjects_pkey",
+        def: "PRIMARY KEY (credential_digest, tender_id)",
+      },
+    ]);
+  });
+
+  /**
+   * The grants, which are half of "a binding is a fact": no UPDATE and no DELETE for the
+   * application role, and `bound_at` readable but not insertable. Asserted here as well as
+   * behaviourally above, because the behavioural tests would also pass if the whole table were
+   * unreachable, and because 0035 had to grant its new column explicitly — column-level grants do
+   * not extend to a column added later, and forgetting that is a silent, confusing failure.
+   */
+  it("grants the application exactly the columns it may read and write", async () => {
+    const { rows } = await admin.query(
+      `SELECT privilege_type, string_agg(column_name, ', ' ORDER BY column_name) AS cols
+         FROM information_schema.column_privileges
+        WHERE table_name = 'qualification_subjects' AND grantee = 'sealedrfq_app'
+        GROUP BY privilege_type ORDER BY privilege_type`,
+    );
+    expect(rows).toEqual([
+      { privilege_type: "INSERT", cols: "credential_digest, organization_id, tender_id" },
+      { privilege_type: "SELECT", cols: "bound_at, credential_digest, organization_id, tender_id" },
+    ]);
   });
 });
