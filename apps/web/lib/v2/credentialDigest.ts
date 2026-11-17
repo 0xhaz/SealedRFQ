@@ -2,6 +2,12 @@ import { createHmac } from "node:crypto";
 
 const MIN_SECRET_BYTES = 32;
 
+// Part of a stored data format: digests already in qualification_subjects were made with this tag.
+// The preimage is tag then DID with no length prefix, which is unambiguous only while there is one
+// fixed tag and one variable field. If a second tag is ever added under this key, the tags must be
+// equal-length or length-prefixed.
+const TAG = "binding:v1";
+
 /**
  * Decoded the same way as the agent's QUALIFICATION_NULLIFIER_SECRET
  * (apps/agent/src/modules/qualifier/qualifier.service.ts): hex when it looks like hex, so
@@ -14,7 +20,10 @@ function bindingSecret(): Buffer {
   const key = /^(0x)?[0-9a-fA-F]{64,}$/.test(s)
     ? Buffer.from(s.replace(/^0x/, ""), "hex")
     : Buffer.from(s, "utf8");
-  // The floor is on the decoded bytes, not on the characters of the variable.
+  // The floor is on the decoded bytes, not on the characters of the variable. What is checked is
+  // LENGTH, not entropy: "x".repeat(32) passes, and keeping the value random is the operator's
+  // job. A hex-looking value shorter than 64 characters is read as utf-8, so its entropy is a
+  // quarter of its byte count (32 hex characters is 32 bytes but only 128 bits).
   if (key.length < MIN_SECRET_BYTES) {
     throw new Error(`QUALIFICATION_BINDING_SECRET must decode to at least ${MIN_SECRET_BYTES} bytes`);
   }
@@ -28,5 +37,5 @@ function bindingSecret(): Buffer {
  * that needs it, not the import.
  */
 export function credentialDigest(did: string): string {
-  return createHmac("sha256", bindingSecret()).update("binding:v1").update(did).digest("hex");
+  return createHmac("sha256", bindingSecret()).update(TAG).update(did).digest("hex");
 }

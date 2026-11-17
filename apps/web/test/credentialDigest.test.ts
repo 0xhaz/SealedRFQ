@@ -38,8 +38,16 @@ describe("credentialDigest", () => {
     expect(same).toBeLessThan(20); // unrelated hex agrees in ~4 of 64 places; a prefix-keeping bug agrees in most
   });
 
-  it("differs from its input", () => {
-    expect(credentialDigest(DID)).not.toBe(DID);
+  // A fixed vector, written out as a literal and compared against nothing derived. This digest is
+  // a stored data format: rows in qualification_subjects were made this way, and changing the tag,
+  // the preimage order or the hash orphans them, silently disabling the one-seat-per-credential
+  // rule. So this test is deliberately immune to being "updated to match". If it goes red, the fix
+  // is to revert the change, not to paste a new value. The secret and DID are obviously fake.
+  it("matches the known-answer vector", () => {
+    process.env.QUALIFICATION_BINDING_SECRET = "fake-test-secret-do-not-use-0123456789";
+    expect(credentialDigest("did:ccd:testnet:cred:fake0000")).toBe(
+      "526a612f02383e6bb8c405f6a966c56e64624a4de6cb47a389b0f65461d7dd9b",
+    );
   });
 
   it("depends on the secret", () => {
