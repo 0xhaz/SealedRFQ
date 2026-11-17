@@ -37,7 +37,9 @@ import { orgLiveWalletKind } from "@sealedrfq/db";
  * action passes `chainNamespace: "eip155"` and `CHAIN_ID` (`app/app/[org]/settings/wallets/
  * actions.ts`), and the seat is claimed on that same chain. Asking about a different chain would be
  * asking about a wallet this build does not bid from — a Safe is a per-chain deployment, so the
- * same address on another chain is not the same account.
+ * same address on another chain is not the same account. The chain pair is therefore part of the
+ * question and not context: changing `NEXT_PUBLIC_ARC_CHAIN_ID` makes every wallet linked under the
+ * old id stop answering here, so both routes would refuse a Safe that is still linked.
  *
  * Address casing is left to the database. 0036 folds an `eip155` address before comparing, because
  * checksum casing is a typo guard rather than an identity, and does NOT fold other namespaces,

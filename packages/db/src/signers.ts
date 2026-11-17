@@ -69,6 +69,31 @@ export async function issueWalletChallenge(
 /**
  * Live links of the organisation's members. An administrator sees colleagues' links through the
  * policy in 0016; anyone else sees only their own, so this is not a way to list wallets.
+ *
+ * ⚠ DO NOT BUILD A GUARD ON THIS. It answers "which live links may I see?", never "does this
+ * organisation hold a live link for X?", and the gap between those two questions is not visible in
+ * the SQL below — there is no organisation filter in it at all, and the scoping is entirely the two
+ * permissive policies on `wallet_links` (0016), which OR together to `user_id =
+ * app.current_user_id()` for anybody who is not an administrator. So for most callers this returns
+ * the asker's OWN links and nothing else, and a guard that reads the absence of an address here as
+ * "nobody at this company has linked it" is wrong for every non-administrator at the company.
+ *
+ * THAT IS NOT HYPOTHETICAL — IT SHIPPED ON THIS BRANCH. Both Concordium routes refused a bidder
+ * address unless it appeared in this list. 0011's `wallet_links_live_address` is a GLOBAL unique
+ * index on a live `(chain_namespace, chain_id, lower(address))`, so exactly one person in the
+ * cluster may hold a live link for the company Safe — which meant every one of their colleagues was
+ * refused and told to link a wallet that index forbids them to link, on the custody path
+ * sub-project 1 recommends. The function was correct throughout; the question asked of it was not.
+ *
+ * FOR AN ORGANISATION-WIDE QUESTION USE `app.org_live_wallet_kind` (0036), through
+ * `orgLiveWalletKind` in `src/orgWallet.ts`. It is `SECURITY DEFINER`, so it answers for a live link
+ * held by ANY member of the acting organisation, and it answers about one address the caller names
+ * rather than returning a list — which is what keeps a colleague's wallets invisible while still
+ * letting the company vouch for its own Safe.
+ *
+ * This function's own behaviour is right for what it serves — the wallet settings page, where a
+ * member should see their own links and an administrator the organisation's — and nothing here
+ * changes it.
  */
 export async function listMemberWallets(userId: string, orgId: string): Promise<WalletLinkRow[]> {
   return withTenant(userId, orgId, async (q) => {

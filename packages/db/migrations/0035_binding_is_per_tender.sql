@@ -46,6 +46,41 @@
 -- the Concordium verify route gains one in a later task — so the table is empty everywhere it
 -- exists, and there is nothing anywhere that a backfill would matter to.
 --
+-- ### SO BE EXPLICIT: THIS FILE CANNOT APPLY OVER A POPULATED 0034, added as a comment after the
+-- fact. Only comments in this file have been edited; not one statement has, and it still applies
+-- exactly as it did. (The append-only rule is about statements — `0028_request_description.sql`
+-- carries a comment-only edit on the same footing, and 0034 carries one pointing at this file.)
+--
+-- Run against a `qualification_subjects` holding even one row, the ALTER TABLE below fails on
+-- `NOT NULL` with no default, the whole file rolls back with its ledger row, and the migration is
+-- not recorded. That is the designed outcome and not a defect: see the paragraphs above for why
+-- there is no value a backfill could honestly use. What was missing was saying so where somebody
+-- meeting the failure would read it, rather than leaving them to infer it from a constraint error.
+--
+-- IF YOU ARE THE PERSON WHO MET IT, the repair is a decision about those specific rows and the
+-- decision is per row, so it is migration-role work done by hand and before this file is run again:
+--
+--   1. Read them: `SELECT credential_digest, organization_id, bound_at FROM
+--      qualification_subjects;` — as the migration role, since the application role has no policy
+--      that shows another organisation's row. Expect a handful; the table is written once per
+--      company per tender.
+--   2. For each, establish which tender it was bound on. The row does not say — that is the whole
+--      point of this migration — so the evidence is outside it: `claimedBy[tenderId][nullifier]`
+--      on `ConcordiumQualifier` for that organisation's nullifier, or the application log line from
+--      the verify route that recorded it. A row whose tender cannot be established is not a binding
+--      and should be deleted rather than guessed at: a wrong tender silently gives one credential a
+--      second company's seat on a live competition, which is the exact fraud this table refuses,
+--      and there is no UPDATE path to correct it with afterwards.
+--   3. Then either run this file with the column added as nullable, backfilled per row, and set
+--      NOT NULL — as its own new migration, not an edit to this one — or, if the rows are
+--      reconstructible by re-proving, `DELETE FROM qualification_subjects;` and run this file as
+--      written. Deleting is the safer of the two whenever the suppliers involved can prove again:
+--      a seat re-taken honestly costs a presentation, and a seat filed under the wrong tender
+--      cannot be taken back at all.
+--
+-- DO NOT reach for `DEFAULT <sentinel>` to get past the failure. That is the hazard the next
+-- paragraph is about, and against a key it is worse than it looks.
+--
 -- AND SO NOT THE `DEFAULT <value>` THEN `DROP DEFAULT` DANCE, which has in-repo precedent (0028)
 -- and is the wrong move here. `scripts/migrate.sh` explains the hazard against 0028 itself: a
 -- failure between the two statements "leaves a column that silently accepts a blank scope — the
