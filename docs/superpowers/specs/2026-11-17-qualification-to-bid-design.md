@@ -197,6 +197,15 @@ configured), and the chain does not need to know *why* the service was satisfied
 This sub-project therefore adds no Solidity beyond the v2 redeploy sub-project 1 already specified
 and verified as cheap — no wallet is qualified on any tender, so nothing is stranded by replacing it.
 
+**And less than that, as it turns out.** Sub-project 1's spec carries a correction dated
+2026-11-18: `recordQualification` takes the nullifier as an argument and never derives it, so moving
+its subject to the organisation is a change to one off-chain value, not a contract change. The v2
+redeploy is needed only for seat *transfer* (`reassign`) and for the `revoke`/`claimedBy` defect.
+
+The organisation-as-subject ruling that specs 2, 3 and 5 now depend on therefore lands with no
+Solidity, no deployment and no use of the compromised ADMIN key — which is why it is planned and
+built first, ahead of both the pool and the contract work.
+
 ## Expiry, and the hazard it shares with sub-project 3
 
 A qualification carries `expiresAt`, and `award()` re-checks eligibility deliberately: *"a supplier

@@ -72,7 +72,8 @@ Each was settled in conversation and is recorded here so it is not re-litigated.
 6. **Delegation transfers the seat.** If the staff member holding it is occupied elsewhere, the
    company moves it to another. Two members bidding the same tender is fraud and must be
    impossible, not merely discouraged.
-7. **`ConcordiumQualifier` is redeployed** to make 5 and 6 expressible.
+7. **`ConcordiumQualifier` is redeployed** to make 6 expressible — *corrected 2026-11-18: not 5.
+   See the note below.*
 8. **The bidding wallet is a company-owned contract wallet (a Safe), reused across every tender.**
    Staff turnover changes its owners, not its address. The consequence — every bid that company
    places is publicly linked on chain — is accepted.
@@ -229,6 +230,55 @@ procurement cares about.
 And `revoke` deletes the qualification while **leaving `claimedBy[tenderId][nullifier]` set**, so
 revoking the seat holder does not free the seat — it destroys it, locking the company out of that
 tender entirely. Delegation is therefore impossible on the deployed contract.
+
+### Correction, 2026-11-18: change 1 needs no Solidity
+
+Checked against the deployed contract while planning sub-project 4. **`recordQualification` takes
+the nullifier as a `bytes32` argument and stores it; the contract never derives it and has no
+opinion about its subject.** The subject is decided entirely in
+`packages/concordium/src/statements.ts` — `deriveNullifier` is an HMAC over a server-held secret,
+the tender id and whatever `subject` the caller passes, and `qualifier.core.ts:166` passes the
+credential identifier that verification returned.
+
+So change 1 below is an off-chain change to one argument, and the existing on-chain logic delivers
+the seat rule unaltered: two wallets presenting the same organisation produce the same nullifier,
+and `claimedBy` refuses the second. **Decision 5 therefore needs no redeploy.** Change 2 and the
+`revoke`/`claimedBy` defect are what require v2, and they are separable from everything decision 5
+unblocks.
+
+This matters beyond tidiness: specs 2, 3 and 5 all now rest on the organisation being the subject
+of a qualification, and that ruling can land without a contract change, a deployment, or the
+compromised ADMIN key.
+
+### And the subject should be the registration number, not the legal name
+
+`COMPANY_ATTRIBUTES` in the same file already lists **`businessNumber`**, **`registrationAuth`** and
+**`lei`** alongside `legalName` and `legalCountry`, and `QualificationPolicy.reveal` exists for
+exactly this purpose — its own comment says *"attributes the buyer needs in the clear to award and
+pay — a registration number it can look up."*
+
+So the nullifier's subject becomes the revealed **`registrationAuth` + `businessNumber`**,
+normalised, rather than `legalName`. Three reasons, in order of weight:
+
+1. **It closes a gap the code admits it has.** `statements.ts` records that the nullifier *"binds a
+   credential, not a person. One Concordium identity can back several credentials, each with its own
+   identifier, so a determined supplier can obtain two and bid twice… a minimum-bidder count is
+   resistant to casual duplication, not to a deliberate sybil."* A registration number is the same
+   for every credential a company holds, so the deliberate sybil is closed for the unit procurement
+   actually counts.
+2. **A number is precise where a name is not.** Spelling variants and cross-jurisdiction name
+   collisions both produce wrong nullifiers — one splitting a company's seat, the other merging two
+   companies'.
+3. **The buyer needs it anyway** to pay and to pursue, which is the legal recourse decision 4 is for.
+
+`legalName` is still revealed, for the human-readable record on the notice and the award. The
+privacy trade is unchanged in kind and is the one decision 8 already accepted.
+
+**Unverified and load-bearing:** nothing in this repository has ever requested `businessNumber` from
+a live credential — it appears only in `packages/concordium/test/statements.test.ts`. On testnet the
+issuer attests without checking anything, so whether a testnet credential carries a usable
+`businessNumber` at all must be confirmed before the nullifier depends on it. If it does not, there
+is no subject and qualification stops working entirely. Sub-project 4's plan verifies this first.
 
 ### The two changes
 
