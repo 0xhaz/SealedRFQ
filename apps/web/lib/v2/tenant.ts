@@ -49,6 +49,37 @@ export const sessionTenant = cache(async (): Promise<Tenant | null> => {
 });
 
 /**
+ * The same tenant, for a surface that is PUBLIC and gates an act rather than a page.
+ *
+ * Two differences from `sessionTenant`, and each exists for a surface that must still answer when
+ * there is nobody there.
+ *
+ * IT SAYS WHICH KIND OF NOTHING. `sessionTenant` returns null for two unrelated facts — no session
+ * at all, and a session with no active organization — and the next step differs: sign in, or
+ * register a company. Telling somebody who is already signed in to sign in is a dead end, so
+ * `signedIn` is reported alongside. `auth()` is consulted for that one bit only, and only when the
+ * tenant did not resolve; which organization is active still comes from `sessionTenant` and
+ * nowhere else.
+ *
+ * IT NEVER THROWS, for the reason the pack download route's `resolveSession` does not: `proxy.ts`'s
+ * keyless branch serves every public route without running `clerkMiddleware`, on the promise that
+ * "a clone with no Clerk keys still serves everything that does not need an account", and Clerk's
+ * `auth()` raises when it cannot tell that `clerkMiddleware` ran. Unwrapped, that promise becomes a
+ * 500 on exactly the pages it is most about. Degrading to "no session" grants nothing: that state
+ * has no organization to act for and every caller of this refuses it.
+ */
+export async function optionalTenant(): Promise<{ tenant: Tenant | null; signedIn: boolean }> {
+  try {
+    const tenant = await sessionTenant();
+    if (tenant) return { tenant, signedIn: true };
+    return { tenant: null, signedIn: Boolean((await auth()).userId) };
+  } catch (e) {
+    console.error("no session could be resolved; treating the caller as signed out", e);
+    return { tenant: null, signedIn: false };
+  }
+}
+
+/**
  * Resolve the tenant for the URL's organization, or redirect.
  *
  * A segment that differs from the session's is sent to the session's own inbox without being looked

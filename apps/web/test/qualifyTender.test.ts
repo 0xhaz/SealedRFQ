@@ -102,7 +102,11 @@ describe("the qualify page", () => {
 
   it("renders the prove panel only when the session may prove", () => {
     expect(page).toContain("proveAvailability(");
-    expect(page).toContain("sessionTenant()");
+    // `optionalTenant` and not `sessionTenant`: the non-throwing read, so a clone with no Clerk
+    // keys still serves this page. `proxy.ts` promises that and `auth()` raises without the
+    // middleware; the degraded answer is the signed-out gate, which grants nothing.
+    expect(page).toContain("optionalTenant()");
+    expect(page).not.toMatch(/\bsessionTenant\(/);
     // The component is reached through the gate and from nowhere else in this file.
     expect(page.match(/<ProveQualification/g)).toHaveLength(1);
     expect(page).toMatch(/gate\.can \?\s*\(?\s*<ProveQualification/);

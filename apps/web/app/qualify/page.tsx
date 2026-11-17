@@ -1,4 +1,3 @@
-import { auth } from "@clerk/nextjs/server";
 import Link from "next/link";
 import { Header } from "@/components/site/Header";
 import { ProveQualification } from "@/components/site/ProveQualification";
@@ -7,7 +6,7 @@ import {
   proveAvailability,
   tenderFrom,
 } from "@/lib/v2/qualification";
-import { sessionTenant } from "@/lib/v2/tenant";
+import { optionalTenant } from "@/lib/v2/tenant";
 
 export const dynamic = "force-dynamic";
 
@@ -48,10 +47,12 @@ export default async function QualifyPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const tenderId = tenderFrom((await searchParams).tender);
-  // Both, because the two unavailable states have different next steps and `sessionTenant` returns
-  // null for either. It is the only thing `auth()` is read for here.
-  const [tenant, { userId }] = await Promise.all([sessionTenant(), auth()]);
-  const gate = proveAvailability({ signedIn: Boolean(userId), organisation: tenant !== null });
+  // `optionalTenant` rather than `sessionTenant`, for both of its differences: it says which kind
+  // of nothing a missing tenant is — sign in, or register a company — and it does not raise on a
+  // clone with no Clerk keys, which `proxy.ts` promises still serves every public page. Degrading
+  // to the signed-out gate grants nothing: the disclosures render and the button does not.
+  const { tenant, signedIn } = await optionalTenant();
+  const gate = proveAvailability({ signedIn, organisation: tenant !== null });
   return (
     <div className="shell">
       <Header />

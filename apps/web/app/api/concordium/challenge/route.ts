@@ -2,10 +2,9 @@ import { QUALIFICATION_DESCRIPTION, QUALIFICATION_STATEMENT, purposeFor } from "
 import { newChallenge } from "@sealedrfq/concordium";
 import { PostgresChallengeStore } from "@sealedrfq/db";
 import { listMemberWallets } from "@sealedrfq/db/signers";
-import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 import { isAddress } from "viem";
-import { sessionTenant } from "@/lib/v2/tenant";
+import { optionalTenant } from "@/lib/v2/tenant";
 
 export const dynamic = "force-dynamic";
 
@@ -57,15 +56,13 @@ export async function POST(request: Request) {
   }
 
   // Resolved before the challenge is minted, so the response is assembled from facts gathered
-  // before anything was spent. `sessionTenant()` returns null rather than redirecting, which a
-  // route needs: a redirect thrown here is swallowed.
-  const tenant = await sessionTenant();
+  // before anything was spent. `optionalTenant()` returns null rather than redirecting — a redirect
+  // thrown in a route is swallowed — and never raises on a clone with no Clerk keys.
+  const { tenant, signedIn } = await optionalTenant();
   if (!tenant) {
-    // Two facts, two next steps. `auth()` is read for that one bit only; the organisation itself is
-    // resolved above and nowhere else.
-    const { userId } = await auth();
+    // Two facts, two next steps. A session that could not be read at all arrives as signed out.
     return NextResponse.json(
-      userId
+      signedIn
         ? { ok: false, reason: "no_active_organisation", detail: NO_ACTIVE_ORGANISATION }
         : { ok: false, reason: "not_signed_in", detail: NOT_SIGNED_IN },
       { status: 400 },

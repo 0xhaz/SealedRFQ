@@ -4,12 +4,11 @@ import {
   verifyQualificationPresentation,
 } from "@sealedrfq/concordium/presentation";
 import { PostgresChallengeStore, bindCredentialToOrg } from "@sealedrfq/db";
-import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 import { isAddress } from "viem";
 import { recordQualification } from "@/lib/agent";
 import { credentialDigest } from "@/lib/v2/credentialDigest";
-import { sessionTenant } from "@/lib/v2/tenant";
+import { optionalTenant } from "@/lib/v2/tenant";
 
 export const dynamic = "force-dynamic";
 
@@ -88,19 +87,18 @@ export async function POST(request: Request) {
    * would also report our own refusal as though the node were at fault. There is nothing to verify
    * a proof *for* until the organisation is known.
    *
-   * `sessionTenant()` and not `auth()`: it returns null rather than redirecting, which is what a
-   * route needs — a redirect thrown here is swallowed — and it is the one place a Clerk session
-   * becomes the Postgres tenant whose uuid the binding row and the nullifier must agree on.
+   * Through `optionalTenant()` rather than `auth()`: it returns null rather than redirecting, which
+   * is what a route needs — a redirect thrown here is swallowed — it never throws on a clone with
+   * no Clerk keys, and underneath it is `sessionTenant`, the one place a Clerk session becomes the
+   * Postgres tenant whose uuid the binding row and the nullifier must agree on.
    */
-  const tenant = await sessionTenant();
+  const { tenant, signedIn } = await optionalTenant();
   if (!tenant) {
-    // `sessionTenant` returns null for two different facts about the world, and the next step
-    // differs: sign in, or register a company. Telling somebody who is already signed in to sign
-    // in is a dead end, so `auth()` is consulted for that one bit — which organisation is active is
-    // still resolved above and only there.
-    const { userId } = await auth();
+    // Two different facts about the world, and the next step differs: sign in, or register a
+    // company. A session that could not be read at all arrives here as signed out, which refuses
+    // and grants nothing.
     return NextResponse.json(
-      userId
+      signedIn
         ? { ok: false, reason: "no_active_organisation", detail: NO_ACTIVE_ORGANISATION }
         : { ok: false, reason: "not_signed_in", detail: NOT_SIGNED_IN },
       { status: 400 },

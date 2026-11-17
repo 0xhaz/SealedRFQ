@@ -201,6 +201,25 @@ describe("the prove action is gated on the session, not on the request body", ()
     // Nothing to answer with: a refused request must not mint a challenge.
     expect(body.challenge).toBeUndefined();
   });
+
+  it("refuses rather than raising when the session cannot be read at all", async () => {
+    // `proxy.ts` serves every public route without `clerkMiddleware` on a clone with no Clerk keys,
+    // and `auth()` raises when it cannot tell that the middleware ran. A 500 on these two routes
+    // would be the keyless promise broken; the signed-out refusal grants nothing.
+    authMock.mockRejectedValue(new Error("auth() was called but Clerk cannot detect usage of clerkMiddleware"));
+    const { challenge, verify } = await routes();
+
+    const issued = await challenge(post({ tenderId: 7, bidder: A }));
+    expect(issued.status).toBe(400);
+    expect((await issued.json()).reason).toBe("not_signed_in");
+
+    const proven = await verify(
+      post({ tenderId: 7, bidder: A, challenge: ANY_CHALLENGE, presentation: PRESENTATION }),
+    );
+    expect(proven.status).toBe(400);
+    expect((await proven.json()).reason).toBe("not_signed_in");
+    expect(nodeClient).not.toHaveBeenCalled();
+  });
 });
 
 describe("a proof is bound to the address it was asked for", () => {
