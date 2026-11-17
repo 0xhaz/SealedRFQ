@@ -91,6 +91,21 @@ Unseal names which suppliers' envelopes are opened. The case it serves is a stag
 the envelopes of suppliers who passed a selection stage, leave the rest sealed. It is a property of
 the quality envelope only; it is meaningless for price, which the chain publishes to everyone.
 
+### Retention of an envelope nobody opened
+
+**Settled: retained sealed for a declared period, then destroyed.** The period is published on the
+notice, so a bidder knows before submitting how long their proposal is held if the tender goes
+nowhere.
+
+It has a floor rather than a free choice: **the period must be at least as long as the objection
+window** sub-project 3 defines. A no-award decision that can be challenged after the evidence for it
+has been destroyed is a challenge nobody can answer, including a buyer who did nothing wrong.
+
+Indefinite retention was rejected, because an open-ended hold on a losing bidder's commercially
+sensitive proposal is the thing data-protection regimes object to most directly, and this design
+already declines to overstate what "sealed" means. Destruction at close was rejected for the floor
+above.
+
 ## The opening event record
 
 What a named officer did, when, and to what. Not a control — a record.
@@ -171,16 +186,17 @@ to a log. Every mechanic in this spec names which mode it applies to; nothing qu
 
 ## Open questions
 
-1. **Does unseal require more than one officer?** A two-person rule is ordinary in procurement and
-   trivial to record; whether it should be enforced is a product decision. `organization_signers`
-   is the mechanism — sub-project 3 makes it the first consumer, for award sign-off — and this
-   question is the same one sub-project 3 asks about award sign-off. **One answer should serve both.**
-2. **What happens to a sealed envelope when a tender closes with no award?** The documents remain,
-   sealed, indefinitely. Whether that is retention or an obligation to destroy needs an answer before
-   this ships to a regulated buyer.
+None outstanding.
 
 *Resolved since drafting:*
 
+- **Whether unseal requires more than one officer.** It does, above an amount the buyer declares,
+  and one officer below it — the same rule sub-project 3 applies to award sign-off, which is where
+  its mechanics are written down. `organization_signers` already expresses *who* may sign and for
+  what amounts; the *threshold* is new.
+- **What happens to a sealed envelope when a tender closes with no award.** Retained sealed for a
+  declared period, floored by the objection window, then destroyed. See *Retention of an envelope
+  nobody opened*.
 - **Who may be an evaluator.** The identity question is answered by sub-project 4: the subject of a
   qualification, a seat, a pool membership and a settlement record is the **organisation**, and a
   wallet is how a person exercises it. An evaluator is therefore a person in an organisation, and

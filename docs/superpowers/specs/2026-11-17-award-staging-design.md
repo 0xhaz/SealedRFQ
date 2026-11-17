@@ -190,8 +190,23 @@ The chain authorises `award()` by `msg.sender == r.buyer || hasRole(AWARDER)` an
 sign-off is enforced in the application, over the workspace's own transition, and the spec states
 that limit rather than implying a dual-control guarantee it cannot keep.
 
-Sub-project 2 left open whether unseal needs two officers. The same mechanism answers both, and the
-same honest caveat applies to both.
+### The rule
+
+**Settled: two officers above an amount the buyer declares, one below it.** This is delegated
+authority as every procurement function already runs it, and it is the same rule for sub-project 2's
+quality unseal — the two acts that are irreversible or that expose every bidder. Judging a pool
+application stays single-officer (sub-project 4), because a refusal there carries a reason and a
+re-application rather than moving money.
+
+**What exists and what does not.** `organization_signers` already carries a per-signer amount band
+in `limits_json` — 0016 closed its shape with the note that two signers may share a band on purpose,
+*"it means either may sign."* So *who* may sign, and for what amounts, is expressible today. **How
+many** is not: the table says nothing about a count, so the threshold is a new value, one column on
+the organisation beside the nominations it governs.
+
+And the caveat holds for both acts: the application enforces this over its own path. The chain
+authorises `award()` on `msg.sender == r.buyer || hasRole(AWARDER)` and will never ask how many
+people agreed.
 
 ## Objects
 
@@ -245,15 +260,14 @@ is now blocking two sub-projects rather than one.
 
 ## Open questions
 
-1. **Does award sign-off require more than one officer?** `organization_signers` can express it and
-   the application can enforce it; whether it should is unsettled, and the same question stands for
-   sub-project 2's unseal. One answer should serve both.
-2. **How long may a standstill be before the escrow cost becomes the objection?** Every day holds
+1. **How long may a standstill be before the escrow cost becomes the objection?** Every day holds
    the buyer's budget and every losing bidder's deposit. There is no technical limit; there may want
    to be a declared one, or at least a warning on the publish form.
 
 *Resolved while drafting:*
 
+- **Whether award sign-off requires two officers.** It does, above a declared amount. See *The
+  rule*, and the same answer governs sub-project 2's unseal.
 - **The standstill's default and who enforces it.** Zero, declared per tender, disclosed on the
   notice, refused by the application and not by the chain. See *What the standstill ships as*.
 - **What an objection does.** The buyer must respond; the clock does not pause. See *Objects*.

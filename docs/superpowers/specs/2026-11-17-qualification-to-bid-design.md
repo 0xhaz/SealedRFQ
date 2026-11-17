@@ -142,11 +142,20 @@ than a pool.
 
 ## Objects
 
-**`qualification_pools`** — owned by a buying organisation. `name`, `description`, the declared
-decision period, and the conditions of participation as structured data: the verifiable ones as
-credential requirements, the judged ones as prose criteria. Published, like a pack: the terms a
-supplier applies against are versioned, and changing them does not retroactively change a pending
-application.
+**`qualification_pools`** and **`pool_versions`** — owned by a buying organisation. The pool carries
+`name` and `description`; the version carries the declared decision period and the conditions of
+participation as structured data, the verifiable ones as credential requirements and the judged ones
+as prose criteria.
+
+**Settled: a pool is versioned, and a tender binds the version it published against.** Tightening
+conditions mints a new version that governs only tenders published after it, exactly as a pack
+version governs only the bids priced against it. A live tender can therefore never be narrowed after
+bids are committed, and a pending application is judged against the version it applied under.
+
+The alternative — tightening mid-tender as an addendum on every live tender that references the pool
+— was rejected as disproportionate: one pool change would issue five addenda and extend five
+deadlines. Grandfathering was rejected as unkeepable: `award()` re-checks eligibility on chain, so a
+workspace promise that a qualification stands would be contradicted by a reverting transaction.
 
 **`pool_memberships`** — `pool_id`, `org_id`, `state` (`applied` | `admitted` | `refused` |
 `expired` | `withdrawn`), `decided_by`, `decided_at`, `reason`, `expires_at`. Append-only in the
@@ -156,6 +165,11 @@ keeps both rows.
 **`pool_conditions_met`** — which condition was satisfied by what: a credential proof, or a named
 person's judgment with its reason. This is what makes a refusal answerable and an admission
 auditable.
+
+**One officer judges an application.** Sub-projects 2 and 3 require two above a declared amount for
+unseal and award sign-off; this act is deliberately outside that rule. A refusal here carries a
+reason and a re-application, so the safeguard is that it can be argued with, not that two people
+made it. Nothing here moves money.
 
 Tenders reference a pool rather than naming suppliers. `requests` gains the reference;
 `requiresQualification` on chain stays exactly as it is.
@@ -227,20 +241,14 @@ something they both assume.
 
 ## Open questions
 
-1. **Does a pool's condition set bind the tenders that reference it?** A pack's terms are versioned
-   and an addendum is the only instrument that changes them. Whether a pool tightening its
-   conditions mid-tender is the same kind of event — and therefore needs the same instrument — is
-   unsettled, and the answer decides whether a live tender can be narrowed after bids are committed.
-   The open-tender ruling above bounds the damage without closing the question: a tightened
-   *verifiable* condition can still strand a committed bidder.
-2. **Who may judge an application?** The verifiable half needs nobody. The judged half needs a named
-   person with authority, and `organization_signers` — consumed by sub-project 3 for award sign-off
-   — is the mechanism, with the same honest caveat: it is a record the application enforces, not a
-   gate any contract checks. Whether judging requires more than one person is the same question
-   sub-project 3 leaves open about award sign-off, and should get one answer.
+None outstanding.
 
-*Resolved while drafting:*
+*Resolved:*
 
+- **Whether a pool's conditions bind the tenders that reference it.** They do: the pool is
+  versioned and a tender binds the version it published against. See *Objects*.
+- **Who may judge an application.** One named officer, outside the two-officer rule that governs
+  unseal and award sign-off, because a refusal here is answerable rather than irreversible.
 - **Buyer-owned or platform-wide.** Buyer-owned, one application, judgment never centralised. See
   *Who owns a pool*.
 - **What an open tender with a pool means.** Verifiable conditions only; judged conditions require

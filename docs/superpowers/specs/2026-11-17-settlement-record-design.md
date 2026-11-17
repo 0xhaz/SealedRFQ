@@ -161,14 +161,52 @@ this system has completed end to end**. Every figure is currently zero. A suppli
 The surface therefore shows counts with their `n`, never a rate without one, and never a badge. This
 is the same discipline as refusing a score, applied to the reader rather than the formula.
 
-## The identity gap, for the third time
+## Whose record is it
 
-The record is keyed by **address**. A company with two wallets has two records; a company that
-rotates a key starts over; a company whose employee bids has the employee's record, not the
-company's. Sub-project 2 recorded this gap for evaluators and sub-project 3 for award notices; here
-it decides whether a track record belongs to anyone at all.
+The indexer keys everything by **address**. A company with two wallets has two records; a company
+that rotates a key starts over; a company whose employee bids has the employee's record, not the
+company's. Sub-project 2 recorded this gap for evaluators and sub-project 3 for award notices.
 
-It is now blocking three sub-projects and should be settled once, not three times.
+**Settled: the subject is the organisation**, by sub-project 4's ruling — a wallet is how a person
+exercises it. So the record is presented per organisation, and the address-keyed rows become the
+evidence beneath it rather than the unit of account.
+
+### The attribution rule
+
+**An event counts for an organisation when a live wallet link to one of its members existed at the
+event's own block time.** Not "is linked today": a wallet linked to a company now may have acted
+for someone else before, and one wrong attribution in a trust record costs more than a short one.
+
+This is computable, and it is computable *because* of the first gap above — the rule needs each
+event's block timestamp, which is precisely what `engagements` and `milestones` do not store today.
+The two fixes are one piece of work.
+
+### One half of the rule is exact and the other is not, and that has to be said
+
+**The wallet half is exact.** `wallet_links` carries `verified_at` and `revoked_at`, revocation
+cannot be undone (`app.keep_revoked()` raises on any attempt), and the live-address unique index is
+partial on `revoked_at IS NULL`. So "was this address linked to this user at time T" has a true
+answer for every T.
+
+**The membership half is not, and the schema says so plainly.** `memberships` keeps one
+`created_at` per (org, user) pair, and `membership_removals` keeps one `removed_at` — upserted with
+`greatest()` on removal, and **deleted outright when the member is re-added**
+(`0009_membership_projection.sql:91`). So the tables hold the *current* episode, not a history of
+them. For a member who left and came back, the earlier episode is gone; for one who left, the
+departure time survives but the join time does not.
+
+Three consequences, and the design takes all three rather than pretending the rule is cleaner than
+its inputs:
+
+1. **Attribute what is determinable.** A current member whose `created_at` precedes the event, with
+   a link live at that time, attributes. Everything else stays address-only history, shown as such.
+2. **Start recording episodes now.** A small append-only `membership_episodes` table — org, user,
+   joined, left — written by the same Clerk webhook path that maintains the projection, closes the
+   gap going forward. This is new scope for this sub-project and is named here rather than
+   discovered during implementation.
+3. **Pre-ruling history is partly unrecoverable, and the surface admits it.** An organisation's
+   record may legitimately show fewer events than its addresses did. Saying "attributed from <date>"
+   is cheaper than a wrong number and is the same discipline as showing `n`.
 
 ## Out of scope
 
@@ -190,14 +228,14 @@ It is now blocking three sub-projects and should be settled once, not three time
 2. **Is the record portable?** A supplier's argument for it is that it travels — to another buyer,
    another platform, a lender. That needs a signed, verifiable export rather than an endpoint, and
    it is the one thing here that could plausibly justify its own sub-project later.
-3. **How is a record shown for an organisation whose wallet history predates the ruling?** The
-   identity gap is answered — sub-project 4 makes the organisation the subject — but addresses
-   already have rows, and whether past activity is attributed backwards or the record simply starts
-   fresh is a question with a visible fairness cost either way.
 
-*Resolved while drafting:*
+*Resolved:*
 
 - **Whether the buyer's record appears on the public notice.** It does. See *The buyer's record is
   the novel half*.
 - **The identity gap.** Answered by sub-project 4: the subject is the **organisation**, and a wallet
   is how a person exercises it.
+- **What happens to pre-ruling address activity.** Attributed only where a live wallet link to a
+  member existed at the event's block time; everything else stays address-only history. See *The
+  attribution rule*, including the one half of it the current schema cannot support and the small
+  table that closes the gap going forward.
