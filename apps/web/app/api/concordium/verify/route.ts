@@ -3,18 +3,55 @@ import {
   precheckChallenge,
   verifyQualificationPresentation,
 } from "@sealedrfq/concordium/presentation";
-import { PostgresChallengeStore } from "@sealedrfq/db";
+import { PostgresChallengeStore, bindCredentialToOrg } from "@sealedrfq/db";
+import { auth } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 import { isAddress } from "viem";
 import { recordQualification } from "@/lib/agent";
+import { credentialDigest } from "@/lib/v2/credentialDigest";
+import { sessionTenant } from "@/lib/v2/tenant";
 
 export const dynamic = "force-dynamic";
 
 const store = new PostgresChallengeStore();
 const NETWORK = "Testnet" as const;
 
+/*
+ * EVERY REFUSAL THIS ROUTE ADDS, NAMED, AND NO TWO OF THEM THE SAME SENTENCE.
+ *
+ * Not tidiness, and not a style the project invented for fun: Task 3 of this plan shipped a guard
+ * whose sentence was byte-identical to the database error it was meant to pre-empt, so no test
+ * could tell the two layers apart even in principle, and deleting the guard left the test green.
+ * The four below are distinct from each other, distinct from the sentences the page shows in place
+ * of the button (`PROVE_NEEDS_SIGN_IN`, `PROVE_NEEDS_ORGANISATION`), and distinct from the
+ * `nullifier-used` sentence `recordQualification` returns. `test/qualificationBinding.test.ts`
+ * asserts each of them as a literal.
+ *
+ * The last two are the pair that must never be confused. A credential bound to ANOTHER
+ * organisation is somebody else's seat and a refusal; this organisation having already bound this
+ * credential on this tender is its own seat, is idempotent, and is not an error at all.
+ */
+const NOT_SIGNED_IN =
+  "sign in before proving: the organisation a qualification is recorded for is read from your session and never from this request";
+const NO_ACTIVE_ORGANISATION =
+  "this session has no active organisation, so there is no company to record a qualification for; register your company or switch to it, then prove again";
+const CREDENTIAL_SPOKEN_FOR =
+  "that credential has already taken this tender's bidding seat for a different organisation, so it cannot take one here as well";
+const BINDING_UNAVAILABLE =
+  "the proof was accepted, but this tender's seat could not be reserved for that credential, so nothing was recorded";
+
 /**
- * Check a proof.
+ * Check a proof, and record the qualification for the organisation the session is acting for.
+ *
+ * THE ORGANISATION IS THE SUBJECT, AND IT COMES FROM THE SESSION. That is the security property of
+ * this route. One company gets one bidding seat per tender however many wallets its people hold,
+ * which only works while the company cannot be named by the caller: an `orgId` taken from the body
+ * would let anybody who can send a POST claim a rival's seat against an address they control. The
+ * id used is `tenant.orgId` — the Postgres uuid, not the Clerk `org_…` id — because
+ * `qualification_subjects.organization_id` is a `uuid REFERENCES organizations(id)`, so a Clerk id
+ * would make the binding row and the nullifier disagree about what identifies an organisation, and
+ * because the uuid survives re-pointing at a different Clerk instance, where a changed subject
+ * would silently reissue every company's seat.
  *
  * The heavy imports are deferred: `@concordium/web-sdk`'s verifier brings wasm, and loading it on
  * every request to this app rather than on requests to this route is a cost paid for nothing.
@@ -41,6 +78,33 @@ export async function POST(request: Request) {
   }
   if (!presentation || typeof presentation !== "object") {
     return NextResponse.json({ error: "presentation is required" }, { status: 400 });
+  }
+
+  /*
+   * The subject, before the node and before the challenge is even looked up.
+   *
+   * Same reasoning the cheap checks above get: resolving credentials costs several round trips to a
+   * Concordium node, and spending them on a request whose qualification could never be recorded
+   * would also report our own refusal as though the node were at fault. There is nothing to verify
+   * a proof *for* until the organisation is known.
+   *
+   * `sessionTenant()` and not `auth()`: it returns null rather than redirecting, which is what a
+   * route needs — a redirect thrown here is swallowed — and it is the one place a Clerk session
+   * becomes the Postgres tenant whose uuid the binding row and the nullifier must agree on.
+   */
+  const tenant = await sessionTenant();
+  if (!tenant) {
+    // `sessionTenant` returns null for two different facts about the world, and the next step
+    // differs: sign in, or register a company. Telling somebody who is already signed in to sign
+    // in is a dead end, so `auth()` is consulted for that one bit — which organisation is active is
+    // still resolved above and only there.
+    const { userId } = await auth();
+    return NextResponse.json(
+      userId
+        ? { ok: false, reason: "no_active_organisation", detail: NO_ACTIVE_ORGANISATION }
+        : { ok: false, reason: "not_signed_in", detail: NOT_SIGNED_IN },
+      { status: 400 },
+    );
   }
 
   // The cheap checks first. Resolving credentials costs several round trips to a Concordium node,
@@ -127,9 +191,12 @@ export async function POST(request: Request) {
       );
     }
 
-    // The subject is a persistent identifier for a real person's credential. It goes from here to
-    // the agent to derive a nullifier and nowhere else: not into a row, a log line, an error, or
-    // the response. The browser never needed it.
+    /*
+     * The subject is a persistent identifier for a real person's credential, and it is now used for
+     * exactly one thing beyond the verification that produced it: `credentialDigest`. Then it is
+     * discarded. It no longer goes to the agent — the agent is sent the organisation — and it never
+     * goes into a row, a log line, an error or the response. The browser never needed it.
+     */
     const subject = result.subjects[0];
     if (!subject) {
       return NextResponse.json(
@@ -137,8 +204,51 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
+
+    /*
+     * One credential backs one organisation's seat on one tender, which is the mirror image of the
+     * rule above it: the organisation nullifier stops two employees taking two seats for one
+     * company, and this stops one person taking a seat for two companies on the same tender.
+     *
+     * Per tender, so a person who changes employer qualifies for the new company on a later tender.
+     * What is stored is the digest and never the DID, and nothing thrown from here can carry one:
+     * `credentialDigest` fails only about its environment variable, and `bindCredentialToOrg` is
+     * handed the digest, so the log line below is safe.
+     */
+    let binding: Awaited<ReturnType<typeof bindCredentialToOrg>>;
+    try {
+      binding = await bindCredentialToOrg(
+        tenant.userId,
+        tenant.orgId,
+        credentialDigest(subject),
+        tenderId,
+      );
+    } catch (e) {
+      console.error("could not bind a credential to an organisation", e);
+      return NextResponse.json(
+        { ok: false, reason: "binding_unavailable", detail: BINDING_UNAVAILABLE },
+        { status: 503 },
+      );
+    }
+    // A conflict is this credential holding the seat for SOMEBODY ELSE, and the refusal says the
+    // seat is not available without saying whose it is: on a sealed tender, "a rival has already
+    // qualified with this credential" is bid intelligence. `"already-bound-here"` is the opposite
+    // case — this organisation's own seat, a second wallet or a double click — and falls through,
+    // because it is not an error.
+    if (typeof binding === "object" && binding.conflict) {
+      return NextResponse.json(
+        { ok: false, reason: "credential_bound_elsewhere", detail: CREDENTIAL_SPOKEN_FOR },
+        { status: 400 },
+      );
+    }
+
     // Accepted from here on. Whatever happens next is about recording, not about the supplier.
-    const qualification = await recordQualification({ subject, bidder, tenderId });
+    const qualification = await recordQualification({
+      subject: tenant.orgId,
+      subjectKind: "organisation",
+      bidder,
+      tenderId,
+    });
     return NextResponse.json({ ok: true, qualification });
   } catch (e) {
     console.error("concordium verification could not complete", e);

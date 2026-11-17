@@ -49,6 +49,48 @@ export function purposeFor(
   return `tender:${tenderId}:${action}:${bidder.toLowerCase()}`;
 }
 
+/**
+ * Whether this session may make a proof at all, and what the page says when it may not.
+ *
+ * WHY THE ACT IS GATED AND THE PAGE IS NOT. A qualification is now recorded against the
+ * *organisation*, so the organisation has to come from the verified session. Taking it from
+ * anything the caller supplies — a form field, a request body, a query parameter — would let a
+ * competitor claim another company's one seat on a tender against an address they control. The
+ * page itself stays public: it carries `QUALIFICATION_DESCRIPTION` and the limits of the proof,
+ * which are disclosures and not privileges.
+ *
+ * SAID HERE RATHER THAN IN THE PAGE because a supplier arriving from a public notice is not an
+ * error to be swallowed: they are two steps away, and the page has to name the step. These are
+ * deliberately NOT the sentences the verify route refuses with. The route's refusals are the
+ * enforcement; these are an explanation in front of it, and giving both the same words would make
+ * the route's own tests unable to tell which layer answered — the defect this plan has already had
+ * to fix once.
+ */
+export const PROVE_NEEDS_SIGN_IN =
+  "Sign in to prove a qualification. The seat a proof claims belongs to a company, and which company that is is read from your session rather than from anything typed on this page.";
+
+export const PROVE_NEEDS_ORGANISATION =
+  "Register your company, or switch to it, and then prove. You are signed in, but no organisation is active on this session, and a qualification is recorded for a company rather than for a person.";
+
+export type ProveAvailability =
+  | { can: true }
+  | { can: false; because: "signed-out" | "no-organisation"; say: string };
+
+export function proveAvailability(session: {
+  signedIn: boolean;
+  organisation: boolean;
+}): ProveAvailability {
+  if (!session.signedIn) {
+    return { can: false, because: "signed-out", say: PROVE_NEEDS_SIGN_IN };
+  }
+  // Signed in with no active organisation. Its own answer and not the sign-in one: telling somebody
+  // who is already signed in to sign in is a dead end, and registering is a different next step.
+  if (!session.organisation) {
+    return { can: false, because: "no-organisation", say: PROVE_NEEDS_ORGANISATION };
+  }
+  return { can: true };
+}
+
 export function tenderFrom(value: string | string[] | undefined): number | null {
   const raw = Array.isArray(value) ? value[0] : value;
   if (raw === undefined) return null;

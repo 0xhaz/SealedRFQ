@@ -1,4 +1,6 @@
-import { tenderFrom } from "@/lib/v2/qualification";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { proveAvailability, tenderFrom } from "@/lib/v2/qualification";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -43,5 +45,73 @@ describe("tenderFrom", () => {
 
   it("refuses a number too long to be an id rather than losing precision", () => {
     expect(tenderFrom("1".repeat(17))).toBeNull();
+  });
+});
+
+/**
+ * Who may make a proof, and what the page says to whoever may not.
+ *
+ * The sentences are asserted as literals rather than imported. An imported constant proves only
+ * that the module agrees with itself, and these two have to stay different sentences: one person
+ * needs an account, the other needs a company, and telling somebody who is already signed in to
+ * sign in is a dead end.
+ */
+describe("proveAvailability", () => {
+  it("lets a session with an active organisation prove", () => {
+    expect(proveAvailability({ signedIn: true, organisation: true })).toEqual({ can: true });
+  });
+
+  it("sends a visitor with no session to sign in", () => {
+    expect(proveAvailability({ signedIn: false, organisation: false })).toEqual({
+      can: false,
+      because: "signed-out",
+      say: "Sign in to prove a qualification. The seat a proof claims belongs to a company, and which company that is is read from your session rather than from anything typed on this page.",
+    });
+  });
+
+  it("sends a signed-in user with no active organisation to register, not to sign in again", () => {
+    const gate = proveAvailability({ signedIn: true, organisation: false });
+    expect(gate).toEqual({
+      can: false,
+      because: "no-organisation",
+      say: "Register your company, or switch to it, and then prove. You are signed in, but no organisation is active on this session, and a qualification is recorded for a company rather than for a person.",
+    });
+    // A step and not an error: a supplier arrives here straight from a public notice.
+    expect(gate.can === false && gate.say).toMatch(/Register your company/);
+  });
+
+  it("never gives the two unavailable states the same words", () => {
+    const out = proveAvailability({ signedIn: false, organisation: false });
+    const noOrg = proveAvailability({ signedIn: true, organisation: false });
+    expect(out.can === false && out.say).not.toBe(noOrg.can === false && noOrg.say);
+  });
+});
+
+/**
+ * The page is public to READ and gated to ACT, and both halves are structural.
+ *
+ * There is no jsdom in this suite, so a server component cannot be rendered — but these are the
+ * properties a wrong edit loses silently, and a diff six months from now will not show them. If
+ * the gate is removed, the prove panel renders for a visitor with no organisation, and the verify
+ * route's refusal becomes the first thing they learn — after the wallet prompt they cannot undo.
+ * If the page is put behind sign-in instead, the disclosures spec 1 requires in the UI stop being
+ * public, which is what `/qualify` is listed in `proxy.ts` for.
+ */
+describe("the qualify page", () => {
+  const page = readFileSync(join(process.cwd(), "app/qualify/page.tsx"), "utf8");
+
+  it("renders the prove panel only when the session may prove", () => {
+    expect(page).toContain("proveAvailability(");
+    expect(page).toContain("sessionTenant()");
+    // The component is reached through the gate and from nowhere else in this file.
+    expect(page.match(/<ProveQualification/g)).toHaveLength(1);
+    expect(page).toMatch(/gate\.can \?\s*\(?\s*<ProveQualification/);
+  });
+
+  it("still carries the policy's disclosures for a reader who cannot prove", () => {
+    // Public because its disclosures are: the description is rendered outside the gated branch.
+    expect(page).toContain("QUALIFICATION_DESCRIPTION");
+    expect(page).not.toContain("requireOrg");
+    expect(page).not.toContain("redirectToSignIn");
   });
 });

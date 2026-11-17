@@ -185,7 +185,10 @@ export function ProveQualification({ tenderId }: { tenderId: number }) {
         <div className="note warn">
           <b>Accepted, but not recorded.</b> This is not a rejection of you.{" "}
           {recorded.reason === "nullifier-used"
-            ? "Another wallet has already used this credential for this tender."
+            ? // The nullifier's subject is the organisation, so a spent one is this company's own
+              // seat taken by a colleague's wallet — not a statement about the credential. The
+              // agent's detail says exactly that, so it is shown rather than paraphrased here.
+              `${recorded.detail}.`
             : `We could not write it on chain: ${recorded.detail}.`}{" "}
           {recorded.reason !== "nullifier-used" &&
             "The proof is spent, so once the cause is fixed you will need to prove again."}

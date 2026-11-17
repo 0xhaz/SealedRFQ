@@ -409,7 +409,8 @@ export type QualificationRecord =
       status: "not-recorded";
       /**
        * Every one of these means the proof was accepted. `nullifier-used` is a decision about the
-       * credential; the rest are about us.
+       * subject of the nullifier — now the organisation, so it means this company already holds
+       * this tender's seat; the rest are about us.
        */
       reason:
         | "agent-unreachable"
@@ -429,11 +430,19 @@ export type QualificationRecord =
  * agent can derive the nullifier, and is deliberately not in any message this function returns or
  * logs — responses from the agent are mapped to fixed strings rather than echoed.
  *
+ * `subjectKind` is required and has no default here, exactly as the agent's `qualifyBody` requires
+ * it: a default is how two nullifier namespaces merge by accident, and this client is the one place
+ * that could reintroduce one. An HTTP boundary silently drops a field it does not read, so the
+ * agent refuses a body without it with 400 — which is the only thing that makes the kind a
+ * contract rather than a hope. The caller says which kind it means; this function passes it
+ * through unchanged.
+ *
  * Never throws and never reads as a refusal: by the time this runs the proof has been accepted, so
  * every failure is "could not record", which is not "you are not qualified".
  */
 export async function recordQualification(input: {
   subject: string;
+  subjectKind: "credential" | "organisation";
   bidder: string;
   tenderId: number;
 }): Promise<QualificationRecord> {
@@ -458,6 +467,7 @@ export async function recordQualification(input: {
       // caller that can truthfully make it: the subject comes out of a verified presentation.
       body: JSON.stringify({
         subject: input.subject,
+        subjectKind: input.subjectKind,
         bidder: input.bidder,
         tenderId: input.tenderId,
         synthetic: false,
@@ -479,9 +489,15 @@ export async function recordQualification(input: {
       return fail("agent-error", "the agent answered, but not in a form this app understands");
     }
     if (res.status === 409 || body?.status === "nullifier-used") {
+      // The subject of the nullifier is the organisation, so a spent one is this organisation's own
+      // seat and not a statement about the credential. Said that way deliberately: the old sentence
+      // ("another wallet has already used this credential") is now false twice over — the nullifier
+      // is no longer derived from the credential, and the wallet that spent it belongs to the same
+      // company as the one asking. The credential's own exhaustion is a different refusal, raised
+      // by the binding in the verify route, and the two must not read alike.
       return fail(
         "nullifier-used",
-        "another wallet has already used this credential for this tender",
+        "your organisation already holds this tender's bidding seat, taken with another wallet",
       );
     }
     if (body?.status === "registry-behind") {

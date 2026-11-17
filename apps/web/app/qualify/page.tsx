@@ -1,7 +1,13 @@
+import { auth } from "@clerk/nextjs/server";
 import Link from "next/link";
 import { Header } from "@/components/site/Header";
 import { ProveQualification } from "@/components/site/ProveQualification";
-import { QUALIFICATION_DESCRIPTION, tenderFrom } from "@/lib/v2/qualification";
+import {
+  QUALIFICATION_DESCRIPTION,
+  proveAvailability,
+  tenderFrom,
+} from "@/lib/v2/qualification";
+import { sessionTenant } from "@/lib/v2/tenant";
 
 export const dynamic = "force-dynamic";
 
@@ -9,8 +15,24 @@ export const dynamic = "force-dynamic";
  * The qualification proof, on a page of its own.
  *
  * It was the standalone twin of the gate on the V1 bid page; that page is gone, so this is now the
- * only way to make the proof. Public, because proving your own wallet's attributes needs no account
- * and the public evidence page links here.
+ * only way to make the proof.
+ *
+ * PUBLIC TO READ, GATED TO ACT, and the two halves have different reasons. The page is public
+ * because its *disclosures* are: it carries `QUALIFICATION_DESCRIPTION` and what a verified
+ * identity does not establish — not evidence of trading, solvency or authority to contract — which
+ * spec 1 requires wherever the policy is shown, and the public evidence page links here. Hiding
+ * that behind sign-in removes public transparency and buys nothing.
+ *
+ * The act is gated because the organisation has to come from the session. A qualification is now
+ * recorded against the organisation, so one company holds one bidding seat per tender; if the
+ * company could be named by whoever is asking, a competitor could claim another company's seat
+ * against an address they control. That is the security property of the whole change, and it is
+ * why the earlier justification here — "proving your own wallet's attributes needs no account" —
+ * is no longer true: the proof is no longer only about the wallet.
+ *
+ * The refusal is the verify route's; this is an explanation in front of it, in its own words, and
+ * it names the next step rather than reading as an error. A supplier arrives here straight from a
+ * public notice, where "register your company" is a step they have not taken yet.
  *
  * The tender comes from the query string, and used to be the literal `1`. Since this is the only
  * qualification surface, that meant a supplier could qualify for RFQ 1 and for nothing else —
@@ -26,6 +48,10 @@ export default async function QualifyPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const tenderId = tenderFrom((await searchParams).tender);
+  // Both, because the two unavailable states have different next steps and `sessionTenant` returns
+  // null for either. It is the only thing `auth()` is read for here.
+  const [tenant, { userId }] = await Promise.all([sessionTenant(), auth()]);
+  const gate = proveAvailability({ signedIn: Boolean(userId), organisation: tenant !== null });
   return (
     <div className="shell">
       <Header />
@@ -54,8 +80,31 @@ export default async function QualifyPage({
                 and it is why one credential can qualify one wallet per tender and no more.
               </div>
             </div>
-          ) : (
+          ) : gate.can ? (
             <ProveQualification tenderId={tenderId} />
+          ) : (
+            <div className="panel">
+              <div className="head">
+                Prove you may bid
+                <span className="hint">
+                  {gate.because === "signed-out" ? "needs an account" : "needs a company"}
+                </span>
+              </div>
+              <div className="note">{gate.say}</div>
+              <div className="note">
+                {gate.because === "signed-out" ? (
+                  <Link href="/sign-in">Sign in to continue →</Link>
+                ) : (
+                  <Link href="/app/choose-organization">Register or choose your company →</Link>
+                )}
+              </div>
+              <div className="note">
+                A qualification is recorded against the company, so one company holds one bidding
+                seat on a tender however many wallets its people hold. That only works while the
+                company is read from your session: a company named by whoever is asking would let a
+                competitor claim your seat against an address they control.
+              </div>
+            </div>
           )}
         </div>
         <div className="right">
