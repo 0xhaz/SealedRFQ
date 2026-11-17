@@ -37,6 +37,13 @@ const SESSION_UNREADABLE =
  * The bidder must therefore be a live `wallet_links` row of the acting organisation. That also
  * agrees with sub-project 1's custody decision, where the bidding wallet is a company-owned Safe.
  *
+ * OF THE ORGANISATION, AND IT IS WORTH SAYING WHAT THAT COST BEFORE IT WAS TRUE. The check asked
+ * `listMemberWallets`, which row-level security scopes to the asker's own links for anybody who is
+ * not an administrator, while the live-address index is global — so one person holds the link for
+ * the company Safe and this refusal fired for all of their colleagues, telling them to link a
+ * wallet the index forbids them to link. `bidderAccountType` now asks 0036's organisation-wide
+ * scalar, and the sentence below says what the code checks and gives advice that can be taken.
+ *
  * TWO SENTENCES, BECAUSE THEY ARE TWO FACTS. `"unlinked"` is a fact about the address. `"unknown"`
  * is a fact about us: the lookup failed, so we know nothing about the address at all. Both fail
  * closed, and they must not share wording — telling a supplier their wallet is not linked when the
@@ -44,9 +51,9 @@ const SESSION_UNREADABLE =
  * sends nobody to look at our database.
  */
 const BIDDER_NOT_LINKED =
-  "that address is not one of your organisation's linked wallets, so no challenge was issued for it: a tender's seat is recorded against the address that claims it and can never be moved off it, so link the wallet you will bid from and ask again";
+  "that address is not a live wallet link of your organisation — nobody there has linked it, neither you nor a colleague — so no challenge was issued for it: a tender's seat is recorded against the address that claims it and can never be moved off it. Link that wallet from your own account and ask again; if linking is refused because the address is already linked to another account, that account has to revoke its link first, because only one live link exists per address";
 const BIDDER_LINK_UNCHECKED =
-  "your organisation's wallet links could not be read, so no challenge was issued; this is not us saying that address is unlinked — we could not check at all — and it is ours to fix rather than yours";
+  "that address could not be checked against your organisation's wallet links, so no challenge was issued; this is not us saying that address is unlinked — we could not check at all — and it is ours to fix rather than yours";
 
 /**
  * Ask for something to prove.

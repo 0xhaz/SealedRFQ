@@ -37,7 +37,7 @@ const authMock = vi.hoisted(() => vi.fn());
 const upsertUser = vi.hoisted(() => vi.fn());
 const upsertOrganization = vi.hoisted(() => vi.fn());
 const bindCredentialToOrg = vi.hoisted(() => vi.fn());
-const listMemberWallets = vi.hoisted(() => vi.fn());
+const orgLiveWalletKind = vi.hoisted(() => vi.fn());
 const verifyQualificationPresentation = vi.hoisted(() => vi.fn());
 const getPublicData = vi.hoisted(() => vi.fn());
 /** A constructor, so `new` in the route produces something with the one method it calls. */
@@ -55,9 +55,9 @@ vi.mock("@sealedrfq/db", () => ({
     }
   },
   bindCredentialToOrg,
+  orgLiveWalletKind,
 }));
 vi.mock("@sealedrfq/db/identity", () => ({ upsertUser, upsertOrganization }));
-vi.mock("@sealedrfq/db/signers", () => ({ listMemberWallets }));
 vi.mock("@sealedrfq/concordium/presentation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@sealedrfq/concordium/presentation")>()),
   verifyQualificationPresentation,
@@ -74,6 +74,7 @@ vi.mock("@concordium/web-sdk", async (importOriginal) => ({
   VerifiablePresentation: { fromString: (s: string) => JSON.parse(s) },
 }));
 
+import { CHAIN_ID } from "@/lib/chain";
 import { precheckChallenge } from "@sealedrfq/concordium/presentation";
 import { recordQualification } from "../lib/agent";
 import { purposeFor } from "../lib/v2/qualification";
@@ -101,17 +102,31 @@ const routes = async () => ({
   verify: (await import("../app/api/concordium/verify/route")).POST,
 });
 
-const link = (address: string, account_type: "eoa" | "contract") => ({
-  id: "33333333-3333-4333-8333-333333333333",
-  user_id: USER_UUID,
-  clerk_user_id: CLERK_USER,
-  chain_namespace: "eip155",
-  chain_id: 1,
-  address,
-  account_type,
-  verified_at: "2026-01-01T00:00:00Z",
-  revoked_at: null,
-});
+/**
+ * Which addresses this organisation holds a live link for, and what kind each is.
+ *
+ * Stands in for `app.org_live_wallet_kind` (0036), whose answer is NOT this organisation's list but
+ * one value about one address the caller named — which is why the mock is a lookup rather than an
+ * array. WHOSE link it is does not appear, deliberately: a colleague's link answers for everybody
+ * at the company, and that is the fix this mock is the web half of.
+ *
+ * Addresses are folded here because the function folds them: 0011 stores `eip155` addresses
+ * lowercase, so a checksummed spelling is the same address.
+ *
+ * AND THE MOCK IS WHY THE DEFECT SURVIVED, so it is worth naming what holds it honest. The guard
+ * used to ask `listMemberWallets`, this file mocked it, and no test here could see that
+ * row-level security scoped the real read to the asker's own links. The organisation scoping is
+ * therefore proved against a real Postgres in `packages/db/test/orgWallet.test.ts` — including the
+ * case a colleague linked the Safe — and this file is left to prove what the routes DO with the
+ * answer.
+ */
+const linked = (...entries: [string, "eoa" | "contract"][]) => {
+  const kinds = new Map(entries.map(([address, kind]) => [address.toLowerCase(), kind]));
+  orgLiveWalletKind.mockImplementation(
+    async (_user: string, _org: string, wallet: { address: string }) =>
+      kinds.get(wallet.address.toLowerCase()) ?? null,
+  );
+};
 
 /** The agent's answer to `POST /qualifications`, and the body it was asked with. */
 const agentReplies = (status: number, body: unknown) => {
@@ -135,7 +150,7 @@ beforeEach(() => {
    * failing closed is the only safe answer. Every test about something else therefore needs a
    * linked address, and the tests about the refusal name an address that is deliberately absent.
    */
-  listMemberWallets.mockResolvedValue([link(A.toLowerCase(), "contract"), link(B, "contract")]);
+  linked([A, "contract"], [B, "contract"]);
   verifyQualificationPresentation.mockResolvedValue({ ok: true, subjects: [DID] });
   getPublicData.mockResolvedValue([{}]);
 });
@@ -433,17 +448,30 @@ describe("an unlinked bidder address is refused rather than warned about", () =>
 
   it("names a linked Safe as a contract, before any proof is made", async () => {
     // Lowercased in the row, checksummed in the request: one address.
-    listMemberWallets.mockResolvedValue([link(A.toLowerCase(), "contract")]);
+    linked([A.toLowerCase(), "contract"]);
     const issued = await (await issue()).json();
     expect(issued.bidderAccountType).toBe("contract");
     expect(issued.challenge).toMatch(/^[0-9a-f]{64}$/);
+
+    /*
+     * WHAT THE LOOKUP WAS ASKED, which is the correction itself and not a detail of the mock. The
+     * question is put about the SESSION'S ORGANISATION — not the asker — and about the chain a bid
+     * is made on, in the namespace links are created with. A user-scoped question answered the
+     * wrong thing for every colleague of whoever linked the company Safe, and `orgLiveWalletKind`
+     * is only organisation-scoped if it is handed the organisation.
+     */
+    expect(orgLiveWalletKind).toHaveBeenCalledWith(USER_UUID, ORG_UUID, {
+      chainNamespace: "eip155",
+      chainId: CHAIN_ID,
+      address: A,
+    });
   });
 
   it("names a linked ordinary key as an eoa, and still issues a challenge for it", async () => {
     // A linked EOA is warned about, not refused: it is the company's wallet, and the warning is
     // that the seat binds to a personal key. Refusing it would be refusing a custody choice we
     // only recommend against.
-    listMemberWallets.mockResolvedValue([link(A, "eoa")]);
+    linked([A, "eoa"]);
     const issued = await (await issue()).json();
     expect(issued.bidderAccountType).toBe("eoa");
     expect(issued.challenge).toMatch(/^[0-9a-f]{64}$/);
@@ -456,7 +484,7 @@ describe("an unlinked bidder address is refused rather than warned about", () =>
     expect(body.ok).toBe(false);
     expect(body.reason).toBe("bidder_not_linked");
     expect(body.detail).toBe(
-      "that address is not one of your organisation's linked wallets, so no challenge was issued for it: a tender's seat is recorded against the address that claims it and can never be moved off it, so link the wallet you will bid from and ask again",
+      "that address is not a live wallet link of your organisation — nobody there has linked it, neither you nor a colleague — so no challenge was issued for it: a tender's seat is recorded against the address that claims it and can never be moved off it. Link that wallet from your own account and ask again; if linking is refused because the address is already linked to another account, that account has to revoke its link first, because only one live link exists per address",
     );
     // Nothing to take to a wallet: the whole point of refusing here is that the prompt is not spent.
     expect(body.challenge).toBeUndefined();
@@ -464,7 +492,7 @@ describe("an unlinked bidder address is refused rather than warned about", () =>
   });
 
   it("refuses a failed link lookup as ours, without telling the supplier their wallet is unlinked", async () => {
-    listMemberWallets.mockRejectedValue(new Error("no connection"));
+    orgLiveWalletKind.mockRejectedValue(new Error("no connection"));
     const refused = await issue();
     // 503, because a seat written for an address we could not check is as permanent as one written
     // for a typo — but the fault is ours and the status says so.
@@ -472,12 +500,12 @@ describe("an unlinked bidder address is refused rather than warned about", () =>
     const body = await refused.json();
     expect(body.reason).toBe("bidder_link_unchecked");
     expect(body.detail).toBe(
-      "your organisation's wallet links could not be read, so no challenge was issued; this is not us saying that address is unlinked — we could not check at all — and it is ours to fix rather than yours",
+      "that address could not be checked against your organisation's wallet links, so no challenge was issued; this is not us saying that address is unlinked — we could not check at all — and it is ours to fix rather than yours",
     );
     expect(body.challenge).toBeUndefined();
     // The two facts are not the same fact, and the sentence must not claim the stronger one.
     expect(body.detail).not.toBe(
-      "that address is not one of your organisation's linked wallets, so no challenge was issued for it: a tender's seat is recorded against the address that claims it and can never be moved off it, so link the wallet you will bid from and ask again",
+      "that address is not a live wallet link of your organisation — nobody there has linked it, neither you nor a colleague — so no challenge was issued for it: a tender's seat is recorded against the address that claims it and can never be moved off it. Link that wallet from your own account and ask again; if linking is refused because the address is already linked to another account, that account has to revoke its link first, because only one live link exists per address",
     );
     expect(body.detail).toMatch(/could not check/);
   });
@@ -487,7 +515,7 @@ describe("an unlinked bidder address is refused rather than warned about", () =>
     // Linked when the challenge is asked for, gone by the time the proof arrives.
     const issued = await (await challenge(post({ tenderId: 7, bidder: A }))).json();
     expect(issued.challenge).toMatch(/^[0-9a-f]{64}$/);
-    listMemberWallets.mockResolvedValue([link(B, "contract")]);
+    linked([B, "contract"]);
 
     const refused = await verify(
       post({ tenderId: 7, bidder: A, challenge: issued.challenge, presentation: PRESENTATION }),
@@ -496,11 +524,11 @@ describe("an unlinked bidder address is refused rather than warned about", () =>
     const body = await refused.json();
     expect(body.reason).toBe("bidder_not_linked");
     expect(body.detail).toBe(
-      "that address is not a live wallet link of this organisation's, so this tender's seat was not claimed for it: a seat is written against one address and cannot be moved off it afterwards, which makes a wrong address unrecoverable; re-link the wallet you intend to bid from and prove again, since the challenge you answered has not been spent",
+      "that address is not a live wallet link of this organisation's — nobody here holds one for it now, neither you nor a colleague — so this tender's seat was not claimed for it: a seat is written against one address and cannot be moved off it afterwards, which makes a wrong address unrecoverable; link that wallet again, from your own account or from the colleague's who revoked it, and prove again, since the challenge you answered has not been spent",
     );
     // Its own words, not the challenge route's, so a test of one cannot pass against the other.
     expect(body.detail).not.toBe(
-      "that address is not one of your organisation's linked wallets, so no challenge was issued for it: a tender's seat is recorded against the address that claims it and can never be moved off it, so link the wallet you will bid from and ask again",
+      "that address is not a live wallet link of your organisation — nobody there has linked it, neither you nor a colleague — so no challenge was issued for it: a tender's seat is recorded against the address that claims it and can never be moved off it. Link that wallet from your own account and ask again; if linking is refused because the address is already linked to another account, that account has to revoke its link first, because only one live link exists per address",
     );
     // Refused before anything irreversible: no node round trip, no verification — which is what
     // spends the challenge — no binding row, and no agent call.
@@ -513,7 +541,7 @@ describe("an unlinked bidder address is refused rather than warned about", () =>
   it("refuses a failed lookup at verify as ours, and says the proof was not spent", async () => {
     const { challenge, verify } = await routes();
     const issued = await (await challenge(post({ tenderId: 7, bidder: A }))).json();
-    listMemberWallets.mockRejectedValue(new Error("no connection"));
+    orgLiveWalletKind.mockRejectedValue(new Error("no connection"));
 
     const refused = await verify(
       post({ tenderId: 7, bidder: A, challenge: issued.challenge, presentation: PRESENTATION }),
@@ -522,10 +550,10 @@ describe("an unlinked bidder address is refused rather than warned about", () =>
     const body = await refused.json();
     expect(body.reason).toBe("bidder_link_unchecked");
     expect(body.detail).toBe(
-      "this organisation's wallet links could not be read, so nothing was recorded for that address; we could not check whether it is linked rather than finding that it is not, and that is ours to fix — the proof you are holding was not used, so it can be presented again",
+      "that address could not be checked against this organisation's wallet links, so nothing was recorded for it; we could not check whether it is linked rather than finding that it is not, and that is ours to fix — the proof you are holding was not used, so it can be presented again",
     );
     expect(body.detail).not.toBe(
-      "your organisation's wallet links could not be read, so no challenge was issued; this is not us saying that address is unlinked — we could not check at all — and it is ours to fix rather than yours",
+      "that address could not be checked against your organisation's wallet links, so no challenge was issued; this is not us saying that address is unlinked — we could not check at all — and it is ours to fix rather than yours",
     );
     expect(verifyQualificationPresentation).not.toHaveBeenCalled();
     expect(await store.peek(issued.challenge)).toBeDefined();

@@ -153,8 +153,9 @@ export default async function QualifyPage({
               {SEAT_BELONGS_TO_COMPANY} If a colleague has already proved for this tender, the seat
               is held by their wallet and cannot be moved to another address — by them, by you, or
               by us — so bid it from the wallet that holds it. The address a seat is claimed for has
-              to be one of the company's linked wallets, which is what stops a mistyped address
-              taking a seat nobody can free.
+              to be a wallet somebody at the company has linked — yours or a colleague's, which
+              counts the same — and that is what stops a mistyped address taking a seat nobody can
+              free.
             </div>
           </div>
 

@@ -147,7 +147,7 @@ describe("seatWarningFor", () => {
       because: "company-safe",
       tone: "note",
       heading: "Bidding from a company Safe.",
-      say: "That address is one of your company's linked Safes, which is the wallet to bid from: the seat it takes is held by the company and not by one person's keys. It still binds for this tender and cannot be moved to another address afterwards, so prove with the Safe you mean to bid from.",
+      say: "That address is one of your company's linked Safes — linked by you or by a colleague, which counts the same — and it is the wallet to bid from: the seat it takes is held by the company and not by one person's keys. It still binds for this tender and cannot be moved to another address afterwards, so prove with the Safe you mean to bid from.",
     });
     // Reassurance is not permission to leave out the part that is still irreversible.
     expect(seat?.say).toMatch(/cannot be moved to another address/);
@@ -161,7 +161,7 @@ describe("seatWarningFor", () => {
       because: "wallet-not-linked",
       tone: "warn",
       heading: "That address is not one of your company's.",
-      say: "That address is not one of your company's linked wallets, so no proof will be made for it. This is refused rather than warned about, because a seat taken by a mistyped address can never be freed: link the wallet you mean to bid from, then prove with it.",
+      say: "That address is not a live wallet link of your company's — nobody here has linked it, neither you nor a colleague — so no proof will be made for it. This is refused rather than warned about, because a seat taken by a mistyped address can never be freed: link that wallet from your own account and prove with it. If linking is refused because the address is already linked to another account, that account holds it and has to revoke its link first, because only one live link exists per address.",
     });
   });
 
@@ -171,7 +171,7 @@ describe("seatWarningFor", () => {
       because: "link-not-checked",
       tone: "warn",
       heading: "We could not check that address.",
-      say: "Your company's wallet links could not be read just now, so the proof cannot be made for that address. That is not us saying the address is unlinked — we could not check — and it is ours to fix rather than yours.",
+      say: "That address could not be checked against your company's wallet links just now, so the proof cannot be made for it. That is not us saying the address is unlinked — we could not check — and it is ours to fix rather than yours.",
     });
     // A failed lookup is a fact about us. Fails closed, and says whose fault it is.
     expect(seat?.say).toMatch(/ours to fix/);

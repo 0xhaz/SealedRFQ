@@ -118,3 +118,7 @@ export * from "./presentationChallenges.js";
 // store, and the cycle below is the same one `workspace.ts` has always had — this module imports
 // `withTenant` from this file and is re-exported by it.
 export * from "./qualificationBinding.js";
+// The organisation-scoped wallet lookup, from the root for the same reason and with the same
+// cycle: its callers are the two Concordium routes, which already import from here, and it is the
+// question they must ask before a seat is claimed for an address.
+export * from "./orgWallet.js";

@@ -108,7 +108,12 @@ export function proveAvailability(session: {
 }
 
 /**
- * What this organisation's own wallet links say about the address a seat would be claimed for.
+ * What the organisation's wallet links say about the address a seat would be claimed for.
+ *
+ * The organisation's, and that means any member's: a link made by one colleague answers for all of
+ * them, because only one account anywhere may hold a live link for an address and the seat belongs
+ * to the company either way. `lib/v2/bidderWallet.ts` is where that is resolved and carries the
+ * reason it is not the asker's own links.
  *
  * The four answers are four different facts and `"unknown"` is not a worse `"unlinked"`: it means
  * the lookup failed, so nothing is known about the address at all.
@@ -136,13 +141,25 @@ export const SEAT_BINDS_TO_PERSONAL_WALLET =
   "That address is a personal wallet of your company's rather than a company Safe. Prove with it and your company's one seat on this tender is held by that address for good: revoking the qualification does not free the seat, and nobody — not you, not an operator here — can move it to another address, because transferring a seat is not built. A company-owned Safe is the wallet to bid from, because the seat then outlives whoever holds the keys.";
 
 export const SEAT_BINDS_TO_COMPANY_SAFE =
-  "That address is one of your company's linked Safes, which is the wallet to bid from: the seat it takes is held by the company and not by one person's keys. It still binds for this tender and cannot be moved to another address afterwards, so prove with the Safe you mean to bid from.";
+  "That address is one of your company's linked Safes — linked by you or by a colleague, which counts the same — and it is the wallet to bid from: the seat it takes is held by the company and not by one person's keys. It still binds for this tender and cannot be moved to another address afterwards, so prove with the Safe you mean to bid from.";
 
+/**
+ * The refusal, and the ADVICE IN IT HAS TO BE POSSIBLE FOR WHOEVER READS IT.
+ *
+ * It used to end "link the wallet you mean to bid from", which for most readers could not be done:
+ * `wallet_links_live_address` (0011) is a global unique index on a live
+ * (namespace, chain, lower(address)), so one account anywhere holds the live link for an address.
+ * While the check was user-scoped, every colleague of the person who had linked the company Safe
+ * was refused and then told to do the one thing that index forbids. The check is organisation-wide
+ * now (0036), so a colleague's link answers for everybody here — which leaves exactly one way to
+ * reach this sentence with the address genuinely held elsewhere, and that is the case the advice
+ * names.
+ */
 export const SEAT_WALLET_NOT_LINKED =
-  "That address is not one of your company's linked wallets, so no proof will be made for it. This is refused rather than warned about, because a seat taken by a mistyped address can never be freed: link the wallet you mean to bid from, then prove with it.";
+  "That address is not a live wallet link of your company's — nobody here has linked it, neither you nor a colleague — so no proof will be made for it. This is refused rather than warned about, because a seat taken by a mistyped address can never be freed: link that wallet from your own account and prove with it. If linking is refused because the address is already linked to another account, that account holds it and has to revoke its link first, because only one live link exists per address.";
 
 export const SEAT_LINK_NOT_CHECKED =
-  "Your company's wallet links could not be read just now, so the proof cannot be made for that address. That is not us saying the address is unlinked — we could not check — and it is ours to fix rather than yours.";
+  "That address could not be checked against your company's wallet links just now, so the proof cannot be made for it. That is not us saying the address is unlinked — we could not check — and it is ours to fix rather than yours.";
 
 export const SEAT_TAKEN_BY_A_COLLEAGUE =
   "The seat is your company's and a colleague's wallet is already holding it. It cannot be moved to this address, by you or by us: moving a seat between wallets is not built yet, so bid this tender from the wallet that holds the seat.";

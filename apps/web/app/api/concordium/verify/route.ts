@@ -49,14 +49,20 @@ const SESSION_UNREADABLE =
  * leaves it set, so an address recorded here holds the company's only seat on this tender for good
  * — not even an operator with `QUALIFIER_ROLE` can move it.
  *
+ * A LIVE LINK OF THE ORGANISATION'S, WHICH IS WIDER THAN IT USED TO BE AND IS WHY BOTH SENTENCES
+ * NAME A COLLEAGUE. The check asked `listMemberWallets`, which row-level security scopes to the
+ * asker's own links for anybody who is not an administrator; the live-address index is global, so
+ * the one colleague who linked the company Safe was the only person these refusals let through.
+ * `bidderAccountType` now asks 0036's organisation-wide scalar.
+ *
  * Checked before `precheckChallenge` and before the node, so a refusal costs no round trip and,
  * more importantly, cannot reach `verifyQualificationPresentation`, which consumes the challenge.
  * The presentation the supplier is holding is therefore still good, and both sentences say so.
  */
 const BIDDER_LINK_GONE =
-  "that address is not a live wallet link of this organisation's, so this tender's seat was not claimed for it: a seat is written against one address and cannot be moved off it afterwards, which makes a wrong address unrecoverable; re-link the wallet you intend to bid from and prove again, since the challenge you answered has not been spent";
+  "that address is not a live wallet link of this organisation's — nobody here holds one for it now, neither you nor a colleague — so this tender's seat was not claimed for it: a seat is written against one address and cannot be moved off it afterwards, which makes a wrong address unrecoverable; link that wallet again, from your own account or from the colleague's who revoked it, and prove again, since the challenge you answered has not been spent";
 const BIDDER_LINK_UNVERIFIABLE =
-  "this organisation's wallet links could not be read, so nothing was recorded for that address; we could not check whether it is linked rather than finding that it is not, and that is ours to fix — the proof you are holding was not used, so it can be presented again";
+  "that address could not be checked against this organisation's wallet links, so nothing was recorded for it; we could not check whether it is linked rather than finding that it is not, and that is ours to fix — the proof you are holding was not used, so it can be presented again";
 /*
  * THE SENTENCE SAYS THE PROOF IS SPENT, because it is. `verifyQualificationPresentation` consumes
  * the challenge on success — atomically, and before this function returns — so by the time a
