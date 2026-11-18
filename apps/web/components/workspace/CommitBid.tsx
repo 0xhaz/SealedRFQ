@@ -103,6 +103,7 @@ type Stage =
   | "recording"
   | "done"
   | "unrecorded"
+  | "unconfirmed"
   | "failed";
 
 export const SAFE_CANNOT_SIGN_SAY =
@@ -117,6 +118,33 @@ export const CHECKING_WALLET_SAY =
   "Checking what your company has recorded about this wallet, and whether it may commit a bid.";
 export const SAME_FILE_AGAIN_SAY =
   "The same file, byte for byte: this writes out the receipt you downloaded before committing, from the record this browser still holds. It sends no transaction and spends nothing.";
+/**
+ * THE SENTENCE FOR A TRANSACTION THAT EXISTS AND WHOSE FATE THIS PAGE DOES NOT KNOW.
+ *
+ * `setSent` is called before the receipt is waited for, because from that moment a commitment may
+ * exist whatever this client learns next. Until this sentence there was nothing that SAID so: the
+ * receipt read failing landed in the same catch as a reverted transaction, and the panel asserted
+ * "Nothing was committed." over a hash the page was holding. A bidder who read that and stopped
+ * forfeited the deposit at the reveal deadline.
+ *
+ * It states BOTH outcomes and claims neither, which is what `REVEAL_UNCONFIRMED_SAY` does for the
+ * same situation on the reveal surface. It names the risk to the secret as a FACT rather than as an
+ * instruction, because this panel has no seal control to warn anyone off: a bidder who reloads gets
+ * one, and what they need to know is what it would cost, not which button to avoid.
+ */
+export const COMMIT_UNCONFIRMED_SAY =
+  "Your wallet submitted this transaction and returned its hash, so that transaction exists — what failed is this page reading its receipt. Until the chain is asked again this page cannot say what became of it. If it landed, the deposit has been taken and the commitment is live, and a sealed bid that is never revealed forfeits that deposit to the buyer. If it did not, nothing has been committed and nothing has been spent. Either way this browser's copy of the secret and the file you downloaded are what can reveal the bid, and sealing this bid again would replace that copy.";
+/**
+ * And the sentence for the outcome this page DID establish. Separate from the one above on purpose:
+ * conflating a receipt that came back reverted with a receipt that could not be read would make one
+ * of the two sentences false every time it was shown, which is the defect this branch keeps finding.
+ */
+export const COMMIT_REVERTED_SAY =
+  "The transaction was mined and reverted, so nothing was committed: the registry holds no commitment from this bid and the deposit was not taken. The gas it cost is spent. Your seal is unchanged and the secret this browser holds is still the secret for it.";
+export const RECHECK_SENDS_NOTHING_SAY =
+  "Reading the chain again sends no transaction and spends nothing: it asks the registry what became of the hash above. If it landed, this also writes down which document version you priced and which terms you accepted.";
+export const RECORD_SENDS_NOTHING_SAY =
+  "This sends no transaction and spends nothing: it only writes down what the bid answered.";
 
 const usdc = (v: bigint) => `${formatUnits(v, 6)} USDC`;
 
@@ -214,6 +242,8 @@ export function CommitBid({
    * statement about the bid, and a failed re-download must not erase it to report itself.
    */
   const [reoffered, setReoffered] = useState<string>();
+  /** Whether a re-read of the lost transaction's receipt is in flight. */
+  const [rechecking, setRechecking] = useState(false);
   /** Two fast account switches must not leave the answer about one address beside another. */
   const askToken = useRef(0);
 
@@ -592,10 +622,23 @@ export function CommitBid({
       // Before the wait, because from here on a commitment exists whatever this client learns next.
       setSent(txHash);
 
-      const receipt = await waitForTransactionReceipt(config, {
-        hash: txHash,
-        chainId: chainId as never,
-      });
+      // THE RECEIPT READ IS ITS OWN TRY, because its failure is a different fact from the
+      // transaction failing. A dropped connection or an RPC timeout here leaves a transaction that
+      // may well be mined and this page unable to say which — `unconfirmed` is that state, and it
+      // is emphatically not "nothing was committed". Everything the outer catch can still reach
+      // after `setSent` is a receipt that came back UNSUCCESSFUL, which is a known outcome.
+      let receipt: Awaited<ReturnType<typeof waitForTransactionReceipt>>;
+      try {
+        receipt = await waitForTransactionReceipt(config, {
+          hash: txHash,
+          chainId: chainId as never,
+        });
+      } catch (e) {
+        console.error("the commit transaction's receipt could not be read", e);
+        setMessage(describeTxError(e));
+        setStage("unconfirmed");
+        return;
+      }
       if (receipt.status !== "success") throw new Error("the transaction reverted");
       setCommitted({ txHash });
     } catch (e) {
@@ -608,6 +651,41 @@ export function CommitBid({
     // read, a driver error — would otherwise land in the catch above and render "Nothing was
     // committed." over a bid that exists. A bidder who reads that places a second bid or throws
     // away the reveal file for the first.
+    await record(txHash);
+  }
+
+  /**
+   * Ask the chain again what became of a transaction this page lost track of. It SENDS NOTHING: it
+   * reads one receipt, and on success it goes on to the recording the lost path never reached.
+   *
+   * THERE IS NO BARE "RECORD IT NOW" IN THAT STATE, DELIBERATELY. `bid_bindings` has no path to
+   * withdraw a row, and a binding written for a transaction that turns out never to have landed
+   * claims a bid that does not exist — which is the reason this component records AFTER the chain
+   * in the first place. So the recording is reached THROUGH the answer rather than offered beside
+   * the question, and this is the control that gets the bidder there.
+   */
+  async function recheck(txHash: Hex) {
+    setRechecking(true);
+    let receipt: Awaited<ReturnType<typeof waitForTransactionReceipt>>;
+    try {
+      receipt = await waitForTransactionReceipt(config, {
+        hash: txHash,
+        chainId: chainId as never,
+      });
+    } catch (e) {
+      console.error("the commit transaction's receipt could not be read", e);
+      setMessage(describeTxError(e));
+      setRechecking(false);
+      return;
+    }
+    setRechecking(false);
+    if (receipt.status !== "success") {
+      setMessage(undefined);
+      setStage("failed");
+      return;
+    }
+    setCommitted({ txHash });
+    setMessage(undefined);
     await record(txHash);
   }
 
@@ -742,9 +820,55 @@ export function CommitBid({
           >
             {busy ? "Recording…" : "Record it now"}
           </button>
-          <span className="under-button">
-            This sends no transaction and spends nothing: it only writes down what the bid answered.
-          </span>
+          <span className="under-button">{RECORD_SENDS_NOTHING_SAY}</span>
+        </div>
+        {fileAgain()}
+      </div>
+    );
+  }
+
+  /**
+   * THE PANEL FOR A TRANSACTION THAT EXISTS AND WHOSE FATE THIS PAGE DOES NOT KNOW.
+   *
+   * It is `stage === "unconfirmed"` and nothing else: the receipt read threw after the wallet had
+   * returned a hash. `sent` is necessarily set here, because that stage is only reached below
+   * `setSent`, and `committed` is necessarily unset, because it is only set after a receipt came
+   * back successful.
+   *
+   * IT IS AN EARLY RETURN FOR THE REASON THE SENTENCE GIVES. The state used to fall through to the
+   * main render, where the only live controls were the seal buttons — and sealing again replaces
+   * this browser's copy of the secret for what may be a LIVE commitment, which is the one action
+   * that can turn a recoverable confusion into a forfeited deposit. So this screen offers the
+   * question instead: read the chain again, and keep the file.
+   */
+  if (stage === "unconfirmed") {
+    return (
+      <div className="panel">
+        <div className="head">
+          Your bid<span className="hint">sent, fate not established</span>
+        </div>
+        <div className="note warn" role="alert">
+          <b>A commit transaction was sent and this page could not read its receipt.</b>{" "}
+          {COMMIT_UNCONFIRMED_SAY}
+          <br />
+          <span className="mono-sm">{sent}</span>
+          {message && (
+            <>
+              <br />
+              {message}
+            </>
+          )}
+        </div>
+        <div className="panel-body">
+          <button
+            className="btn-primary"
+            type="button"
+            disabled={rechecking || sent === undefined}
+            onClick={() => sent !== undefined && void recheck(sent)}
+          >
+            {rechecking ? "Reading the chain…" : "Read the chain again"}
+          </button>
+          <span className="under-button">{RECHECK_SENDS_NOTHING_SAY}</span>
         </div>
         {fileAgain()}
       </div>
@@ -1053,9 +1177,27 @@ export function CommitBid({
                   {SEAL_MISMATCH_SAY}
                 </div>
               )}
-              {stage === "failed" && (
+              {/* "Nothing was committed." is gated on there being NO transaction, because that
+                  is the only state it is true of. A hash this page is holding and a sentence
+                  denying the transaction cannot both be on screen. */}
+              {stage === "failed" && sent === undefined && (
                 <div className="note warn" role="alert">
                   <b>Nothing was committed.</b> {message}
+                </div>
+              )}
+              {/* A receipt that came back UNSUCCESSFUL, which is the only way the catch is reached
+                  once a hash exists: the read failing is `unconfirmed` and returns above. */}
+              {stage === "failed" && sent !== undefined && (
+                <div className="note warn" role="alert">
+                  <b>The transaction was mined and reverted.</b> {COMMIT_REVERTED_SAY}
+                  <br />
+                  <span className="mono-sm">{sent}</span>
+                  {message && (
+                    <>
+                      <br />
+                      {message}
+                    </>
+                  )}
                 </div>
               )}
               {stage !== "failed" && message && (
