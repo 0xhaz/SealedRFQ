@@ -1076,7 +1076,7 @@ def _():
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        '  if (record.saltSource !== "signature") return { may: false, say: SECRET_WAS_RANDOM_SAY };\n',
+        '  if (record.saltSource !== "signature") return { may: false, because: "no-signature-recovery" };\n',
         "",
     )
 
@@ -1155,14 +1155,14 @@ def _():
 
 
 @mutation(
-    "the chain is asked about whoever is connected instead of about the bid being revealed",
-    "reads the commitment for the bid being revealed and not for whoever is connected",
+    "THE SUBJECT: an uploaded file outranks the bidder's own record and redirects the whole surface",
+    "lets this browser's own record outrank an uploaded file, always",
 )
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        "  return candidates.record?.bidder ?? candidates.file?.bidder ?? connected;\n",
-        "  return connected;\n",
+        '  if (candidates.record !== null) return { subject: candidates.record.bidder, from: "record" };\n',
+        "",
     )
 
 
@@ -1203,15 +1203,11 @@ def _():
 
 
 @mutation(
-    "the signature is asked for under an arrangement guessed rather than recorded",
-    "asks for the signature under the arrangement the record recorded",
+    "the signature is asked for under an arrangement no record this application writes ever has",
+    "signs the message this bid's own scope, and replaces only the salt",
 )
 def _():
-    replace(
-        "lib/v2/bidReveal.ts",
-        '  return record.derivedBy !== null && !same(record.derivedBy, record.bidder) ? "contract" : "eoa";\n',
-        '  return "eoa";\n',
-    )
+    replace("lib/v2/bidReveal.ts", '    kind: "eoa",\n', '    kind: "contract",\n')
 
 
 @mutation(
@@ -1282,8 +1278,8 @@ def _():
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        "    use !== null && sender?.may === true && isConnected",
-        "    use !== null && isConnected",
+        "    sender?.may === true &&\n",
+        "",
     )
 
 
@@ -1306,7 +1302,7 @@ def _():
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        "    const parsed = readRevealFile(await chosen.text());\n",
+        "    const parsed = readRevealFile(chosen ? await chosen.text() : null);\n",
         "    const parsed = { ok: true as const, secret: JSON.parse(await chosen.text()) };\n",
     )
 
@@ -1320,6 +1316,225 @@ def _():
     i = body.index("    if (revealOffered(verdict, facts)) {")
     j = body.index("    return (\n      <>", i)
     replace("app/app/[org]/requests/[id]/bid/page.tsx", body[i:j], "")
+
+
+
+# ================================================================ the reveal surface, fix round 1
+# Review hand-applied six mutations to the first draft and measured every one of them GREEN: the
+# component's wiring of the chain's commitment into `revealPlan`, the address `getBid` is asked
+# about, and the whole of the re-derivation composition had no evidence at all. These are those
+# mutations, plus the ones for the behaviour the round changed.
+
+
+@mutation(
+    "THE ORACLE AT THE WIRING: the component judges candidates against the record's own hash",
+    "feeds revealPlan the chain's commitment and never a candidate's own",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "          commitHash: target.commitHash,\n",
+        "          commitHash: record?.commitHash ?? target.commitHash,\n",
+    )
+
+
+@mutation(
+    "THE SUBJECT AT THE WIRING: getBid is asked about whichever wallet is connected",
+    "reads getBid about the subject rather than about whichever wallet is connected",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "        args: [BigInt(rfqId), subject],\n",
+        "        args: [BigInt(rfqId), (address ?? subject) as Hex],\n",
+    )
+
+
+@mutation(
+    "the record kept is whatever storage answered, not the record for this subject",
+    "keeps only a record that really belongs to the address it was loaded for",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  return same(loaded.bidder, subject) ? loaded : null;\n",
+        "  return loaded;\n",
+    )
+
+
+@mutation(
+    "the component stops asking whether the record belongs to the subject",
+    "decides nothing itself: the chain read, the plan, the sender and the file are all asked",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "      subject === null ? null : recordForSubject(loadBid(chainId, rfqId, subject), subject),\n",
+        "      subject === null ? null : loadBid(chainId, rfqId, subject),\n",
+    )
+
+
+@mutation(
+    "a re-derivation survives a change of subject and is judged against another bid's commitment",
+    "drops a re-derived secret when the bid being opened changes",
+)
+def _():
+    replace("components/workspace/RevealBid.tsx", "    setDerived(null);\n", "")
+
+
+# ---------------------------------------------------------------- the re-derivation composition
+@mutation(
+    "the signature is asked for over another bid's scope, so it derives a different salt",
+    "signs the message this bid's own scope, and replaces only the salt",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    // The record's own scope, because that is what the message was signed over at commit time.\n    chainId: record.chainId,\n",
+        "    chainId: 1,\n",
+    )
+
+
+@mutation(
+    "the signature is asked of the bidder rather than of the address the record names",
+    "refuses a record whose named deriver is not the bidding address",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    signer: offer.derivedBy,\n",
+        "    signer: record.bidder,\n",
+    )
+
+
+@mutation(
+    "the re-derived salt is not put into the candidate at all",
+    "signs the message this bid's own scope, and replaces only the salt",
+)
+def _():
+    replace("lib/v2/bidReveal.ts", "      salt: again.salt,\n", "      salt: record.salt,\n")
+
+
+@mutation(
+    "the candidate is spread from the record, so storage's own commitHash rides along at runtime",
+    "builds the candidate from the record's fields rather than spreading what storage held",
+)
+def _():
+    body = read("lib/v2/bidReveal.ts")
+    i = body.index("    candidate: {\n")
+    j = body.index("    },\n  };\n}", i) + len("    },\n")
+    replace(
+        "lib/v2/bidReveal.ts",
+        body[i:j],
+        "    candidate: { ...record, salt: again.salt },\n",
+    )
+
+
+@mutation(
+    "a wallet prompt the bidder dismissed rejects out of the re-derivation",
+    "reports a wallet prompt the bidder dismissed as a refusal rather than throwing",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  const again = await deriveSecretOrRefusal({\n",
+        "  const again = await deriveSecret({\n",
+    )
+    replace(
+        "lib/v2/bidReveal.ts",
+        'import { deriveSecretOrRefusal } from "@/lib/v2/bidCommit";\n',
+        'import { deriveSecret } from "@/lib/v2/bidSecret";\n',
+    )
+
+
+# ---------------------------------------------------------------- the transaction that exists
+@mutation(
+    "G7's SHAPE: the hash is held only after the receipt, so a dropped wait reports nothing happened",
+    "holds the hash before the receipt is waited for, and never says nothing was revealed over one",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        '    setSent(txHash);\n    let status: "success" | "reverted";\n',
+        '    let status: "success" | "reverted";\n',
+    )
+    replace(
+        "components/workspace/RevealBid.tsx",
+        '    if (status !== "success") {\n',
+        '    setSent(txHash);\n    if (status !== "success") {\n',
+    )
+
+
+@mutation(
+    "\"Nothing was revealed.\" is printed over a reveal whose hash this page already holds",
+    "holds the hash before the receipt is waited for, and never says nothing was revealed over one",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        '                  {stage === "failed" && sent === undefined && <b>Nothing was revealed. </b>}\n',
+        '                  {stage === "failed" && <b>Nothing was revealed. </b>}\n',
+    )
+
+
+# ---------------------------------------------------------------- no branch is a dead end
+@mutation(
+    "an uploaded file that named the wrong bid cannot be removed without reloading the page",
+    "keeps an uploaded file removable from every branch, including the ones that offer nothing",
+)
+def _():
+    body = read("components/workspace/RevealBid.tsx")
+    i = body.index("          {file !== null && (\n")
+    j = body.index("          {target === null ? (\n", i)
+    replace("components/workspace/RevealBid.tsx", body[i:j], "")
+
+
+@mutation(
+    "the surface does not say that the uploaded file chose the bid being read",
+    "says, in its own sentence, that the file chose the bid being read",
+)
+def _():
+    body = read("components/workspace/RevealBid.tsx")
+    i = body.index('          {subjectOf.from === "file" && (\n')
+    j = body.index("          {file !== null && (\n", i)
+    replace("components/workspace/RevealBid.tsx", body[i:j], "")
+
+
+# ---------------------------------------------------------------- the sentences this surface owns
+@mutation(
+    "no file chosen returns silently instead of saying so",
+    "says, in its own sentence, that no file was chosen at all",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  if (text === null) return { ok: false, say: NO_FILE_CHOSEN_SAY };\n",
+        '  if (text === null) return { ok: false, say: FILE_NOT_JSON_SAY };\n',
+    )
+
+
+@mutation(
+    "the panel stops telling an unconnected bidder why an address is what decides",
+    "says what it is doing while it has nothing to offer yet",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        '          <div className="note">{CONNECT_TO_LOOK_SAY}</div>\n',
+        "",
+    )
+
+
+@mutation(
+    "the delivery time on the confirmation line is rounded to whole days again",
+    "states the price and the delivery time exactly",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    secret.deliverySeconds % 86_400 === 0\n",
+        "    true\n",
+    )
 
 
 def restore():
