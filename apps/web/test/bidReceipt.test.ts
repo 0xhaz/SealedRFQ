@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { SavedBid } from "../lib/bidStore";
+import { type SavedBid, computeCommitment } from "../lib/bidStore";
 import { RECEIPT_KEEP_SAY, bidReceipt } from "../lib/v2/bidReceipt";
 import { readRevealFile } from "../lib/v2/bidReveal";
+import { buildSavedBid } from "../lib/v2/bidSecret";
 
 /**
  * The receipt, which is the reveal file.
@@ -18,24 +21,53 @@ import { readRevealFile } from "../lib/v2/bidReveal";
  * was ever read back by a real reveal.
  */
 
-const bid = (over: Partial<SavedBid> = {}): SavedBid => ({
-  chainId: 5042002,
-  rfqId: 7,
-  bidder: "0x00000000000000000000000000000000000000b1",
-  price: "12500000",
-  deliverySeconds: 1_209_600,
-  proposalHash: `0x${"cd".repeat(32)}`,
-  salt: `0x${"11".repeat(32)}`,
-  derivedBy: "0x00000000000000000000000000000000000000c2",
-  saltSource: "signature",
-  commitHash: `0x${"22".repeat(32)}`,
-  savedAt: 1_763_500_000_000,
-  ...over,
-});
-
 const REGISTRY = `0x${"ab".repeat(20)}` as const;
 const ROOT = `0x${"33".repeat(32)}` as const;
 const TERMS = `0x${"44".repeat(32)}` as const;
+const BIDDER = "0x00000000000000000000000000000000000000b1" as const;
+const SIGNER = "0x00000000000000000000000000000000000000c2" as const;
+const PROPOSAL = `0x${"cd".repeat(32)}` as const;
+const SALT = `0x${"11".repeat(32)}` as const;
+const PRICE = 12_500_000n;
+const DELIVERY = 1_209_600;
+const SEALED_AT = 1_763_500_000_000;
+
+/**
+ * THE RECORD A REAL BID PRODUCES, not a hand-written object of the same shape.
+ *
+ * `buildSavedBid` is the one constructor the commit surface uses, and its `commitHash` is the real
+ * `computeCommitment` over the real preimage — so the round-trip below starts where a bid starts
+ * rather than at a fixture that happens to have the right field names. A hand-built record would
+ * still pass a reveal parser that had quietly stopped reading one of them.
+ */
+/**
+ * The module's own source with its comments removed.
+ *
+ * Needed because the module says IN PROSE "No `Date.now()`, no counter and no randomness anywhere
+ * inside it", so a check over the raw text would match the original inside a comment — catalogued
+ * lie 6, and the thing it would hide is the only impurity anyone is likely to write. Minimal on
+ * purpose: the one case this would get wrong is a string literal containing `/*` or `//`, and this
+ * module has none.
+ */
+const builderCode = () =>
+  readFileSync(join(process.cwd(), "lib/v2/bidReceipt.ts"), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+
+const bid = (over: Partial<SavedBid> = {}): SavedBid => ({
+  ...buildSavedBid({
+    registry: REGISTRY,
+    chainId: 5042002,
+    rfqId: 7,
+    bidder: BIDDER,
+    price: PRICE,
+    deliverySeconds: DELIVERY,
+    proposalHash: PROPOSAL,
+    secret: { salt: SALT, derivedBy: SIGNER, saltSource: "signature" },
+    now: SEALED_AT,
+  }),
+  ...over,
+});
 
 const receipt = (over: Partial<SavedBid> = {}) =>
   bidReceipt({ bid: bid(over), registry: REGISTRY, manifestRoot: ROOT, termsHash: TERMS });
@@ -46,10 +78,23 @@ describe("the receipt a sealed bid is downloaded as", () => {
     // The SEALING time, which is the only time that exists when this file is written: the gate
     // requires the file on disk before the commit transaction exists, so there is no confirmation
     // time and no transaction hash to carry.
-    expect(r.savedAt).toBe(1_763_500_000_000);
+    expect(r.savedAt).toBe(SEALED_AT);
     expect(r.sealedAt).toBe("2025-11-18T21:06:40.000Z");
     expect(r.manifestRoot).toBe(ROOT);
-    expect(r.commitHash).toBe(`0x${"22".repeat(32)}`);
+    // The commitment the registry will recompute over this preimage, from the shared function the
+    // contract mirrors — not a fixture hash that would agree with anything.
+    expect(r.commitHash).toBe(
+      computeCommitment({
+        registry: REGISTRY,
+        chainId: 5042002,
+        rfqId: 7,
+        bidder: BIDDER,
+        price: PRICE,
+        deliverySeconds: DELIVERY,
+        proposalHash: PROPOSAL,
+        salt: SALT,
+      }),
+    );
     // And the terms hash beside the root: the root says which documents the bid answered, the hash
     // says which terms were accepted, and a receipt with one and not the other is half a record.
     expect(r.termsHash).toBe(TERMS);
@@ -63,8 +108,8 @@ describe("the receipt a sealed bid is downloaded as", () => {
 
   it("carries the deriving address and the salt, because it is also the reveal file", () => {
     const r = receipt();
-    expect(r.salt).toBe(`0x${"11".repeat(32)}`);
-    expect(r.derivedBy).toBe("0x00000000000000000000000000000000000000c2");
+    expect(r.salt).toBe(SALT);
+    expect(r.derivedBy).toBe(SIGNER);
     expect(r.saltSource).toBe("signature");
     // A random secret says so, and names nobody. `bidForServer` is the allowlist of what may leave
     // the browser and neither of these is on it; this file is the bidder's own.
@@ -99,9 +144,16 @@ describe("the receipt a sealed bid is downloaded as", () => {
 
   it("is stable for the same bid, so two downloads do not disagree", () => {
     // Byte-identical, which is what makes the re-offer after the commit a re-offer of the SAME
-    // file rather than a second document. A `Date.now()`, a counter or any randomness inside the
-    // builder would fail this line.
+    // file rather than a second document. A counter inside the builder fails this line.
     expect(JSON.stringify(receipt(), null, 2)).toBe(JSON.stringify(receipt(), null, 2));
+    // AND A CLOCK DOES NOT, WHICH IS WHY THE SOURCE IS READ AS WELL. Two adjacent builds carrying a
+    // `Date.now()`-derived field agree in about 99.9% of millisecond pairs, so the comparison above
+    // would pass the likeliest impurity almost always and go red at random — the worst of both. The
+    // rule the context set was that this test must fail if someone later added a GENERATED
+    // timestamp, and nothing but reading the module can decide that.
+    expect(builderCode()).not.toMatch(/Date\.now|new Date\(\)|Math\.random|crypto|performance\./);
+    // A counter or a mutable module-level slot, caught here as well as by the comparison above.
+    expect(builderCode()).not.toMatch(/\+\+|--|\blet\b|\bvar\b/);
     // Including the order of the keys, which is what a diff of two downloads would show.
     expect(Object.keys(receipt())).toEqual(Object.keys(receipt()));
     // And two different bids do not collapse onto one receipt, which is what would make the line
@@ -120,12 +172,12 @@ describe("the receipt a sealed bid is downloaded as", () => {
     expect(read.secret).toEqual({
       chainId: 5042002,
       rfqId: 7,
-      bidder: "0x00000000000000000000000000000000000000b1",
-      price: "12500000",
-      deliverySeconds: 1_209_600,
-      proposalHash: `0x${"cd".repeat(32)}`,
-      salt: `0x${"11".repeat(32)}`,
-      derivedBy: "0x00000000000000000000000000000000000000c2",
+      bidder: BIDDER,
+      price: PRICE.toString(),
+      deliverySeconds: DELIVERY,
+      proposalHash: PROPOSAL,
+      salt: SALT,
+      derivedBy: SIGNER,
       saltSource: "signature",
     });
     // The added fields are at the top level beside them, not under a sub-object.

@@ -69,6 +69,7 @@ FILES = [
     "test/bidEligibility.test.ts",
     "test/bidReceipt.test.ts",
     "test/bidReveal.test.ts",
+    "test/sentenceRoster.ts",
 ]
 
 # Four files, one vitest run. `--root` from the repository root is what produces false failures
@@ -2808,16 +2809,71 @@ for _commit_say, _commit_test in COMMIT_SAYS:
         reword(_name, "components/workspace/CommitBid.tsx")
 
 
+# A ONE-LINE declaration, deliberately. The first version of this mutation inserted a two-line one,
+# which the completeness test's own narrow regex could see — so it probed the form already handled
+# and not the form that had been invisible to this machinery since it was written.
 @mutation(
-    "R17: a seventh sentence is exported with no literal anywhere, which is how four of them arrived",
+    "R17: a seventh sentence is exported on ONE LINE with no literal anywhere",
     "holds a written-out literal for every sentence this surface exports",
 )
 def _():
     replace(
         "components/workspace/CommitBid.tsx",
         "export const SAME_FILE_AGAIN_SAY =\n",
-        'export const UNWATCHED_SAY =\n  "A sentence added to this component that no test anywhere writes out.";\n'
+        'export const UNWATCHED_SAY = "A sentence added on one line that no test anywhere writes out.";\n'
         "export const SAME_FILE_AGAIN_SAY =\n",
+    )
+
+
+@mutation(
+    "R18: the sealing time is taken from the clock, which two adjacent builds agree about 99.9% of the time",
+    "is stable for the same bid, so two downloads do not disagree",
+)
+def _():
+    # The impurity somebody would actually write. The byte comparison passes this in ~199,799 of
+    # 200,000 millisecond pairs, so only reading the module decides it.
+    replace(
+        "lib/v2/bidReceipt.ts",
+        "    sealedAt: readableInstant(input.bid.savedAt),\n",
+        "    sealedAt: readableInstant(Date.now()),\n",
+    )
+
+
+@mutation(
+    "R19: the receipt names the wrong contract, which is worse than naming none",
+    "keeps the gate shut when the download throws",
+)
+def _():
+    # USDC_ADDRESS is already imported by this component, so this is a one-token slip away. The file
+    # then looks complete and its commitment can never be recomputed.
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "downloadBid(bidReceipt({ bid, registry, ...answered }));",
+        "downloadBid(bidReceipt({ bid, registry: USDC_ADDRESS, ...answered }));",
+    )
+
+
+@mutation(
+    "R20: a blocked download leaves the commit button disabled and says nothing about why",
+    "keeps the gate shut when the download throws",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "    setMessage(failed ?? undefined);\n",
+        "    setMessage(undefined);\n",
+    )
+
+
+@mutation(
+    "R21: the shared roster shape is narrowed back to the one-line-blind form",
+    "sees a sentence declared on one line as well as one declared over two",
+)
+def _():
+    replace(
+        "test/sentenceRoster.ts",
+        "export const sentenceRoster = () => /^export const ([A-Z_0-9]+_SAY)\\b/gm;",
+        "export const sentenceRoster = () => /^export const ([A-Z_0-9]+_SAY) =$/gm;",
     )
 
 
