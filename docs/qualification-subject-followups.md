@@ -196,3 +196,58 @@ Safe bidder nominate a signing wallet at commit time and is a feature, not a cle
 Not done here because `bidSecret.ts` belongs to a task that was reviewed and closed, and because the
 decision between those three is a design call rather than a repair. It needs its own commit either
 way.
+
+## 13. What the branch review parked, with its rulings (2026-11-19)
+
+The whole-branch review of `placing-a-bid` and its two re-reviews raised 26 findings beyond the ones
+fixed. Each was adjudicated and parked; these are the ones worth carrying, with the reason they were
+parked rather than fixed, so nobody rediscovers them as new.
+
+**Worth doing, in roughly this order:**
+
+1. **The delivery window is whole days against a 5-minute contract floor.** `readDeliverySeconds`
+   rounds to whole days while `RFQRegistry` accepts a window as small as 5 minutes, so a sub-day window
+   makes bidding impossible with no sentence explaining why. Latent today only because `PublishToArc`
+   hardcodes 86 400 — the first buyer who publishes a shorter window finds it.
+2. **`bid_bindings.commit_tx` is length-checked only, and `0038`'s INSERT policy has no participation
+   term** (both documented in the migration). **A binding is a self-claim.** Nothing on this branch is
+   wrong because of it, but the opening view in a later sub-project must pair each row against the
+   on-chain bid rather than trusting it.
+3. **An off-app commitment cannot be revealed here.** The reveal surface is gated on workspace
+   participation, so a bid committed outside the application has no path to reveal through it.
+4. **`saveBid` swallows a storage failure**, so `savedLocally` can be true with nothing stored. The
+   download gate is the real guarantee, which is why this is survivable.
+5. **`replace()` in the mutation harness exits without calling `restore()`**, so a mutation with two
+   writes can leave the first applied. See the README section added with this entry; the process rule
+   compensates, the mechanism is unchanged.
+
+**Correct as they stand, recorded so the asymmetry is not read as an oversight:**
+
+6. **`REFUSE_SEAT_COLLEAGUE` is unreachable, and Review Focus #5 therefore fails as written.**
+   `bidderFactsFrom` never yields `"colleague"` — and cannot, because answering "a colleague holds the
+   seat" means answering about *other* addresses, which is exactly the enumeration `bidderFactsAction`
+   was designed to refuse. The Review Focus item was written before that tension existed. The live
+   refusal is a different sentence and still not a chain revert, which is what the item cared about.
+7. **`describeTxError` keeps one call site**, `send()`'s outer catch, where everything reaching it is
+   either pre-hash or the revert throw. Three of its branches assert non-submission, which is why it
+   must never be reused on a panel holding a hash.
+8. **`discardSeal` refuses once a hash exists**, so after a reverted commit the price cannot be changed
+   without reloading. **Relaxing this guard would be the more dangerous edit:** `writeContractAsync` can
+   reject over an already-submitted transaction, so a failed stage is not reliably "nothing on chain",
+   and this is the one guard protecting a live commitment's secret.
+9. **`"Nothing was committed."` is also the headline a failed *open* bid sees**, where the rest of that
+   mode says "placed". Not false — sealed vocabulary on an open screen. One more branch on `sealed` in
+   the same place if anyone is passing.
+10. **`RECHECK_SENDS_NOTHING_SAY` overclaims on the no-pack path** ("writes down which document version
+    you priced"). A tender cannot be published without a pack, so the path is near-unreachable.
+11. Smaller: `SEAL_MISMATCH_SAY` names three causes where `sealMatches` compares seven;
+    `COMMIT_STEPS`' `save-the-bid` is a state the component cannot produce, yet a test walks it;
+    `lib/permit.ts` takes the permit deadline from the device clock (pre-existing, and `_permit`
+    swallows failure so the revert is honest).
+
+**The gap none of these is:** nothing on that branch has ever touched a chain, and nothing in `apps/web`
+has touched a database. Every component decision is an extracted pure function or a drift lock over
+source text, because there is no jsdom. **That is the branch's main risk and no amount of review
+substitutes for it** — the single most valuable manual pass is to seal a bid, block the download, and
+confirm the commit button stays disabled with its reason shown; then kill connectivity between the
+wallet returning a hash and the receipt arriving, and read what the panel says.

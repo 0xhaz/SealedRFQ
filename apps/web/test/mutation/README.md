@@ -67,3 +67,55 @@ Two rules, both learned from mutations that came back green:
   than requiring the fix.
 
 The baseline must be green before anything is mutated, so run the suites first if you are unsure.
+
+## Check the tree with `git status`, not with the suite
+
+**A green suite is not evidence of a clean tree; `git status` is.**
+
+A mutation with two `replace` calls can abort between them — `replace()` exits on a miss without
+calling `restore()` — and then the first write stays on disk. This happened twice in one round. The
+second time it was checked by running the suite, which came back fully green, and the tree was declared
+clean. **It was not.** The mutated form still satisfied the regex of the test that should have reddened
+it, so the residue was invisible to the only check being run.
+
+So: **commit your work before the final harness run.** Then `git status --porcelain` is a real check
+rather than a comparison against something you have been editing, and the run's own restores are the
+only thing that can have touched the tree. Quote what it said in your report.
+
+## The ways a mutation has actually lied here
+
+Eight, all of them observed on this branch rather than imagined:
+
+1. **It comes back green.** The code is right and the evidence for it is dead. Nine mutations came back
+   green in a single round and five were genuine dead evidence. A green mutation is a finding to report,
+   never a result to accept.
+2. **A test pinned to a mechanism** ratifies whatever that mechanism does — including a mistake made in
+   the same commit. Four occurrences. Assert the rule and the value carrying it, not a bare expression
+   fragment.
+3. **An invariant defeated by deleting a declaration.** Emptying one declaration table left all 276,480
+   enumerated states passing. A declaration-driven property is only as strong as the declaration's
+   completeness, and nothing inside the property can tell you the declaration is short.
+4. **A composition defect**: every function correct, the order they are wired in wrong. Found by
+   composing the real functions in the component's own order by hand; invisible to 181 mutations and
+   345,600 enumerated states. Enumeration proves properties of a function and nothing about its callers.
+5. **An assertion satisfied by appending.** `reword` appends, so `toContain(sentence)` is satisfied by
+   any longer string containing it. Compare whole strings.
+6. **A roster regex that cannot see the declaration it covers.** `([A-Z_]+_SAY) =$` misses a one-line
+   declaration; `\b` admits it without admitting `X_SAYING`.
+7. **An anchor drifting onto a neighbouring function.** A positional anchor matched exactly once — in a
+   function inserted later that happened to end the same way — so the count check saw nothing and the
+   mutation went green while an unrelated test reddened. Scope an anchor to a slice, not to a file.
+8. **An absent-anchor check matching the original text inside a comment.** Strip comments before
+   asserting a module does not contain something; a header that discusses `Date.now()` in prose is not
+   a clock.
+
+And one that is not about mutations but kills assertions the same way: **`not.toContain` over an empty
+slice passes vacuously.** Assert the slice's own bounds were found before asserting anything about its
+contents.
+
+## Where the mutated text must not be
+
+`mutate.py` is a module with its own `replace`. **Never write a script that imports or `exec`s it** — a
+stub named like one of its functions is silently replaced by the real one, which is how a throwaway
+anchor checker once ran the real mutations against the working tree and wrote about thirteen files
+before an anchor mismatch stopped it. Run it as a subprocess, and run anchor checks against a copy.
