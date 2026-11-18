@@ -148,3 +148,51 @@ What is wrong is what the bidder is told: a revert here reads as an ordinary fai
 saying their wallet signed from a different account than the one bidding. Pin the account, and give
 the mismatch its own sentence. The file is shared with the publish surface, so the change belongs in
 its own commit rather than inside a bid round.
+
+## 11. The reveal surface never shows the reveal deadline (2026-11-18)
+
+Found by the Task 6 implementer, in its own work, and left out of scope deliberately.
+
+`RevealBid` gates on `phase === "Reveal"`, which is correct: the registry will not accept a reveal in
+any other phase. But a correct gate is not an answer to the question the bidder actually has, which
+is *how long have I got*. The phase tells them they may reveal now; it says nothing about when the
+chance disappears, and when it does disappear the deposit goes with it.
+
+`readBidTender` in `apps/web/lib/v2/bidTender.ts` does not currently return `revealDeadline`, so the
+server fact is not even reaching the page. `getRFQ` carries it (`revealDeadline`, `uint64`), as does
+`pack_versions.deadline_at` for the bidding deadline, and the commit surface already renders a
+deadline, so there is precedent for the shape.
+
+Not fixed here because it needs a field added to `readBidTender`'s return and a line on the surface,
+and both belong to a task that owns those files rather than to a reveal task that was reviewed
+without them. A bidder who loses a deposit to a deadline they were never shown is the kind of
+failure this project treats as the application's fault, not theirs, so this should not sit for long.
+
+## 12. `deriveSecret`'s separate-signer arrangement is vestigial (2026-11-18)
+
+`lib/v2/bidSecret.ts` implements and documents at length an arrangement where a Safe stays the bidder
+while an **ordinary wallet the committing person controls** signs the salt message — a deterministic
+ECDSA signature standing in for the Safe's own, which is assembled from its owners' and is not the
+same twice. The header is the clearest writing in the file.
+
+**The application never does this.** `CommitBid.tsx:361-365` calls `secretPlanFor(kind)` and, when
+`plan.signer === "separate" && source === "signature"`, refuses outright with `SAFE_CANNOT_SIGN_SAY`;
+`deriveSecret` is only ever called with `signer: address` equal to `bidder: address`. So a Safe's
+record is always `saltSource: "random"`, `derivedBy: null`, and the spec amendment of 2026-11-18
+— "a Safe gets the file alone" — is what the code actually does. `secretPlanFor` is live, because it
+produces that refusal. `deriveSecret`'s separate-signer branch is reachable only from its own unit
+tests.
+
+This is not dead weight; it is a **misleading** survivor, and it has already cost something. The
+Task 6 implementer wrote the reveal surface's prose and an unreachable `deriverKind` branch against
+this arrangement, because the file that documents it reads as current design. A reviewer caught it.
+The next implementer to read `bidSecret.ts` will be misled the same way.
+
+Three options, in the order I would take them: delete the separate-signer branch and its tests and
+cut the header down to why a Safe's secret is random; or keep it and add one sentence at the top
+saying it is not reached and which amendment superseded it; or make it live, which means letting a
+Safe bidder nominate a signing wallet at commit time and is a feature, not a cleanup.
+
+Not done here because `bidSecret.ts` belongs to a task that was reviewed and closed, and because the
+decision between those three is a design call rather than a repair. It needs its own commit either
+way.
