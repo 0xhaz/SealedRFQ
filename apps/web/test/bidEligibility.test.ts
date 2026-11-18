@@ -26,7 +26,7 @@ const S = {
 const W = {
   stale:
     "You acknowledged an earlier version of the tender documents, and a newer one has been published. You may still bid, but the buyer will see that it was priced against the earlier version and decide what that means.",
-  safe: "Your bidding wallet is a company Safe, and a Safe cannot reproduce the secret that seals this bid. Nothing else can either: the secret for a Safe is random, so the file you download is the only copy of it anywhere. Keep it where your company can still reach it after the person who bid has gone, because without it this bid cannot be revealed and the deposit is lost.",
+  safe: "Your bidding wallet is a company Safe, and a Safe cannot reproduce the secret that seals this bid. Nothing else can either: the secret for a Safe is random, so the only copies of it are this browser's own record and the file you download — and the browser's copy dies with the browser, so the file is the only copy that outlives this device. Keep it where your company can still reach it after the person who bid has gone, because without it this bid cannot be revealed and the deposit is lost.",
 };
 
 const ok: BidContext = {
