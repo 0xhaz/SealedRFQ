@@ -7,12 +7,30 @@ import {
   ALREADY_REVEALED_SAY,
   type CommitmentRead,
   DERIVED_REJECTED_SAY,
+  FILE_NAMES_SUBJECT_SAY,
   FILE_REJECTED_SAY,
   NO_COMMITMENT_SAY,
   RECORD_REJECTED_SAY,
   REVEAL_UNREADABLE_SAY,
+  ALREADY_REVEALED_SAY as ALREADY_REVEALED,
+  DERIVER_NOT_CONNECTED_SAY,
+  DROP_FILE_SAY,
+  EARLIER_ATTEMPT_SAY,
+  NOTHING_REVEALED_SAY,
+  READY_SAY,
+  NOT_THE_BIDDER_SAY,
+  REVEAL_REVERTED_SAY,
+  REVEAL_SENT_SAY,
+  REVEAL_UNCONFIRMED_SAY,
+  REVERT_NOT_A_FILE_PROBLEM_SAY,
+  type DeriveOffer,
+  type RevealAttempt,
+  type RevealFacts,
+  type RevealPlan,
   type RevealSecret,
-  fileStillOffered,
+  type RevealSubject,
+  type RevealTarget,
+  type SenderVerdict,
   mayRederive,
   mayRevealFrom,
   readRevealFile,
@@ -20,10 +38,13 @@ import {
   rederive,
   revealFigures,
   revealOffered,
+  revealPanel,
   revealPlan,
   revealSubject,
   revealTarget,
   revealable,
+  settleAttempt,
+  walletBusy,
 } from "../lib/v2/bidReveal";
 import { buildSavedBid } from "../lib/v2/bidSecret";
 import { formatUnits } from "viem";
@@ -57,9 +78,27 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
  * which one.
  *
  * Every refusal is asserted as the literal sentence written out, because an imported constant only
- * ever proves that the module agrees with itself. The component's own sentences are asserted
- * against its source text rather than imported, because importing a `"use client"` module into a
- * suite with no jsdom buys nothing and risks the collection.
+ * ever proves that the module agrees with itself.
+ *
+ * HOW A SOURCE-TEXT ASSERTION IS WRITTEN HERE, and why it is written that way. An assertion pinned
+ * to a MECHANISM ratifies whatever that mechanism currently does, including a mistake made in the
+ * same commit — which is exactly what happened on this surface: the gate was changed to
+ * `sent === undefined`, the test asserted `toContain("sent === undefined")`, and the pair of them
+ * then held a defect in place through a full review. That is the mirror image of a green mutation
+ * and worse, because it reads as protection.
+ *
+ * So a source-text assertion in this file names the RULE and the value that carries it, and is
+ * accompanied by a behavioural assertion about where that value comes from. `toContain` on an
+ * expression fragment, alone, is a ratchet. The gate's own test is the worked example: it asserts
+ * that the panel is derived from the chain's answer, that the answer is `getBid().revealed` turned
+ * into "nothing to open", and — in the cross product below — that no state offers a control the
+ * state cannot support. Breaking any of those means breaking a statement about the chain.
+ *
+ * The component's own sentences are asserted against its source text rather than imported, because
+ * importing a `"use client"` module into a suite with no jsdom buys nothing and risks the
+ * collection — and after this round there are no sentences in the component to assert anyway:
+ * `revealPanel` owns every one, so "is this sentence shown in this state?" is a behavioural
+ * question now rather than a grep.
  */
 
 const REVEAL = "components/workspace/RevealBid.tsx";
@@ -593,15 +632,19 @@ describe("what the chain says there is to reveal", () => {
  */
 describe("the address whose commitment is read", () => {
   it("lets this browser's own record outrank an uploaded file, always", () => {
+    // `ownRecord` is the CONNECTED wallet's record, loaded for an address the wallet supplies. The
+    // first version took "the record", which the component loaded for the subject this function
+    // had just answered — a cycle, in which a file naming an address the browser held a record for
+    // kept deciding the panel after the file was removed.
     const record = sealed();
     const strangersFile: RevealSecret = { ...sealed({ bidder: ANOTHER }) };
-    expect(revealSubject({ record, file: strangersFile }, DERIVER)).toEqual({
+    expect(revealSubject({ ownRecord: record, file: strangersFile }, DERIVER)).toEqual({
       subject: BIDDER,
       from: "record",
     });
     // The connected wallet does not displace the record either: for a Safe's bid the person at the
     // keyboard may be an owner, and reading about the owner reports a live bid as absent.
-    expect(revealSubject({ record, file: null }, DERIVER)).toEqual({
+    expect(revealSubject({ ownRecord: record, file: null }, DERIVER)).toEqual({
       subject: BIDDER,
       from: "record",
     });
@@ -609,28 +652,41 @@ describe("the address whose commitment is read", () => {
 
   it("lets a file name the bid only when this browser holds no record, and says that it did", () => {
     const fromFile = sealed({ bidder: ANOTHER });
-    expect(revealSubject({ record: null, file: fromFile }, DERIVER)).toEqual({
+    expect(revealSubject({ ownRecord: null, file: fromFile }, DERIVER)).toEqual({
       subject: ANOTHER,
       from: "file",
     });
     // `from` is the whole reason this returns a reason: the surface has to say whose bid it is
-    // reading, because the bidder has no other way to notice the file is the wrong one.
-    expect(code(REVEAL)).toContain('subjectOf.from === "file"');
+    // reading, because the bidder has no other way to notice the file is the wrong one. Which the
+    // enumeration is what guarantees — in every state, not in the one branch somebody checked.
+    expect(
+      revealPanel({
+        connected: BIDDER,
+        wrongChain: false,
+        target: null,
+        plan: null,
+        sender: null,
+        deriver: { may: false, because: "no-signature-recovery" },
+        attempt: { phase: "none" },
+        unaccountedTx: null,
+        fileLoaded: true,
+        subjectFrom: "file",
+      }).says.map((x) => x.say),
+    ).toContain(FILE_NAMES_SUBJECT_SAY);
   });
 
   it("falls back to the connected wallet, and to nobody at all", () => {
-    expect(revealSubject({ record: null, file: null }, DERIVER)).toEqual({
+    expect(revealSubject({ ownRecord: null, file: null }, DERIVER)).toEqual({
       subject: DERIVER,
       from: "connected",
     });
-    expect(revealSubject({ record: null, file: null }, null)).toEqual({
+    expect(revealSubject({ ownRecord: null, file: null }, null)).toEqual({
       subject: null,
       from: "nobody",
     });
   });
 
   it("says, in its own sentence, that the file chose the bid being read", () => {
-    expect(read(REVEAL)).toContain("{FILE_NAMES_SUBJECT_SAY}");
     expect(read("lib/v2/bidReveal.ts")).toContain(
       "The bid being read is the one named inside the reveal file you uploaded, and not the wallet connected now — this browser holds no record of a bid from that wallet. If the file is not this company's bid for this tender, remove it: everything on this panel is about the address the file names.",
     );
@@ -934,76 +990,560 @@ describe("the reveal standing in for the commit surface", () => {
 });
 
 /**
- * THE SURFACE ASKS THE FUNCTIONS — AND WHAT IT ASKS THEM WITH. Everything above is behaviour; these
- * are the only checks that can carry the properties a function cannot. Review proved that asserting
- * only that a function is CALLED is not enough: `commitHash: record?.commitHash ?? target.commitHash`
- * replaced the oracle with the thing being judged and left the suite green.
+ * ============================================================================================
+ * THE STATE SPACE, AND THE INVARIANTS THAT MUST HOLD IN EVERY CELL OF IT
+ * ============================================================================================
+ *
+ * Three rounds of review found the same defect three times on this surface, each introduced by the
+ * previous round's fix: a sentence or a control gated on a PROXY for the state instead of on the
+ * state. A proxy is right for the cell its author was looking at and wrong for the next cell
+ * somebody reaches — and with no jsdom, nothing in this suite could see the difference, so each one
+ * took a reviewer reading JSX scope to find.
+ *
+ * `revealPanel` answers, for one state, what is shown, what is offered and what is said. That makes
+ * the whole space enumerable, so this file stops checking cells and checks the space: the cross
+ * product below walks every combination of the eight attempt phases, five chain answers (including
+ * not-yet-read), four plans, three sender verdicts, three deriver verdicts, an uploaded file or
+ * none, all four subject provenances, both networks, a connected wallet or none, and an outstanding
+ * hash or none — 92,160 states — and asserts the properties that must hold in all of them. The
+ * count is asserted below rather than stated here, because a comment with a number in it is the
+ * kind of claim that goes stale and gets repeated.
+ *
+ * WHAT THIS BUYS, stated so nobody has to take it on faith: a reachable state in which a control is
+ * missing or a sentence is false is now a FAILING TEST rather than a reading. And a state nobody
+ * wrote a sentence for is a COMPILER error, because `attemptSayings` switches exhaustively over the
+ * attempt and assigns the leftover to `never`.
  */
-describe("the reveal surface asks the functions rather than restating them", () => {
-  it("strips comments, so the checks below count code and not prose", () => {
-    expect(read(REVEAL)).toContain("revealBid");
-    expect(code(REVEAL)).toContain("revealPlan(");
-    expect(code(PAGE)).toContain("revealOffered(");
-  });
+describe("the reveal surface's state space", () => {
+  const SEALED: CommitmentRead = { ok: true, commitHash: COMMITTED, revealed: false };
+  const REVEALED: CommitmentRead = { ok: true, commitHash: COMMITTED, revealed: true };
+  const EMPTY: CommitmentRead = { ok: true, commitHash: `0x${"00".repeat(32)}`, revealed: false };
 
-  it("decides nothing itself: the chain read, the plan, the sender and the file are all asked", () => {
-    const src = code(REVEAL);
-    expect(src).toContain("revealTarget(");
-    expect(src).toContain("revealPlan(");
-    expect(src).toContain("mayRevealFrom(");
-    expect(src).toContain("mayRederive(");
-    expect(src).toContain("revealSubject(");
-    expect(src).toContain("recordForSubject(");
-    expect(src).toContain("rederive(");
-    expect(src).toContain("revealFigures(");
-    // The file goes through the parser and nowhere else: a `JSON.parse` here would be a second,
-    // untested reading of the one artifact a lost deposit depends on.
-    expect(src).toContain("readRevealFile(");
-    expect(src).not.toContain("JSON.parse");
-    // And none of this layer's sentences are rewritten in the component.
-    for (const sentence of [
-      "could not be read from the chain just now, so no reveal",
-      "has already been revealed",
-      "does not open the commitment",
-      "is not the address this bid was committed from",
-    ]) {
-      expect([sentence, src.includes(sentence)]).toEqual([sentence, false]);
+  const TX = `0x${"ef".repeat(32)}` as const;
+  const WALLET_SAID = "You rejected the request in your wallet.";
+
+  const ATTEMPTS: ReadonlyArray<RevealAttempt> = [
+    { phase: "none" },
+    { phase: "signing" },
+    { phase: "sending" },
+    { phase: "refused", say: WALLET_SAID },
+    { phase: "unconfirmed", tx: TX },
+    { phase: "unaccounted", tx: TX },
+    { phase: "reverted", tx: TX },
+    { phase: "confirmed", tx: TX },
+  ];
+
+  const TARGETS: ReadonlyArray<RevealTarget | null> = [
+    null,
+    revealTarget({ ok: false }),
+    revealTarget(EMPTY),
+    revealTarget(REVEALED),
+    revealTarget(SEALED),
+  ];
+
+  const matched = sealed();
+  const unmatched = sealed({ salt: STALE_SALT });
+  const PLANS: ReadonlyArray<RevealPlan | null> = [
+    null,
+    { use: { source: "record", secret: matched }, rejected: [], next: null },
+    { use: null, rejected: [{ source: "record", say: RECORD_REJECTED_SAY }], next: "signature" },
+    { use: null, rejected: [], next: "file" },
+  ];
+
+  const SENDERS: ReadonlyArray<SenderVerdict | null> = [
+    null,
+    { may: true, bidder: BIDDER },
+    { may: false, say: NOT_THE_BIDDER_SAY },
+  ];
+
+  const DERIVERS: ReadonlyArray<DeriveOffer> = [
+    { may: true, derivedBy: DERIVER },
+    { may: false, because: "no-signature-recovery" },
+    { may: false, because: "other-wallet", say: DERIVER_NOT_CONNECTED_SAY },
+  ];
+
+  const FROMS: ReadonlyArray<RevealSubject["from"]> = ["record", "file", "connected", "nobody"];
+
+  /** Every state, as the component can actually assemble one. */
+  function* everyState(): Generator<RevealFacts> {
+    for (const attempt of ATTEMPTS)
+      for (const target of TARGETS)
+        for (const plan of PLANS)
+          for (const sender of SENDERS)
+            for (const deriver of DERIVERS)
+              for (const fileLoaded of [false, true])
+                for (const subjectFrom of FROMS)
+                  for (const wrongChain of [false, true])
+                    for (const connected of [null, BIDDER] as const)
+                      for (const unaccountedTx of [null, TX] as const)
+                        yield {
+                          connected,
+                          wrongChain,
+                          target,
+                          plan,
+                          sender,
+                          deriver,
+                          attempt,
+                          unaccountedTx,
+                          fileLoaded,
+                          subjectFrom,
+                        };
+  }
+
+  const states = [...everyState()];
+
+  it("covers a state space worth calling one, and answers for every state in it", () => {
+    // The exact size, so shrinking the space is a failing test rather than a quiet loss of cover.
+    expect(states.length).toBe(
+      ATTEMPTS.length *
+        TARGETS.length *
+        PLANS.length *
+        SENDERS.length *
+        DERIVERS.length *
+        FROMS.length *
+        2 * // an uploaded file, or none
+        2 * // the right network, or the wrong one
+        2 * // a connected wallet, or none
+        2, // an outstanding hash, or none
+    );
+    expect(states.length).toBe(92_160);
+    for (const f of states) {
+      const panel = revealPanel(f);
+      // EVERY STATE SAYS SOMETHING. A state that shows controls and no words is the shape of defect
+      // that made "try the next recovery below" appear with no recovery below it.
+      expect([f.attempt.phase, panel.says.length > 0]).toEqual([f.attempt.phase, true]);
+      for (const saying of panel.says) {
+        expect(saying.say.length).toBeGreaterThan(20);
+        expect(["note", "warn"]).toContain(saying.tone);
+      }
     }
   });
 
   /**
-   * THE ORACLE, AT THE WIRING. `revealPlan` judges candidates against the hash it is given, so the
-   * hash it is given is the whole rule. A record is in scope at that line and is a `SavedBid`, so
-   * substituting its own `commitHash` type-checks — and that mutation was measured green.
+   * NO CONTROL IS OFFERED WHERE IT CANNOT WORK. Round 2 re-offered the file upload after a revert,
+   * and `revealPlan` returns on the record first — so in the one sub-case the brief named, the
+   * re-offered control could never produce the candidate it was asking for. A control that cannot
+   * work is worse than an absent one, because the bidder spends the reveal window on it.
+   */
+  it("never offers a control that cannot work in the state that offers it", () => {
+    for (const f of states) {
+      const { offers } = revealPanel(f);
+      const where = `${f.attempt.phase}/${f.target === null ? "unread" : f.target.reveal}`;
+      if (offers.includes("send-the-reveal")) {
+        // Only for a commitment the chain still calls sealed, a candidate that opened it, and an
+        // account the registry will accept.
+        expect([where, f.target !== null && f.target.reveal]).toEqual([where, true]);
+        expect([where, f.plan?.use ?? null]).not.toEqual([where, null]);
+        expect([where, f.sender?.may]).toEqual([where, true]);
+        expect([where, f.wrongChain]).toEqual([where, false]);
+      }
+      if (offers.includes("upload-a-file")) {
+        // Only where nothing has opened the commitment: with a candidate already matching, another
+        // file cannot become the one used, because the plan returns on the earlier source.
+        expect([where, f.plan?.use ?? null]).toEqual([where, null]);
+        expect([where, f.target !== null && f.target.reveal]).toEqual([where, true]);
+      }
+      if (offers.includes("sign-the-secret-again")) {
+        expect([where, f.deriver.may]).toEqual([where, true]);
+        expect([where, f.plan?.next]).toEqual([where, "signature"]);
+      }
+      if (offers.includes("remove-the-file")) expect([where, f.fileLoaded]).toEqual([where, true]);
+      if (offers.includes("connect-a-wallet")) expect([where, f.connected]).toEqual([where, null]);
+      if (offers.includes("switch-the-chain")) expect([where, f.wrongChain]).toEqual([where, true]);
+      // And nothing at all is offered to a wallet that is not connected except connecting one.
+      if (f.connected === null && f.attempt.phase !== "confirmed" && f.attempt.phase !== "unconfirmed") {
+        expect([where, [...offers]]).toEqual([where, ["connect-a-wallet"]]);
+      }
+    }
+  });
+
+  /**
+   * THE FILE ESCAPE, IN EVERY STATE THAT COULD BE ABOUT THE WRONG BID. An uploaded file can name the
+   * subject, so any state reached with one loaded might be describing somebody else's bid — and the
+   * states that offer nothing were exactly the ones that used to hide the control that undoes it.
+   * The two exceptions are the states about a transaction this page itself sent.
+   */
+  it("keeps an uploaded file removable from every state that could be about the wrong bid", () => {
+    for (const f of states) {
+      const { offers } = revealPanel(f);
+      const settled = f.attempt.phase === "confirmed" || f.attempt.phase === "unconfirmed";
+      const expected = f.fileLoaded && !settled && f.connected !== null;
+      expect([f.attempt.phase, f.fileLoaded, offers.includes("remove-the-file")]).toEqual([
+        f.attempt.phase,
+        f.fileLoaded,
+        expected,
+      ]);
+    }
+  });
+
+  /** And a bidder is never left with the chain's last word and no way to ask for a newer one. */
+  it("offers a way to ask the chain again in every state where its answer is what decides", () => {
+    for (const f of states) {
+      if (f.connected === null) continue;
+      const { offers } = revealPanel(f);
+      const terminal = f.attempt.phase === "confirmed";
+      const reading = f.target === null;
+      if (terminal || reading) continue;
+      expect([f.attempt.phase, offers.includes("read-the-chain-again")]).toEqual([
+        f.attempt.phase,
+        true,
+      ]);
+    }
+  });
+
+  /**
+   * THE TWO SENTENCES THAT WERE GATED ON PROXIES, now stated as properties of the state.
+   *
+   * "Nothing was revealed" was gated on `sent === undefined` and "an earlier attempt is unaccounted
+   * for" on `sent !== undefined` — the same proxy, read both ways, and the second printed over a
+   * revert whose fate was perfectly well known.
+   */
+  it("says nothing was revealed only where no transaction exists at all", () => {
+    for (const f of states) {
+      const said = revealPanel(f).says.map((x) => x.say);
+      if (said.includes(NOTHING_REVEALED_SAY)) {
+        expect([f.attempt.phase, f.unaccountedTx]).toEqual([f.attempt.phase, null]);
+        expect(f.attempt.phase).toBe("refused");
+      }
+    }
+  });
+
+  it("warns about an attempt of unknown fate only where one is actually outstanding", () => {
+    for (const f of states) {
+      const said = revealPanel(f).says.map((x) => x.say);
+      if (said.includes(EARLIER_ATTEMPT_SAY)) {
+        const outstanding = f.unaccountedTx !== null || f.attempt.phase === "unaccounted";
+        expect([f.attempt.phase, outstanding]).toEqual([f.attempt.phase, true]);
+        // And never beside the sentence that says the fate IS known.
+        if (f.attempt.phase === "reverted") {
+          expect(f.unaccountedTx).not.toBe(null);
+        }
+      }
+    }
+  });
+
+  it("never prints two sentences that contradict each other about the same transaction", () => {
+    for (const f of states) {
+      const said = revealPanel(f).says.map((x) => x.say);
+      // "still sealed, gas spent" and "already revealed" cannot both be true.
+      expect([f.attempt.phase, said.includes(REVEAL_REVERTED_SAY) && said.includes(ALREADY_REVEALED_SAY)]).toEqual([
+        f.attempt.phase,
+        false,
+      ]);
+      // nor "nothing was revealed" and anything about an outstanding hash.
+      expect([
+        f.attempt.phase,
+        said.includes(NOTHING_REVEALED_SAY) && said.includes(EARLIER_ATTEMPT_SAY),
+      ]).toEqual([f.attempt.phase, false]);
+      // nor "revealed" and "still sealed".
+      expect([
+        f.attempt.phase,
+        said.includes(REVEAL_SENT_SAY) && said.includes(REVEAL_REVERTED_SAY),
+      ]).toEqual([f.attempt.phase, false]);
+    }
+  });
+
+  /** The chain's word is the last word, so what this page believed about its own attempt yields. */
+  it("drops what it believed about its own transaction once the chain says the bid is revealed", () => {
+    for (const attempt of ATTEMPTS) {
+      if (attempt.phase === "confirmed" || attempt.phase === "unconfirmed") continue;
+      const said = revealPanel({
+        connected: BIDDER,
+        wrongChain: false,
+        target: revealTarget(REVEALED),
+        plan: null,
+        sender: null,
+        deriver: { may: false, because: "no-signature-recovery" },
+        attempt,
+        unaccountedTx: TX,
+        fileLoaded: false,
+        subjectFrom: "record",
+      }).says.map((x) => x.say);
+      expect([attempt.phase, said]).toEqual([attempt.phase, [ALREADY_REVEALED_SAY]]);
+    }
+  });
+
+  /** But a chain that would not answer settles nothing, so the wallet's own words survive it. */
+  it("keeps the wallet's refusal when the chain is the thing that could not be read", () => {
+    const said = revealPanel({
+      connected: BIDDER,
+      wrongChain: false,
+      target: revealTarget({ ok: false }),
+      plan: null,
+      sender: null,
+      deriver: { may: false, because: "no-signature-recovery" },
+      attempt: { phase: "refused", say: WALLET_SAID },
+      unaccountedTx: null,
+      fileLoaded: false,
+      subjectFrom: "record",
+    }).says.map((x) => x.say);
+    expect(said).toEqual([NOTHING_REVEALED_SAY, WALLET_SAID, REVEAL_UNREADABLE_SAY]);
+  });
+});
+
+/**
+ * THE FOUR STATES THAT COST THREE ROUNDS, written out one at a time, because the cross product
+ * above proves the invariants and these prove the words.
+ */
+describe("the four states that cost three rounds of review", () => {
+  const TX = `0x${"ef".repeat(32)}` as const;
+  const base = (over: Partial<RevealFacts>): RevealFacts => ({
+    connected: BIDDER,
+    wrongChain: false,
+    target: revealTarget({ ok: true, commitHash: COMMITTED, revealed: false }),
+    plan: { use: { source: "record", secret: sealed() }, rejected: [], next: null },
+    sender: { may: true, bidder: BIDDER },
+    deriver: { may: false, because: "no-signature-recovery" },
+    attempt: { phase: "none" },
+    unaccountedTx: null,
+    fileLoaded: false,
+    subjectFrom: "record",
+    ...over,
+  });
+
+  /** ROUND 1'S DEFECT. A reveal that was sent reported that nothing was revealed. */
+  it("never says nothing was revealed over a transaction that exists", () => {
+    const unconfirmed = revealPanel(base({ attempt: { phase: "unconfirmed", tx: TX }, unaccountedTx: TX }));
+    expect(unconfirmed.says.map((x) => x.say)).toEqual([REVEAL_UNCONFIRMED_SAY]);
+    // Including the state the round-2 review found: a retry whose wallet refuses, with an earlier
+    // hash still outstanding. The refusal is shown; the false sentence is not.
+    const retryRefused = revealPanel(
+      base({ attempt: { phase: "refused", say: "You rejected the request." }, unaccountedTx: TX }),
+    );
+    expect(retryRefused.says.map((x) => x.say)).toEqual([
+      EARLIER_ATTEMPT_SAY,
+      "You rejected the request.",
+      READY_SAY,
+    ]);
+    expect(retryRefused.says.map((x) => x.say)).not.toContain(NOTHING_REVEALED_SAY);
+  });
+
+  /** ROUND 2'S DEFECT. The button latched off while the chain still reported the bid sealed. */
+  it("offers the reveal again after a failed attempt, because the chain still says sealed", () => {
+    for (const attempt of [
+      { phase: "refused", say: "You rejected the request." },
+      { phase: "unaccounted", tx: TX },
+      { phase: "reverted", tx: TX },
+    ] as RevealAttempt[]) {
+      const panel = revealPanel(base({ attempt, unaccountedTx: attempt.phase === "refused" ? null : TX }));
+      expect([attempt.phase, panel.offers.includes("send-the-reveal")]).toEqual([
+        attempt.phase,
+        true,
+      ]);
+      expect([attempt.phase, panel.offers.includes("read-the-chain-again")]).toEqual([
+        attempt.phase,
+        true,
+      ]);
+    }
+    // And not when the chain says it is done, which is the only authority that closes it.
+    expect(
+      revealPanel(
+        base({ target: revealTarget({ ok: true, commitHash: COMMITTED, revealed: true }) }),
+      ).offers,
+    ).toEqual(["read-the-chain-again"]);
+  });
+
+  /** ROUND 3'S FIRST DEFECT. "An earlier attempt is unaccounted for" over a known fate. */
+  it("does not call a reverted transaction's fate unknown", () => {
+    const panel = revealPanel(base({ attempt: { phase: "reverted", tx: TX } }));
+    const said = panel.says.map((x) => x.say);
+    expect(said).toEqual([REVEAL_REVERTED_SAY, REVERT_NOT_A_FILE_PROBLEM_SAY, READY_SAY]);
+    expect(said).not.toContain(EARLIER_ATTEMPT_SAY);
+    // The sentence itself no longer blames the secret, which it cannot be: a candidate only reaches
+    // the transaction by opening the chain's own commitment.
+    expect(REVEAL_REVERTED_SAY).toBe(
+      "The reveal transaction was mined and reverted, so the bid is still sealed and the gas is spent. The secret was not the problem: the figures sent recomputed to exactly the commitment this tender holds, which is the only reason they were offered at all. What the registry refuses over now is the account that sent it, the reveal window having closed, or this bid having already been revealed — by an earlier attempt from this page, most likely. Read the chain again to see which, before the window closes.",
+    );
+    // And it does not ask for a file it could not use, but says why rather than going quiet.
+    expect(panel.offers).not.toContain("upload-a-file");
+    expect(said).toContain(REVERT_NOT_A_FILE_PROBLEM_SAY);
+    expect(REVERT_NOT_A_FILE_PROBLEM_SAY).toBe(
+      "Another reveal file will not help here, so none is asked for: the secret that was sent already matched this tender's commitment, and every other file either matches the same commitment or is refused by the same check. This is why the upload is not offered in this state.",
+    );
+  });
+
+  /** ROUND 3'S SECOND DEFECT. Dropping the file threw away the connected wallet's own record. */
+  it("keeps the connected wallet's own record when an uploaded file is removed", () => {
+    const own = sealed();
+    // `dropFile` clears the file and nothing else; the subject then falls back to the connected
+    // wallet, which is the record this function was keyed on all along.
+    expect(revealSubject({ ownRecord: own, file: null }, BIDDER)).toEqual({
+      subject: BIDDER,
+      from: "record",
+    });
+    // And a file naming another address never displaces it in the first place.
+    expect(revealSubject({ ownRecord: own, file: sealed({ bidder: ANOTHER }) }, BIDDER)).toEqual({
+      subject: BIDDER,
+      from: "record",
+    });
+    // With no record of its own, a file names the subject — and removing it goes straight back to
+    // the connected wallet, because nothing else was ever consulted.
+    expect(revealSubject({ ownRecord: null, file: sealed({ bidder: ANOTHER }) }, BIDDER)).toEqual({
+      subject: ANOTHER,
+      from: "file",
+    });
+    expect(revealSubject({ ownRecord: null, file: null }, BIDDER)).toEqual({
+      subject: BIDDER,
+      from: "connected",
+    });
+    expect(DROP_FILE_SAY).toBe(
+      "Removing the file puts this panel back to the bid your own browser and your connected wallet point at. It sends nothing, keeps this browser's own record of your bid, and deletes nothing from your disk.",
+    );
+  });
+});
+
+/** What a fresh chain answer settles, which is the whole job of "read the chain again". */
+describe("what asking the chain again settles", () => {
+  const TX = `0x${"ef".repeat(32)}` as const;
+  const unconfirmed: RevealAttempt = { phase: "unconfirmed", tx: TX };
+
+  it("turns an unread receipt into a confirmed reveal when the chain says revealed", () => {
+    expect(settleAttempt(unconfirmed, { ok: true, commitHash: COMMITTED, revealed: true })).toEqual({
+      phase: "confirmed",
+      tx: TX,
+    });
+  });
+
+  it("turns it into an outstanding hash when the chain still says sealed", () => {
+    expect(settleAttempt(unconfirmed, { ok: true, commitHash: COMMITTED, revealed: false })).toEqual(
+      { phase: "unaccounted", tx: TX },
+    );
+  });
+
+  it("settles nothing when the chain would not answer, rather than guessing either way", () => {
+    expect(settleAttempt(unconfirmed, { ok: false })).toEqual(unconfirmed);
+    expect(settleAttempt(unconfirmed, null)).toEqual(unconfirmed);
+  });
+
+  it("leaves every other phase alone, because there is nothing outstanding to settle", () => {
+    for (const attempt of [
+      { phase: "none" },
+      { phase: "refused", say: "no" },
+      { phase: "reverted", tx: TX },
+      { phase: "confirmed", tx: TX },
+    ] as RevealAttempt[]) {
+      expect(settleAttempt(attempt, { ok: true, commitHash: COMMITTED, revealed: true })).toEqual(
+        attempt,
+      );
+    }
+  });
+
+  it("names the one reason an offered control is not clickable, and nothing else", () => {
+    expect(walletBusy({ phase: "signing" })).toBe(true);
+    expect(walletBusy({ phase: "sending" })).toBe(true);
+    for (const attempt of [
+      { phase: "none" },
+      { phase: "refused", say: "no" },
+      { phase: "unconfirmed", tx: TX },
+      { phase: "unaccounted", tx: TX },
+      { phase: "reverted", tx: TX },
+      { phase: "confirmed", tx: TX },
+    ] as RevealAttempt[]) {
+      expect([attempt.phase, walletBusy(attempt)]).toEqual([attempt.phase, false]);
+    }
+  });
+});
+
+/**
+ * THE SURFACE RENDERS THE ANSWER. What is left for source text is only what source text can carry:
+ * that the component asks, what it asks with, and that it renders every sentence it is given rather
+ * than choosing among them. The sentences and the controls themselves are properties of
+ * `revealPanel` now, proved above, which is why this section is a third of its former size.
+ */
+describe("the reveal surface renders the enumeration rather than restating it", () => {
+  it("strips comments, so the checks below count code and not prose", () => {
+    expect(read(REVEAL)).toContain("revealBid");
+    expect(code(REVEAL)).toContain("revealPanel(");
+    expect(code(PAGE)).toContain("revealOffered(");
+  });
+
+  it("decides nothing itself: every layer's answer is asked for and none is restated", () => {
+    const src = code(REVEAL);
+    for (const asked of [
+      "revealTarget(",
+      "revealPlan(",
+      "mayRevealFrom(",
+      "mayRederive(",
+      "revealSubject(",
+      "recordForSubject(",
+      "rederive(",
+      "revealFigures(",
+      "revealPanel(",
+      "settleAttempt(",
+      "walletBusy(",
+      "readRevealFile(",
+    ]) {
+      expect([asked, src.includes(asked)]).toEqual([asked, true]);
+    }
+    // The file goes through the parser and nowhere else.
+    expect(src).not.toContain("JSON.parse");
+    // NOT ONE SENTENCE IS WRITTEN HERE. Every one belongs to the decision layer, so a state with
+    // the wrong words is a failing test above rather than a reading of this file.
+    for (const fragment of [
+      "could not be read from the chain just now",
+      "has already been revealed",
+      "does not open the commitment",
+      "is not the address this bid was committed from",
+      "Nothing was revealed",
+      "was mined and reverted",
+      "does not know what became of it",
+      "never established what became of it",
+    ]) {
+      expect([fragment, src.includes(fragment)]).toEqual([fragment, false]);
+    }
+  });
+
+  /**
+   * AND IT RENDERS ALL OF THEM. A component that picked one of `says` would be choosing again, and
+   * the choice would be invisible to everything above.
+   */
+  it("renders every sentence the enumeration gives it, and chooses none", () => {
+    const src = code(REVEAL);
+    expect(src).toContain("panel.says.map(");
+    expect(src).toContain("{saying.say}");
+    // Controls likewise: a control not offered is not drawn, and the component reads `offers`.
+    expect(src).toContain("panel.offers.includes(control)");
+    for (const control of [
+      "connect-a-wallet",
+      "switch-the-chain",
+      "read-the-chain-again",
+      "sign-the-secret-again",
+      "upload-a-file",
+      "remove-the-file",
+      "send-the-reveal",
+    ]) {
+      expect([control, src.includes(`offers("${control}")`)]).toEqual([control, true]);
+    }
+    // And the data rows come from `shows`, so a state cannot display a figure it has no business
+    // displaying — the confirmed panel used to be a separate hand-written return for that reason.
+    expect(src).toContain("panel.shows.includes(datum)");
+    for (const datum of ["the-bid", "the-commitment", "the-candidate", "the-transaction"]) {
+      expect([datum, src.includes(`shows("${datum}")`)]).toEqual([datum, true]);
+    }
+  });
+
+  /**
+   * THE ORACLE AT THE WIRING. `revealPlan` judges candidates against the hash it is given, so the
+   * hash it is given is the whole rule — and that mutation was measured green once.
    */
   it("feeds revealPlan the chain's commitment and never a candidate's own", () => {
     const src = code(REVEAL);
     const call = src.slice(src.indexOf("revealPlan({"), src.indexOf("const use ="));
     expect(call.length).toBeGreaterThan(0);
-    // `sealedCommitment` is the chain's own hash, and only while the chain still calls it sealed —
-    // the one value that is both the thing candidates are judged against and the authority on
-    // whether judging them is still worth anything.
     expect(call).toContain("commitHash: sealedCommitment,");
     expect(src).toContain(
       "const sealedCommitment = target !== null && target.reveal ? target.commitHash : null;",
     );
-    // Nowhere in the component is a commitment read off a record or a file. Those hashes are claims
-    // the artifacts make about themselves; the chain's is the authority.
     expect(src).not.toMatch(/\brecord\??\.commitHash/);
     expect(src).not.toMatch(/\bfile\??\.commitHash/);
     expect(src).not.toMatch(/\buse\.secret\.commitHash/);
   });
 
-  /**
-   * AND THE CHAIN IS ASKED ABOUT THE SUBJECT. `(address ?? subject)` was measured green too, and it
-   * is the mechanism behind the whole subject finding: ask about the connected wallet and a Safe's
-   * live bid reads as absent.
-   */
   it("reads getBid about the subject rather than about whichever wallet is connected", () => {
     const src = code(REVEAL);
     const call = src.slice(
       src.indexOf('functionName: "getBid"'),
-      src.indexOf("setChainBid({ ok: true"),
+      src.indexOf("const read: CommitmentRead"),
     );
     expect(call.length).toBeGreaterThan(0);
     expect(call).toContain("args: [BigInt(rfqId), subject]");
@@ -1011,78 +1551,40 @@ describe("the reveal surface asks the functions rather than restating them", () 
   });
 
   /**
-   * THE GATE. A reveal is offered only behind a candidate that opened the chain's commitment AND a
-   * connected account that may send it. The two are separate conditions because they fail
-   * separately: the right secret from the wrong wallet is as doomed as the wrong secret.
+   * AND THE RECORDS ARE KEYED ON ADDRESSES THE WALLET AND THE FILE SUPPLY, NEVER ON THE SUBJECT
+   * THEY PRODUCE. That cycle is what let a removed file keep deciding the panel, and what made the
+   * patch for it throw the connected wallet's own record away.
    */
-  it("offers the transaction only behind a matched candidate and the bidding account", () => {
+  it("loads this browser's record for the connected wallet, not for the subject it derived", () => {
     const src = code(REVEAL);
-    const gate = src.slice(src.indexOf("const canReveal ="), src.indexOf("async function reveal("));
-    expect(gate.length).toBeGreaterThan(0);
-    // `use` is `revealPlan`'s matched candidate and `sender` is `mayRevealFrom`'s verdict. Both
-    // are named in the gate's OWN expression, not merely somewhere in the file: `reveal()`
-    // re-asserts the sender, so a check for the name anywhere would survive the gate losing it.
-    expect(gate).toContain("use !== null");
-    expect(gate).toContain("sender?.may === true");
-    expect(src).toContain("const use = plan?.use");
-    expect(src).toContain("mayRevealFrom(use.secret");
-    expect(src).toMatch(/disabled=\{[^}]*!canReveal/);
+    const effect = src.slice(src.indexOf("useEffect(() => {"), src.indexOf("const look ="));
+    expect(effect).toContain("recordForSubject(loadBid(chainId, rfqId, address), address)");
+    expect(effect).not.toContain("rfqId, subject)");
+    expect(effect).toContain("setDerived(null)");
+    // The dependency list is what reloads it when the file is removed, which is the whole of
+    // DROP_FILE_SAY's promise.
+    expect(effect).toContain("}, [address, file, chainId, rfqId]);");
+    // And `dropFile` clears the file and nothing else.
+    const drop = src.slice(src.indexOf("function dropFile()"), src.indexOf("const tx ="));
+    expect(drop).toContain("setFile(null)");
+    expect(drop).not.toContain("setOwnRecord");
+    expect(drop).not.toContain("setNamedRecord");
   });
 
-  /**
-   * AND IT IS THE CHAIN THAT SAYS WHETHER A REVEAL IS STILL WORTH SENDING — not a count of what
-   * this tab has already tried.
-   *
-   * Round 1 ended the gate with `sent === undefined` and this test asserted that mechanism, which
-   * locked in a defect: a receipt that came back reverted leaves the bid sealed and tells the
-   * bidder to try the next recovery, and a submission this page could not confirm may never have
-   * landed — both left a live unrevealed commitment behind a dead button, with the test holding the
-   * button shut. So the assertion is pointed at the RULE: `revealTarget` turns `getBid().revealed`
-   * into "nothing to open", `sealedCommitment` is that answer, and the gate asks it. Breaking this
-   * now means breaking a statement about the chain.
-   */
-  it("asks the chain whether the bid is still sealed, and not whether this tab has tried before", () => {
-    const src = code(REVEAL);
-    const gate = src.slice(src.indexOf("const canReveal ="), src.indexOf("async function reveal("));
-    expect(gate).toContain("sealedCommitment !== null");
-    // The chain's answer and nothing else. A term about what this browser has sent would reinstate
-    // the latch, so the gate may not mention it at all.
-    expect(gate).not.toContain("sent");
-    // And `sealedCommitment` IS the chain's answer: null the moment `getBid` reports `revealed`.
-    expect(src).toContain(
-      "const sealedCommitment = target !== null && target.reveal ? target.commitHash : null;",
-    );
-    expect(revealTarget({ ok: true, commitHash: COMMITTED, revealed: true })).toEqual({
-      reveal: false,
-      say: "This bid has already been revealed, and the registry has its price and delivery time. Nothing further is needed and nothing is offered: a second reveal would only revert, and the deposit is settled with the award rather than with the reveal.",
-    });
-    // A bidder whose earlier attempt is unaccounted for is told so AND allowed to try again, which
-    // is both true statements at once. The round-1 requirement is the other half of the same note.
-    expect(src).toContain("{EARLIER_ATTEMPT_SAY}");
-    expect(read(REVEAL)).toContain(
-      "A reveal was already submitted from this page and this page does not know what became of it. The chain still reports this bid as sealed, so it is still revealable and the button below is live: if the earlier transaction lands first this one reverts and costs only its gas, which is cheaper than a reveal window that closes. Reload if you would rather read the chain fresh.",
-    );
-  });
-
-  /**
-   * AND RE-ASSERTED IN THE CALL. A disabled button is a rendering decision; this is the call that
-   * spends the gas and decides whether the deposit comes back.
-   */
-  it("re-asserts the sender inside the call that sends the reveal", () => {
+  it("re-asserts the sender, and re-asks the chain, inside the call that sends the reveal", () => {
     const src = code(REVEAL);
     const body = revealBody(src);
     expect(body).toContain("mayRevealFrom(");
     expect(body.indexOf("mayRevealFrom(")).toBeLessThan(body.indexOf("writeContractAsync("));
+    // THE GATE'S CLAIM IS A CLAIM ABOUT THE CHAIN, and the answer it was reached with may be
+    // minutes old — so the chain is asked again before the transaction, not only before the button.
+    expect(body).toContain("revealTarget((await look()) ?? { ok: false })");
+    expect(body.indexOf("await look()")).toBeLessThan(body.indexOf("writeContractAsync("));
   });
 
   /**
-   * G1 AGAIN, ON THE REVEAL. `writeContractAsync` with no `account` submits from the connector's
-   * ACTIVE account at submit time, and `revealBid` hashes `msg.sender` — so an account switched
-   * while the confirmation dialog is open sends a reveal that cannot match. Counted and not sought,
-   * so a second write added later inherits the rule.
-   *
-   * And the pinned value is the address the candidate was CHECKED against, carried out of
-   * `mayRevealFrom`, not a fresh read of the live connection.
+   * G1 AGAIN. `writeContractAsync` with no `account` submits from the connector's ACTIVE account at
+   * submit time, and `revealBid` hashes `msg.sender`. Counted and not sought.
    */
   it("pins the reveal to the address the commitment names, not to whichever is active", () => {
     const src = code(REVEAL);
@@ -1097,129 +1599,34 @@ describe("the reveal surface asks the functions rather than restating them", () 
   });
 
   /**
-   * G7's SHAPE, INHERITED THIS TIME. `3348574` fixed exactly this on the commit surface one phase
-   * earlier: the hash is held when the WALLET returns it, not when the chain confirms it, because a
-   * reveal mined while the receipt wait throws otherwise left the panel saying nothing happened over
-   * a transaction that exists. The commit surface's own assertion is mirrored, and the false
-   * sentence is made unprintable once a hash exists.
+   * THE WRITE AND THE WAIT IN SEPARATE CATCHES, which is what makes `refused` mean "no transaction
+   * of this attempt exists" — the fact `attemptSayings` decides the round-1 sentence from. One
+   * catch over both is what made a dropped receipt indistinguishable from a wallet that refused.
    */
-  it("holds the hash before the receipt is waited for, and never says nothing was revealed over one", () => {
+  it("tells a wallet that refused apart from a receipt it could not read", () => {
     const src = code(REVEAL);
     const body = revealBody(src);
-    expect(body.indexOf("setSent(txHash)")).toBeGreaterThan(-1);
-    expect(body.indexOf("setSent(txHash)")).toBeLessThan(body.indexOf("waitForTransactionReceipt"));
-    // The write and the wait are in SEPARATE try blocks: one catch over both is what made a dropped
-    // receipt indistinguishable from a wallet that refused.
-    expect(body).toMatch(/catch[\s\S]{0,400}setStage\("failed"\)[\s\S]{0,400}setSent\(txHash\)/);
-    expect(src).toContain('stage === "failed" && sent === undefined');
-    expect(src).toContain('setStage("unconfirmed")');
-    // The same rule on the commit surface, so this is a mirror and not a second invention.
-    expect(code(COMMIT)).toContain("setSent(txHash)");
-    expect(read(REVEAL)).toContain(
-      "Your wallet submitted the reveal and returned its hash, so the transaction exists — what failed is this page reading its receipt. Check the chain below before doing anything else: if it landed, the panel will say the bid is already revealed and nothing further is needed. If it did not land the reveal is offered again, because a commitment the chain still reports as sealed is still revealable, and a second transaction that arrives after the first costs only its gas.",
+    // `refused` is set from the write's own catch, before any receipt is waited for.
+    expect(body.indexOf('setAttempt({ phase: "refused", say: describeTxError(e) })')).toBeGreaterThan(
+      body.indexOf("writeContractAsync({"),
     );
-    expect(src).toContain("{REVEAL_UNCONFIRMED_SAY}");
-  });
-
-  /**
-   * THREE OUTCOMES AND THREE STATEMENTS. A receipt that cannot be READ and a receipt that came back
-   * REVERTED are different facts: the first leaves a transaction whose fate is unknown, the second
-   * leaves a bid that is definitely still sealed with the gas definitely spent. Folding them into
-   * one sentence is the same class of lie finding 2 was about, so each has its own branch, its own
-   * sentence and its own place on screen.
-   */
-  it("tells a reverted receipt apart from one it could not read, and from a success", () => {
-    const src = code(REVEAL);
-    const body = revealBody(src);
-    // The revert is decided from the receipt's own status, after the wait and separately from it.
-    expect(body).toContain('if (status !== "success") {');
-    expect(body).toContain("setMessage(REVEAL_REVERTED_SAY)");
-    expect(body.indexOf("setMessage(REVEAL_UNCONFIRMED_SAY)")).toBeLessThan(
-      body.indexOf("setMessage(REVEAL_REVERTED_SAY)"),
+    expect(body.indexOf('setAttempt({ phase: "refused", say: describeTxError(e) })')).toBeLessThan(
+      body.indexOf("waitForTransactionReceipt("),
     );
-    // Three terminal states, three different things said.
-    for (const stage of ['setStage("done")', 'setStage("unconfirmed")', 'setStage("failed")']) {
-      expect([stage, body.includes(stage)]).toEqual([stage, true]);
-    }
-    expect(read(REVEAL)).toContain(
-      "The reveal transaction was mined and reverted, so the bid is still sealed and the gas is spent. The registry recomputes the commitment from the price, the delivery time, the proposal hash and the secret, over the account that sent it — so a revert here means one of those is not what the commitment hides. Try the next recovery below before the reveal window closes.",
+    // And the hash is recorded as outstanding from the receipt's own catch, as two separate facts.
+    expect(body).toContain("setUnaccountedTx(txHash)");
+    expect(body).toContain('setAttempt({ phase: "unconfirmed", tx: txHash })');
+    expect(body.indexOf("setUnaccountedTx(txHash)")).toBeGreaterThan(
+      body.indexOf("waitForTransactionReceipt("),
     );
-    expect(read(REVEAL)).toContain(
-      "Revealed. The registry now holds your price and your delivery time, and they are compared against the other revealed bids at award. Keep the reveal file until the tender is awarded and your deposit is settled.",
-    );
-    // AND BOTH ARE RENDERED. Round 1's report claimed every render site was asserted; for these two
-    // it was not, which is worse than the gap because it stops the next person looking.
-    expect(src).toContain("{REVEAL_SENT_SAY}");
-    expect(src).toContain("{message}");
-  });
-
-  /**
-   * AND A BIDDER TOLD TO TRY THE NEXT RECOVERY CAN SEE ONE. The upload used to render only while
-   * nothing had opened the commitment — so a reverted attempt whose candidate still matched locally
-   * printed "try the next recovery below" with no recovery below it and a dead button above it.
-   */
-  it("puts the file back on offer after an attempt fails, so the advice can be followed", () => {
-    expect(fileStillOffered({ matched: false, failed: false })).toBe(true);
-    expect(fileStillOffered({ matched: true, failed: false })).toBe(false);
-    expect(fileStillOffered({ matched: true, failed: true })).toBe(true);
-    expect(fileStillOffered({ matched: false, failed: true })).toBe(true);
-    expect(code(REVEAL)).toContain(
-      'fileStillOffered({ matched: use !== null, failed: stage === "failed" })',
-    );
-  });
-
-  /**
-   * NO BRANCH IS A DEAD END. Every `reveal: false` answer hides the file input, and an uploaded file
-   * is one of the things that can put the wrong bid in front of those sentences — so the control
-   * that removes it is rendered BEFORE the branch, which is the only way it survives all of them.
-   */
-  it("keeps an uploaded file removable from every branch, including the ones that offer nothing", () => {
-    const src = code(REVEAL);
-    expect(src).toContain("function dropFile()");
-    const branch = src.indexOf("target === null ?");
-    expect(branch).toBeGreaterThan(-1);
-    expect(src.indexOf("onClick={dropFile}")).toBeGreaterThan(-1);
-    expect(src.indexOf("onClick={dropFile}")).toBeLessThan(branch);
-    expect(src.indexOf("{FILE_NAMES_SUBJECT_SAY}")).toBeLessThan(branch);
-    expect(read(REVEAL)).toContain(
-      "Removing the file puts this panel back to the bid your own browser and your connected wallet point at. It sends nothing and deletes nothing from your disk.",
-    );
-    // AND IT REALLY DOES PUT IT BACK. The subject falls back record → file → connected and the
-    // record is loaded FOR the subject, so a file naming an address this browser happens to hold a
-    // record for left that record deciding the subject after the file was gone — a reload-only
-    // state, which is the shape of defect this control exists to prevent.
-    const drop = src.slice(src.indexOf("function dropFile()"), src.indexOf("if (stage === "));
-    expect(drop).toContain("setFile(null)");
-    expect(drop).toContain("setRecord(null)");
-    expect(drop).toContain("setDerived(null)");
-  });
-
-  /** A stale re-derivation must not be judged against a different bid's commitment. */
-  it("drops a re-derived secret when the bid being opened changes", () => {
-    const src = code(REVEAL);
-    const effect = src.slice(src.indexOf("useEffect(() => {"), src.indexOf("const look ="));
-    expect(effect).toContain("recordForSubject(");
-    expect(effect).toContain("setDerived(null)");
+    // The receipt's status decides reverted against confirmed, separately from either catch.
+    expect(body).toContain('status === "success" ? { phase: "confirmed", tx: txHash } : { phase: "reverted", tx: txHash }');
   });
 
   it("treats a chain read that failed as an answer of its own, not as an empty commitment", () => {
     const src = code(REVEAL);
-    expect(src).toContain("{ ok: false }");
+    expect(src).toContain("setChainBid({ ok: false })");
     expect(src).toContain("revealTarget(");
-  });
-
-  /** The notices this surface writes for itself, asserted as the sentences they are. */
-  it("says what it is doing while it has nothing to offer yet", () => {
-    expect(read(REVEAL)).toContain(
-      "Connect a wallet to open a sealed bid. Which bid there is to open, and which account may open it, are both facts about an address rather than about your sign-in.",
-    );
-    expect(read(REVEAL)).toContain(
-      "Reading the commitment this tender holds for your bid, which is what every candidate secret is checked against.",
-    );
-    const src = code(REVEAL);
-    expect(src).toContain("{CONNECT_TO_LOOK_SAY}");
-    // Rendered where there is nothing else to show yet, which is the only place it means anything.
-    expect(src).toMatch(/target === null \?[\s\S]{0,120}\{READING_COMMITMENT_SAY\}/);
   });
 
   /** The page renders what was decided, as its own header comment requires of it. */

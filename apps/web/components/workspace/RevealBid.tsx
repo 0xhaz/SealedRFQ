@@ -5,18 +5,22 @@ import { chain } from "@/lib/chain";
 import { describeTxError } from "@/lib/txError";
 import {
   type CommitmentRead,
-  FILE_NAMES_SUBJECT_SAY,
+  DROP_FILE_SAY,
+  REVEAL_SURFACE_SAY,
+  type RevealAttempt,
   type RevealSecret,
-  fileStillOffered,
   mayRederive,
   mayRevealFrom,
   readRevealFile,
   recordForSubject,
   rederive,
   revealFigures,
+  revealPanel,
   revealPlan,
   revealSubject,
   revealTarget,
+  settleAttempt,
+  walletBusy,
 } from "@/lib/v2/bidReveal";
 import { RFQRegistryAbi } from "@sealedrfq/shared";
 import { useCallback, useEffect, useState } from "react";
@@ -35,70 +39,35 @@ import { readContract, waitForTransactionReceipt } from "wagmi/actions";
  * Open a sealed bid: find the secret, prove it against the chain, and send it from the one account
  * that can.
  *
- * THIS COMPONENT DECIDES NOTHING. Every rule it enforces is a function in `lib/v2/bidReveal.ts`,
- * because there is no jsdom in this suite and a rule that lives in JSX can only be asserted as
- * source text — and each of these rules costs a deposit when it is lost. What this file does is
- * read the chain, ask, and render the sentence it is given:
+ * THIS COMPONENT CHOOSES NO SENTENCE AND HIDES NO CONTROL. `revealPanel` in
+ * `lib/v2/bidReveal.ts` answers, for the state this surface is actually in, what is shown, what is
+ * offered and what is said; this file renders that answer. Three rounds of review found the same
+ * defect three times — a sentence or a control gated on a PROXY for the state rather than on the
+ * state — and each fix created the next one in a cell nobody was looking at. The enumeration is
+ * what makes that impossible: a phase with no sentence is a compiler error, and a control offered
+ * where it cannot work is a failing test, rather than something a fourth reviewer finds by reading
+ * JSX scope.
  *
- *   `revealSubject`     whose commitment to read, and why it is that address
- *   `recordForSubject`  this browser's record, only if it really is that address's record
- *   `revealTarget`      whether there is anything to open: unreadable, absent, already done, live
- *   `revealPlan`        the record, then a re-derivation, then the file — each admitted by recompute
- *   `mayRederive`       whether THIS wallet can produce the secret again, and which one must
- *   `rederive`          the signature itself, and the candidate it builds
- *   `mayRevealFrom`     whether THIS wallet may send the transaction, which is a different question
+ * WHAT IS LEFT HERE is the impure half and nothing else: the wallet hooks, the `getBid` read, the
+ * transaction, the file read, and the layout of data rows. Every branch below is
+ * `panel.offers.includes(…)` or `panel.shows.includes(…)`.
  *
- * WHO HAS WHICH RECOVERY. An ordinary wallet has both: it signed its own secret, so the signature
- * can be given again. A company Safe has the file alone — `CommitBid` refuses a Safe the signature
- * path and seals it with a random salt — so for a Safe this panel asks for the file and never for a
- * wallet prompt. That is read off the record's `saltSource`, which is a recorded fact.
- *
- * THE SENDER IS STILL NOT ALWAYS THE PERSON AT THE KEYBOARD. For a Safe's bid the browser may be
- * connected as an owner. `revealBid` recomputes the commitment preimage over `msg.sender`, so the
- * only account that can send is the one the commitment names, and the surface says which rather
- * than letting the wallet submit from whatever is active.
+ * THE SUBJECT CANNOT LATCH, which is the structural half of the fix. `ownRecord` is loaded for the
+ * CONNECTED wallet — an address the wallet supplies — and the subject is derived from it and from
+ * the uploaded file. The record for an address a FILE named is loaded separately and is a candidate
+ * only. Nothing here loads a record for the subject it just derived, which is the cycle that made
+ * a removed file keep deciding the panel, and `dropFile` therefore needs to clear nothing but the
+ * file.
  *
  * THE WRITE IS PINNED TO THE ADDRESS THE CANDIDATE WAS CHECKED AGAINST, carried out of
- * `mayRevealFrom` rather than read back off the live connection. `writeContractAsync` with no
- * `account` submits from the connector's active account at the moment of submission, so a wallet
- * switched while the confirmation dialog is open would send the reveal under a different
- * `msg.sender` — which is `CommitmentMismatch`, a lost deposit, and the one window no guard before
- * the call can reach.
+ * `mayRevealFrom` rather than read back off the live connection, because `writeContractAsync` with
+ * no `account` submits from whatever is active at the moment of submission.
  *
- * THE HASH IS HELD THE MOMENT THE WALLET RETURNS IT, BEFORE THE RECEIPT IS WAITED FOR. From there
- * on a reveal exists whatever this client learns next, so a receipt wait that throws — a rate
- * limited node, a dropped connection — must never report that nothing happened. This is the defect
- * `3348574` fixed on the commit surface one phase earlier and this surface inherited anyway; the
- * shape is that commit's.
- *
- * NOTHING IS OFFERED ON A FAILED READ. The commitment is the only thing that can say whether a
- * secret is the right one, so a `getBid` that did not answer leaves the surface with no oracle and
- * it says so instead of guessing. An already-revealed bid is the same shape of answer: done, and
- * nothing offered.
- *
- * AND NO BRANCH IS A DEAD END. Every `reveal: false` answer hides the file input, and an uploaded
- * file can be the reason the wrong bid is being read — so the control that removes the file is
- * rendered outside that branch, wherever a file is loaded. Before the fix the only way back was a
- * page reload, which nothing on screen mentioned.
+ * AND THE CHAIN IS RE-ASKED AT THE LAST MOMENT, before the transaction, the way the commit surface
+ * re-asserts its own invariant: the gate's claim is a claim about the chain, and the answer it was
+ * reached with may be minutes old.
  */
-type Stage = "idle" | "signing" | "sending" | "done" | "unconfirmed" | "failed";
 
-export const REVEAL_SENT_SAY =
-  "Revealed. The registry now holds your price and your delivery time, and they are compared against the other revealed bids at award. Keep the reveal file until the tender is awarded and your deposit is settled.";
-export const REVEAL_UNCONFIRMED_SAY =
-  "Your wallet submitted the reveal and returned its hash, so the transaction exists — what failed is this page reading its receipt. Check the chain below before doing anything else: if it landed, the panel will say the bid is already revealed and nothing further is needed. If it did not land the reveal is offered again, because a commitment the chain still reports as sealed is still revealable, and a second transaction that arrives after the first costs only its gas.";
-export const REVEAL_REVERTED_SAY =
-  "The reveal transaction was mined and reverted, so the bid is still sealed and the gas is spent. The registry recomputes the commitment from the price, the delivery time, the proposal hash and the secret, over the account that sent it — so a revert here means one of those is not what the commitment hides. Try the next recovery below before the reveal window closes.";
-export const CONNECT_TO_LOOK_SAY =
-  "Connect a wallet to open a sealed bid. Which bid there is to open, and which account may open it, are both facts about an address rather than about your sign-in.";
-export const READING_COMMITMENT_SAY =
-  "Reading the commitment this tender holds for your bid, which is what every candidate secret is checked against.";
-export const EARLIER_ATTEMPT_SAY =
-  "A reveal was already submitted from this page and this page does not know what became of it. The chain still reports this bid as sealed, so it is still revealable and the button below is live: if the earlier transaction lands first this one reverts and costs only its gas, which is cheaper than a reveal window that closes. Reload if you would rather read the chain fresh.";
-export const DROP_FILE_SAY =
-  "Removing the file puts this panel back to the bid your own browser and your connected wallet point at. It sends nothing and deletes nothing from your disk.";
-
-/** What each recovery is called on screen, in one place so a source cannot be added without words. */
 const SOURCE_NAMES = {
   record: "this browser's own record",
   signature: "the secret re-derived from a signature",
@@ -121,48 +90,43 @@ export function RevealBid({
   const { writeContractAsync } = useWriteContract();
   const { signMessageAsync } = useSignMessage();
 
-  /** This browser's record for the bid being opened, or null if it holds none for that address. */
-  const [record, setRecord] = useState<RevealSecret | null>(null);
+  /** The CONNECTED wallet's own record. Keyed on an address the wallet gives, so it cannot cycle. */
+  const [ownRecord, setOwnRecord] = useState<RevealSecret | null>(null);
+  /** The record for an address an uploaded file named. A candidate; it decides no subject. */
+  const [namedRecord, setNamedRecord] = useState<RevealSecret | null>(null);
   /** A salt re-derived in this session. Never trusted: `revealPlan` recomputes it like the rest. */
   const [derived, setDerived] = useState<RevealSecret | null>(null);
   /** An uploaded reveal file, parsed. */
   const [file, setFile] = useState<RevealSecret | null>(null);
   /** What `getBid` answered, or `{ ok: false }` when it would not answer at all. */
   const [chainBid, setChainBid] = useState<CommitmentRead | null>(null);
-  const [stage, setStage] = useState<Stage>("idle");
-  const [message, setMessage] = useState<string>();
+  /** How far a reveal transaction has got. One value, so no two booleans can disagree. */
+  const [attempt, setAttempt] = useState<RevealAttempt>({ phase: "none" });
   /**
-   * The hash, from the moment the wallet returns it — BEFORE the receipt is waited for, which is
-   * the whole point. A reveal mined while the receipt wait throws otherwise left this panel saying
-   * nothing was revealed over a transaction that exists.
+   * A hash whose fate this page never established. A DIFFERENT FACT from `attempt`: conflating the
+   * two printed "this page does not know what became of it" above "was mined and reverted".
    */
-  const [sent, setSent] = useState<Hex>();
+  const [unaccountedTx, setUnaccountedTx] = useState<Hex | null>(null);
 
-  /**
-   * Whose bid this is, and why. `revealSubject`'s decision and not this component's: the record
-   * outranks an uploaded file, because a file naming a stranger used to make the whole panel about
-   * the stranger with no way back.
-   */
-  const subjectOf = revealSubject({ record, file }, address ?? null);
+  const subjectOf = revealSubject({ ownRecord, file }, address ?? null);
   const subject = subjectOf.subject;
+  /** The candidate record for the bid being opened: the wallet's own, else the one a file named. */
+  const record = ownRecord ?? namedRecord;
 
-  // The record is read for the SUBJECT and kept only if it really is that address's record;
-  // `recordForSubject` refuses a hand-edited record whose bidder disagrees with its storage key,
-  // which would otherwise oscillate because the subject is derived from the record.
-  //
-  // AND THE RE-DERIVATION IS DROPPED WITH IT. A salt derived for one bid judged against another
-  // bid's commitment produces a rejection sentence about a signature the bidder never gave for it.
+  // Keyed on the connected address and on the file, never on the subject those two produce. The
+  // derivation is dropped with either, because it belongs to the record that was current then.
   useEffect(() => {
-    setRecord(
-      subject === null ? null : recordForSubject(loadBid(chainId, rfqId, subject), subject),
-    );
+    const own = address ? recordForSubject(loadBid(chainId, rfqId, address), address) : null;
+    setOwnRecord(own);
+    const named = own === null && file !== null ? file.bidder : null;
+    setNamedRecord(named === null ? null : recordForSubject(loadBid(chainId, rfqId, named), named));
     setDerived(null);
-  }, [subject, chainId, rfqId]);
+  }, [address, file, chainId, rfqId]);
 
-  const look = useCallback(async () => {
+  const look = useCallback(async (): Promise<CommitmentRead | null> => {
     if (subject === null) {
       setChainBid(null);
-      return;
+      return null;
     }
     try {
       const bid = await readContract(config, {
@@ -174,12 +138,15 @@ export function RevealBid({
         args: [BigInt(rfqId), subject],
         chainId: chainId as never,
       });
-      setChainBid({ ok: true, commitHash: bid.commitHash, revealed: bid.revealed });
+      const read: CommitmentRead = { ok: true, commitHash: bid.commitHash, revealed: bid.revealed };
+      setChainBid(read);
+      return read;
     } catch (e) {
       // A read that did not answer is its own state and never an empty commitment: telling a bidder
       // with a live sealed bid that there is nothing here is how a reveal deadline is slept through.
       console.error("the commitment a reveal would open could not be read", e);
       setChainBid({ ok: false });
+      return { ok: false };
     }
   }, [config, registry, rfqId, chainId, subject]);
 
@@ -189,14 +156,11 @@ export function RevealBid({
 
   const target = chainBid === null ? null : revealTarget(chainBid);
   /**
-   * THE COMMITMENT THE CHAIN STILL REPORTS AS SEALED, or null. This is the only thing that says
-   * whether this bid is revealable at all, and it is the authority on BOTH halves of that: which
-   * hash a candidate has to open, and whether the reveal is still worth sending. `revealTarget`
-   * answers null the moment `getBid` says `revealed`, so nothing below has to keep its own count of
-   * what this tab has already tried.
+   * THE COMMITMENT THE CHAIN STILL REPORTS AS SEALED, or null. The only thing that says whether
+   * this bid is revealable at all, and the authority on both halves of that: which hash a candidate
+   * has to open, and whether sending is still worth anything.
    */
   const sealedCommitment = target !== null && target.reveal ? target.commitHash : null;
-  /** The three candidates in the one order, each admitted only by the recompute against the chain. */
   const plan =
     sealedCommitment === null
       ? null
@@ -209,39 +173,31 @@ export function RevealBid({
           candidates: { record, derived, file },
         });
   const use = plan?.use ?? null;
-  /** Whether the connected account may SEND it, which is not whether a secret was found. */
   const sender = use === null ? null : mayRevealFrom(use.secret, address ?? null);
-  /** Whether the connected account may DERIVE it again, and which address must. */
   const deriver = mayRederive(record, address ?? null);
-  const wrongChain = isConnected && walletChain !== chainId;
-  const busy = stage === "signing" || stage === "sending";
 
-  /**
-   * THE GATE. A commitment the CHAIN still reports as sealed, a candidate that opens it, and an
-   * account the registry will accept as its sender. They are separate conditions because they fail
-   * separately: the right secret from the wrong wallet is exactly as doomed as the wrong secret
-   * from the right one.
-   *
-   * WHAT IS DELIBERATELY NOT IN HERE IS `sent`. Round 1 ended this expression with
-   * `sent === undefined` and the comment "a second reveal can only revert", which was false in the
-   * two states round 1 itself added: a receipt that came back reverted leaves the bid sealed and
-   * tells the bidder to try the next recovery, and a submission this page could not confirm may
-   * never have landed at all. Both left a live unrevealed commitment behind a dead button — the
-   * dead end this surface had already been fixed for once, recreated on the transaction half.
-   *
-   * Whether a reveal is still worth sending is a question about the chain, and `sealedCommitment`
-   * is the chain's answer: `revealTarget` turns `getBid().revealed` into null the moment the reveal
-   * lands, so nothing here needs to keep its own count of what this tab has tried. A bidder whose
-   * earlier attempt's fate is unknown is TOLD that and allowed to try again, which is both true
-   * statements at once rather than one of them.
-   */
-  const canReveal =
-    sealedCommitment !== null &&
-    use !== null &&
-    sender?.may === true &&
-    isConnected &&
-    !wrongChain &&
-    !busy;
+  /** The whole surface, as one answer. Nothing below decides anything it does not read from here. */
+  const panel = revealPanel({
+    connected: address ?? null,
+    wrongChain: isConnected && walletChain !== chainId,
+    target,
+    plan,
+    sender,
+    deriver,
+    attempt,
+    unaccountedTx,
+    fileLoaded: file !== null,
+    subjectFrom: subjectOf.from,
+  });
+  const busy = walletBusy(attempt);
+  const offers = (control: Parameters<typeof panel.offers.includes>[0]) =>
+    panel.offers.includes(control);
+  const shows = (datum: Parameters<typeof panel.shows.includes>[0]) => panel.shows.includes(datum);
+
+  /** The chain, re-asked, and what that answer settles about a hash whose receipt went unread. */
+  async function recheck() {
+    setAttempt(settleAttempt(attempt, await look()));
+  }
 
   async function reveal() {
     const chosen = plan?.use ?? null;
@@ -250,12 +206,18 @@ export function RevealBid({
     // whose `msg.sender` the registry hashes, and the only one that can return the deposit.
     const sending = mayRevealFrom(chosen.secret, address ?? null);
     if (!sending.may) {
-      setMessage(sending.say);
-      setStage("failed");
+      setAttempt({ phase: "refused", say: sending.say });
       return;
     }
-    setMessage(undefined);
-    setStage("sending");
+    setAttempt({ phase: "sending" });
+    // AND THE CHAIN IS RE-ASKED, because the gate's claim is a claim about the chain and the answer
+    // it was reached with may be minutes old. A bid revealed in the meantime, or a chain that will
+    // not answer, is not a bid to send a reveal for.
+    const fresh = revealTarget((await look()) ?? { ok: false });
+    if (!fresh.reveal) {
+      setAttempt({ phase: "refused", say: fresh.say });
+      return;
+    }
     let txHash: Hex;
     try {
       txHash = await writeContractAsync({
@@ -274,53 +236,51 @@ export function RevealBid({
         account: sending.bidder,
       });
     } catch (e) {
-      // Nothing left the wallet, so "nothing was revealed" is true here and only here.
-      setMessage(describeTxError(e));
-      setStage("failed");
+      // Nothing left the wallet. `refused` is the one phase where no transaction of this attempt
+      // exists, and `attemptSayings` is what decides whether "nothing was revealed" is true of it.
+      setAttempt({ phase: "refused", say: describeTxError(e) });
       return;
     }
-    // Before the wait, because from here on a reveal exists whatever this client learns next.
-    setSent(txHash);
     let status: "success" | "reverted";
     try {
       status = (await waitForTransactionReceipt(config, { hash: txHash, chainId: chainId as never }))
         .status;
     } catch (e) {
+      // A hash exists and its fate is not known. Both facts are recorded, separately, because they
+      // are two facts: the second is the one the warning is about.
       console.error("the reveal's receipt could not be read", e);
-      setMessage(REVEAL_UNCONFIRMED_SAY);
-      setStage("unconfirmed");
+      setUnaccountedTx(txHash);
+      setAttempt({ phase: "unconfirmed", tx: txHash });
       return;
     }
-    if (status !== "success") {
-      setMessage(REVEAL_REVERTED_SAY);
-      setStage("failed");
-      return;
-    }
-    setMessage(undefined);
-    setStage("done");
+    setAttempt(
+      status === "success" ? { phase: "confirmed", tx: txHash } : { phase: "reverted", tx: txHash },
+    );
+    if (status === "success") void look();
   }
 
   /**
    * The signature, and the candidate it produces — a CANDIDATE and nothing more. `rederive` composes
-   * it in the tested layer: which arrangement, which signer, and that only the salt is replaced. It
-   * goes into `revealPlan` like the file does and is admitted only if it recomputes to the
-   * commitment the chain holds, because RFC 6979 determinism is not a guarantee.
+   * it in the tested layer: which arrangement, which signer, and that only the salt is replaced.
    */
   async function derive() {
     if (record === null || !deriver.may) return;
-    setMessage(undefined);
-    setStage("signing");
+    const before = attempt;
+    setAttempt({ phase: "signing" });
     const again = await rederive({
       record,
       offer: deriver,
       registry,
       sign: (m) => signMessageAsync({ message: m, account: deriver.derivedBy }),
     });
-    setStage("idle");
     if (!again.ok) {
-      setMessage(again.say);
+      setAttempt({ phase: "refused", say: again.say });
       return;
     }
+    // A signature produces no transaction, so the attempt goes back to whatever it was rather than
+    // claiming one: `refused` would print "nothing was revealed" over a state where nothing was
+    // ever being revealed.
+    setAttempt(before.phase === "signing" ? { phase: "none" } : before);
     setDerived(again.candidate);
   }
 
@@ -332,87 +292,98 @@ export function RevealBid({
     const parsed = readRevealFile(chosen ? await chosen.text() : null);
     if (!parsed.ok) {
       setFile(null);
-      setMessage(parsed.say);
+      setAttempt({ phase: "refused", say: parsed.say });
       return;
     }
-    setMessage(undefined);
+    setAttempt({ phase: "none" });
     setFile(parsed.secret);
   }
 
   /**
-   * The way back out of a file that named the wrong bid. It is why no branch here is a dead end.
-   *
-   * AND IT CLEARS THE RECORD WITH IT, which is not tidiness. The subject falls back record → file →
-   * connected, and the record is loaded FOR the subject — so a file that named another address for
-   * which this browser happens to hold a record left that record deciding the subject after the
-   * file was gone. Dropping both lets the subject fall back to the connected wallet and the effect
-   * reload the record for it, which is the only thing that makes this control the way back it says
-   * it is. The derivation goes too: it belongs to a record that is no longer the subject's.
+   * The way back out of a file that named the wrong bid, and it clears the file and nothing else.
+   * The effect above reloads the connected wallet's own record because `file` is one of its
+   * dependencies, which is what makes `DROP_FILE_SAY` true. The round that cleared the record here
+   * instead threw away the wallet's own record with no path back.
    */
   function dropFile() {
     setFile(null);
-    setRecord(null);
-    setDerived(null);
-    setMessage(undefined);
+    setAttempt({ phase: "none" });
   }
 
-  if (stage === "done") {
-    return (
-      <div className="panel">
-        <div className="head">
-          Your bid<span className="hint">revealed</span>
-        </div>
-        <div className="note">
-          <b>{REVEAL_SENT_SAY}</b>
-          <br />
-          <span className="mono-sm">{sent}</span>
-        </div>
-      </div>
-    );
-  }
-
-  if (stage === "unconfirmed") {
-    return (
-      <div className="panel">
-        <div className="head">
-          Your bid<span className="hint">submitted, not confirmed here</span>
-        </div>
-        <div className="note warn" role="alert">
-          <b>Submitted.</b> {REVEAL_UNCONFIRMED_SAY}
-          <br />
-          <span className="mono-sm">{sent}</span>
-        </div>
-        <div className="panel-body">
-          <button
-            className="btn-primary"
-            type="button"
-            onClick={() => {
-              setStage("idle");
-              void look();
-            }}
-          >
-            Check the chain for it
-          </button>
-          <span className="under-button">This sends no transaction and spends nothing.</span>
-        </div>
-      </div>
-    );
-  }
+  const tx = "tx" in attempt ? attempt.tx : null;
 
   return (
     <div className="panel">
       <div className="head">
-        Reveal your sealed bid<span className="hint">RFQ {rfqId}</span>
+        Reveal your sealed bid<span className="hint">{panel.hint}</span>
       </div>
-      <div className="note">
-        A sealed bid is opened by re-supplying the exact secret it was sealed with. Every candidate
-        secret below is checked by recomputing the commitment and comparing it against the one this
-        tender holds on chain, so nothing is sent on the strength of where it came from.
-      </div>
+      {/* State-independent and therefore not part of the enumeration — but still this layer's
+          sentence and not this file's, so nothing here writes words a bidder reads. */}
+      <div className="note">{REVEAL_SURFACE_SAY}</div>
 
-      {!isConnected ? (
-        <div className="panel-body">
-          <div className="note">{CONNECT_TO_LOOK_SAY}</div>
+      {shows("the-bid") && (
+        <>
+          <div className="kv">
+            <span>The bid being opened</span>
+            <b className="mono-sm">{subject ?? "—"}</b>
+          </div>
+          <div className="kv">
+            <span>Connected now</span>
+            <b className="mono-sm">{address ?? "—"}</b>
+          </div>
+          {record !== null && (
+            <div className="kv">
+              <span>Secret derived by</span>
+              <b className="mono-sm">
+                {record.derivedBy ?? "nobody — this bid's secret was random"}
+              </b>
+            </div>
+          )}
+        </>
+      )}
+      {shows("the-commitment") && sealedCommitment !== null && (
+        <div className="kv">
+          <span>The commitment on chain</span>
+          <b className="mono-sm">{sealedCommitment}</b>
+        </div>
+      )}
+      {shows("the-candidate") && use !== null && (
+        <>
+          <div className="kv">
+            <span>Opening with</span>
+            <b>{SOURCE_NAMES[use.source]}</b>
+          </div>
+          <div className="kv">
+            <span>It will reveal</span>
+            <b>{revealFigures(use.secret)}</b>
+          </div>
+          <div className="kv">
+            <span>Sent from</span>
+            <b className="mono-sm">{use.secret.bidder}</b>
+          </div>
+        </>
+      )}
+      {shows("the-transaction") && tx !== null && (
+        <div className="kv">
+          <span>Transaction</span>
+          <b className="mono-sm">{tx}</b>
+        </div>
+      )}
+
+      {/* EVERY SENTENCE THIS SURFACE SHOWS, in the order the enumeration put them. Nothing here
+          chooses one, and no state can reach the screen without the words for it. */}
+      {panel.says.map((saying) => (
+        <div
+          className={saying.tone === "warn" ? "note warn" : "note"}
+          role={saying.tone === "warn" ? "alert" : undefined}
+          key={saying.say}
+        >
+          {saying.say}
+        </div>
+      ))}
+
+      <div className="panel-body">
+        {offers("connect-a-wallet") && (
           <div className="button-row">
             {connectors.map((c) => (
               <button
@@ -425,186 +396,85 @@ export function RevealBid({
               </button>
             ))}
           </div>
-        </div>
-      ) : (
-        <>
-          <div className="kv">
-            <span>The bid being opened</span>
-            <b className="mono-sm">{subject ?? "—"}</b>
-          </div>
-          <div className="kv">
-            <span>Connected now</span>
-            <b className="mono-sm">{address}</b>
-          </div>
-          {record !== null && (
-            <div className="kv">
-              <span>Secret derived by</span>
-              <b className="mono-sm">
-                {record.derivedBy ?? "nobody — this bid's secret was random"}
-              </b>
-            </div>
-          )}
+        )}
 
-          {/* OUTSIDE EVERY target BRANCH, because an uploaded file is one of the things that can put
-              the wrong bid in front of a refusal that hides the file input. This is the way back. */}
-          {subjectOf.from === "file" && (
-            <div className="note warn" role="alert">
-              {FILE_NAMES_SUBJECT_SAY}
-            </div>
-          )}
-          {file !== null && (
-            <div className="panel-body">
-              <button className="btn" type="button" onClick={dropFile}>
-                Remove the uploaded file
-              </button>
-              <span className="under-button">{DROP_FILE_SAY}</span>
-            </div>
-          )}
+        {offers("switch-the-chain") && (
+          <button
+            className="btn-primary"
+            type="button"
+            disabled={busy}
+            onClick={() => switchChain({ chainId: chainId as never })}
+          >
+            Switch to {chain.name}
+          </button>
+        )}
 
-          {target === null ? (
-            <div className="note">{READING_COMMITMENT_SAY}</div>
-          ) : !target.reveal ? (
-            <>
-              <div className="note warn" role="alert">
-                {target.say}
-              </div>
-              <div className="panel-body">
-                <button className="btn" type="button" onClick={() => void look()}>
-                  Read the chain again
-                </button>
-                <span className="under-button">
-                  This sends no transaction and spends nothing.
-                </span>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="kv">
-                <span>The commitment on chain</span>
-                <b className="mono-sm">{target.commitHash}</b>
-              </div>
+        {offers("send-the-reveal") && (
+          <>
+            <button
+              className="btn-primary"
+              type="button"
+              disabled={busy}
+              onClick={() => void reveal()}
+            >
+              {attempt.phase === "sending" ? "Revealing on chain…" : "Reveal this bid"}
+            </button>
+            <span className="under-button">
+              Your wallet signs. Nothing is revealed until you approve it there, and this application
+              never holds a key.
+            </span>
+          </>
+        )}
 
-              {/* Each candidate that was tried and refused, named, in the order it was tried. */}
-              {plan?.rejected.map((r) => (
-                <div className="note warn" role="alert" key={r.source}>
-                  <b>{SOURCE_NAMES[r.source]} did not open it.</b> {r.say}
-                </div>
-              ))}
+        {offers("sign-the-secret-again") && (
+          <>
+            <button className="btn" type="button" disabled={busy} onClick={() => void derive()}>
+              {attempt.phase === "signing" ? "Signing…" : "Sign the secret again"}
+            </button>
+            <span className="under-button">
+              This signs a message and sends no transaction. What it produces is checked against the
+              commitment before anything is offered.
+            </span>
+          </>
+        )}
 
-              {use !== null && (
-                <div className="panel-body">
-                  <div className="kv">
-                    <span>Opening with</span>
-                    <b>{SOURCE_NAMES[use.source]}</b>
-                  </div>
-                  <div className="kv">
-                    <span>It will reveal</span>
-                    <b>{revealFigures(use.secret)}</b>
-                  </div>
-                  <div className="kv">
-                    <span>Sent from</span>
-                    <b className="mono-sm">{use.secret.bidder}</b>
-                  </div>
-                  {sender !== null && !sender.may && (
-                    <div className="note warn" role="alert">
-                      {sender.say}
-                    </div>
-                  )}
-                </div>
-              )}
+        {offers("upload-a-file") && (
+          <>
+            <label className="field full" htmlFor="revealFile">
+              Upload the reveal file you downloaded when you sealed this bid
+            </label>
+            <input
+              id="revealFile"
+              type="file"
+              accept="application/json,.json"
+              disabled={busy}
+              onChange={(e) => void chooseFile(e.target.files?.[0])}
+            />
+            <span className="under-button">
+              The file never leaves this browser. It is read here, its commitment is recomputed, and
+              only a file that opens the commitment above is used.
+            </span>
+          </>
+        )}
 
-              {plan?.next === "signature" && (
-                <div className="panel-body">
-                  <div className="note">
-                    The secret for this bid was derived from a wallet signature, so it can be
-                    produced again by signing the same message from the address named above.
-                  </div>
-                  {deriver.may ? (
-                    <>
-                      <button
-                        className="btn"
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void derive()}
-                      >
-                        {stage === "signing" ? "Signing…" : "Sign the secret again"}
-                      </button>
-                      <span className="under-button">
-                        This signs a message and sends no transaction. What it produces is checked
-                        against the commitment before anything is offered.
-                      </span>
-                    </>
-                  ) : (
-                    "say" in deriver && (
-                      <div className="note warn" role="alert">
-                        {deriver.say}
-                      </div>
-                    )
-                  )}
-                </div>
-              )}
+        {offers("remove-the-file") && (
+          <>
+            <button className="btn" type="button" disabled={busy} onClick={dropFile}>
+              Remove the uploaded file
+            </button>
+            <span className="under-button">{DROP_FILE_SAY}</span>
+          </>
+        )}
 
-              {fileStillOffered({ matched: use !== null, failed: stage === "failed" }) && (
-                <div className="panel-body">
-                  <label className="field full" htmlFor="revealFile">
-                    Upload the reveal file you downloaded when you sealed this bid
-                  </label>
-                  <input
-                    id="revealFile"
-                    type="file"
-                    accept="application/json,.json"
-                    onChange={(e) => void chooseFile(e.target.files?.[0])}
-                  />
-                  <span className="under-button">
-                    The file never leaves this browser. It is read here, its commitment is
-                    recomputed, and only a file that opens the commitment above is used.
-                  </span>
-                </div>
-              )}
-
-              <div className="panel-body">
-                {wrongChain ? (
-                  <button
-                    className="btn-primary"
-                    type="button"
-                    onClick={() => switchChain({ chainId: chainId as never })}
-                  >
-                    Switch to {chain.name}
-                  </button>
-                ) : (
-                  <button
-                    className="btn-primary"
-                    type="button"
-                    disabled={!canReveal}
-                    onClick={() => void reveal()}
-                  >
-                    {stage === "sending" ? "Revealing on chain…" : "Reveal this bid"}
-                  </button>
-                )}
-                <span className="under-button">
-                  Your wallet signs. Nothing is revealed until you approve it there, and this
-                  application never holds a key.
-                </span>
-              </div>
-
-              {sent !== undefined && (
-                <div className="note warn" role="alert">
-                  <b>An earlier attempt is unaccounted for.</b> {EARLIER_ATTEMPT_SAY}
-                  <br />
-                  <span className="mono-sm">{sent}</span>
-                </div>
-              )}
-
-              {message && (
-                <div className="note warn" role="alert">
-                  {stage === "failed" && sent === undefined && <b>Nothing was revealed. </b>}
-                  {message}
-                </div>
-              )}
-            </>
-          )}
-        </>
-      )}
+        {offers("read-the-chain-again") && (
+          <>
+            <button className="btn" type="button" disabled={busy} onClick={() => void recheck()}>
+              Read the chain again
+            </button>
+            <span className="under-button">This sends no transaction and spends nothing.</span>
+          </>
+        )}
+      </div>
     </div>
   );
 }
