@@ -149,7 +149,24 @@ decision buried in JSX cannot be tested.
 - Test: `apps/web/test/bidEligibility.test.ts`
 
 **Interfaces:**
-- Consumes: `bidAuthority` (Task 1), `describeBinding` from `lib/v2/packBinding.ts`, `Binding`'s `match` union.
+- Consumes: `bidAuthority` (Task 1) — its already-computed **result**, never the nomination rows, so no caller is invited to pre-filter them.
+
+> **Amended 2026-11-18, after Task 2 was built. This block previously told the implementer to
+> consume `describeBinding`, and that was wrong twice over.**
+>
+> `describeBinding(presented, versions)` needs the **root the bid was priced against**. At
+> eligibility time no bid exists, so there is no presented root — the implementer had to synthesise
+> a stand-in root from each ordinal, which turns an ordinal comparison into something that merely
+> looks like a root comparison. Compare the ordinals directly instead.
+>
+> `describeBinding` belongs to the **buyer's opening view**, comparing the root Task 2a records
+> against the published versions. That is what sub-project 1 built it for — its only mention in the
+> codebase, a comment at `publishActions.ts:66`, says exactly that. It is not this task's to call.
+>
+> The two pack tests below also contradicted each other: "refuses an unacknowledged latest version"
+> and "warns when the acknowledged version is superseded" describe the **same state** with opposite
+> expectations. The coherent reading, which the implementer chose and which stands: **no
+> acknowledgement at all refuses; an older version acknowledged warns.**
 - Produces: `bidEligibility(input: BidContext): BidEligibility` where `BidContext` carries `isOwner`, `isParticipant`, `phase`, `bidMode`, `acknowledgedOrdinal`, `latestOrdinal`, `qualified`, `seatHolder`, `bidderWalletKind`, `requiresProposal`, `hasProposal`, `authority`; and `BidEligibility` is `{ can: true; warnings: ReadonlyArray<string> }` or `{ can: false; because: Reason; say: string }`.
 
 - [ ] **Step 1: Write the failing tests**

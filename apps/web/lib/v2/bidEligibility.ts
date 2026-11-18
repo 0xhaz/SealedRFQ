@@ -18,10 +18,8 @@
  * behind one they cannot.
  */
 import type { Phase } from "@/lib/rfq";
-import { describeBinding } from "@/lib/v2/packBinding";
 import type { BidAuthority } from "@/lib/v2/bidAuthority";
 import type { BidderAccountType } from "@/lib/v2/qualification";
-import type { Hex } from "viem";
 
 export type Reason =
   | "owner"
@@ -93,9 +91,6 @@ export const WARN_SAFE_SECRET =
 
 const refuse = (because: Reason, say: string): BidEligibility => ({ can: false, because, say });
 
-/** A stand-in root per ordinal, so describeBinding can judge versions without the caller holding roots. */
-const rootOf = (ordinal: number): Hex => `0x${ordinal.toString(16).padStart(64, "0")}` as Hex;
-
 export function bidEligibility(c: BidContext): BidEligibility {
   if (c.isOwner) return refuse("owner", REFUSE_OWNER);
   if (!c.isParticipant) return refuse("not-participant", REFUSE_NOT_PARTICIPANT);
@@ -113,16 +108,13 @@ export function bidEligibility(c: BidContext): BidEligibility {
     if (c.acknowledgedOrdinal === null) {
       return refuse("pack-unacknowledged", REFUSE_PACK_UNACKNOWLEDGED);
     }
-    const binding = describeBinding(rootOf(c.acknowledgedOrdinal), [
-      { ordinal: c.latestOrdinal, manifestRoot: rootOf(c.latestOrdinal) },
-      // An acknowledgement newer than the newest published version is not a version that exists,
-      // so it is left out and describeBinding reads it as unknown.
-      ...(c.acknowledgedOrdinal <= c.latestOrdinal
-        ? [{ ordinal: c.acknowledgedOrdinal, manifestRoot: rootOf(c.acknowledgedOrdinal) }]
-        : []),
-    ]);
-    if (binding.match === "stale") warnings.push(WARN_PACK_SUPERSEDED);
-    else if (binding.match !== "current") return refuse("pack-unreadable", REFUSE_PACK_UNREADABLE);
+    // describeBinding is deliberately NOT used here. It compares the manifest root a bid recorded
+    // at commit against the published versions, which is the buyer's opening view. At eligibility
+    // time there is no bid and so no presented root; this is a plain ordinal comparison.
+    if (c.acknowledgedOrdinal > c.latestOrdinal) {
+      return refuse("pack-unreadable", REFUSE_PACK_UNREADABLE);
+    }
+    if (c.acknowledgedOrdinal < c.latestOrdinal) warnings.push(WARN_PACK_SUPERSEDED);
   }
 
   if (c.requiresProposal && !c.hasProposal) {
