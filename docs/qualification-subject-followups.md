@@ -129,3 +129,22 @@ carries the error-swallowing default that made the finding.
 
 Delete it rather than repair it. Repairing a function nobody calls preserves the swallow for the
 next caller to find.
+
+## 10. `signUsdcPermit` does not pin the signing account (2026-11-18)
+
+Task 5's round 2 pinned `account: address` on all four `writeContractAsync` calls in
+`CommitBid.tsx`, because wagmi otherwise submits from the connector's active account at submit time
+and a mid-flight account switch sends a commitment under the wrong `msg.sender` — an unrevealable
+bid and a forfeited deposit.
+
+`signUsdcPermit` has the same shape and was left alone: it passes no `account` to `signTypedData`,
+so the permit can be signed by whichever account is active when the wallet prompts.
+
+**This one fails safe.** USDC verifies the signature against the `owner` inside the typed data, so a
+signature from the wrong account makes the permit invalid and the transaction reverts with nothing
+taken. The bid is not placed and no deposit moves.
+
+What is wrong is what the bidder is told: a revert here reads as an ordinary failure, with nothing
+saying their wallet signed from a different account than the one bidding. Pin the account, and give
+the mismatch its own sentence. The file is shared with the publish surface, so the change belongs in
+its own commit rather than inside a bid round.
