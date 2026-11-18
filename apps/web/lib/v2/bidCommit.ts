@@ -1,0 +1,377 @@
+import {
+  BID_BAND_MISS,
+  BID_CURRENCY_MISS,
+  type BidAuthority,
+  type BidSigner,
+  bidAuthority,
+} from "@/lib/v2/bidAuthority";
+import { type DerivedSecret, type SecretRefusal, deriveSecret } from "@/lib/v2/bidSecret";
+import { type Hex, keccak256, toHex } from "viem";
+
+/**
+ * The order a bid commitment is reached in, and the two or three figures that order turns on.
+ *
+ * WHY THIS IS A MODULE AND NOT CONDITIONS IN A COMPONENT. There is no jsdom in this suite, so a
+ * rule that lives inside `CommitBid.tsx` can only ever be asserted as source text — and the one
+ * rule here that can cost a supplier money has to be asserted as behaviour. Everything decidable
+ * about the order is therefore a function, and the component's job is to ask.
+ *
+ * THE ORDER, AND WHAT GOES WRONG IF IT IS REARRANGED:
+ *
+ *   1. accept the terms          — a condition of bidding, not of reading; no reader sees it
+ *   2. compute the commitment    — needs the price, the delivery time, the proposal hash, the salt
+ *   3. save the bid locally      — the first of the two recoveries of the salt
+ *   4. download the reveal file  — the second, and the only one that survives this browser
+ *   5. send the transaction      — the deposit leaves the wallet here, irreversibly
+ *   6. record what it answered   — the manifest root and the terms hash, AFTER the transaction
+ *
+ * Step 4 BEFORE step 5 is the whole point of this file. A sealed bid can only be revealed by
+ * re-supplying its exact salt; `RFQRegistry` forfeits the deposit of a bid that is committed and
+ * never revealed, and there is no function anywhere in the contract that returns it. So a
+ * commitment that reaches the chain while its salt exists only in a browser tab is the one sequence
+ * in this product with no recovery path at all. `mayOfferTransaction` is a GATE: the transaction is
+ * not offered, not merely warned about, until `downloadBid` has actually run. A warning is
+ * something a supplier clicks past, and they click past it at exactly the moment they are most
+ * impatient.
+ *
+ * Step 6 AFTER step 5 was ruled on, and the reasoning is worth keeping because the order looks
+ * backwards. If the transaction lands and the recording then fails, the bid exists with no record
+ * of what it answered — which is `describeBinding`'s `absent`, a defined state with an honest
+ * sentence already built for it in sub-project 1. Recording first would instead leave bindings for
+ * bids that were never placed, and `bid_bindings` has no UPDATE and no DELETE path to withdraw one.
+ * A retry is safe because the primary key makes a second attempt a refusal rather than a second
+ * row.
+ *
+ * AN OPEN BID HAS NO SECRET, so steps 2 to 4 do not exist for it: `placeOpenBid` carries the price
+ * in the clear. Showing a salt, a file and a gate there would be theatre, and a gate nobody can
+ * fail is how a supplier learns to click through the one that matters.
+ */
+
+/** Sealed or open, as `lib/rfq.ts` decodes `RFQParams.bidMode`. */
+export type BidMode = "open" | "sealed";
+
+export type CommitStep =
+  | "accept-the-terms"
+  | "compute-the-commitment"
+  | "save-the-bid"
+  | "download-the-file"
+  | "send-the-transaction";
+
+/**
+ * What the bidder has actually done, as facts rather than as a stage number.
+ *
+ * Facts and not a stage because a stage is a thing a component can set, and the one that matters —
+ * the file having been downloaded — must be derived from the act rather than asserted alongside it.
+ * `commitment` is the value itself and not a boolean for the same reason: a bid cannot be saved or
+ * downloaded without one, so the presence of the hash is the evidence that step 2 happened.
+ */
+export type CommitProgress = {
+  termsAccepted: boolean;
+  commitment: Hex | null;
+  savedLocally: boolean;
+  fileDownloaded: boolean;
+};
+
+/**
+ * Every step, in order, with the sentence shown while it is the outstanding one.
+ *
+ * In one place so a step cannot be added without a sentence, and so the component renders these
+ * rather than composing its own — the same rule `bidEligibility`'s refusals follow.
+ */
+export const COMMIT_STEPS: ReadonlyArray<{ step: CommitStep; say: string }> = [
+  {
+    step: "accept-the-terms",
+    say: "Read the terms this tender is bid under and accept them. They restate what the escrow contract does, and accepting is a condition of bidding rather than of reading.",
+  },
+  {
+    step: "compute-the-commitment",
+    say: "Enter your price and your delivery time. The commitment is computed in this browser and is the only thing that reaches the chain until you reveal.",
+  },
+  {
+    step: "save-the-bid",
+    say: "Keep the bid in this browser, so this device can reveal it later.",
+  },
+  {
+    step: "download-the-file",
+    say: "Download the reveal file before the transaction is offered. A sealed bid can only be revealed with its exact secret, and a bid that is never revealed forfeits its deposit — so this is a gate and not a reminder.",
+  },
+  {
+    step: "send-the-transaction",
+    say: "Send the commitment and post the deposit. Your wallet signs, and this cannot be undone.",
+  },
+];
+
+/** The outstanding step: the first one in the list above that is not done. */
+export function nextCommitStep(mode: BidMode, p: CommitProgress): CommitStep {
+  if (!p.termsAccepted) return "accept-the-terms";
+  // An open bid carries its price in the clear, so there is no commitment, no local record and no
+  // file between the terms and the transaction.
+  if (mode === "open") return "send-the-transaction";
+  if (p.commitment === null) return "compute-the-commitment";
+  if (!p.savedLocally) return "save-the-bid";
+  if (!p.fileDownloaded) return "download-the-file";
+  return "send-the-transaction";
+}
+
+/**
+ * Whether the transaction may be offered at all.
+ *
+ * Derived from `nextCommitStep` and not written as its own list of conditions, so the gate and the
+ * sentence shown beside it cannot disagree: if this says no, the step it names is the reason.
+ */
+export function mayOfferTransaction(mode: BidMode, p: CommitProgress): boolean {
+  return nextCommitStep(mode, p) === "send-the-transaction";
+}
+
+/** Millionths, the scale `bidAuthority` scales its bands to, and the scale USDC itself uses. */
+const SCALE = 6;
+
+export const PRICE_REFUSALS = {
+  unreadable:
+    "That is not a price in USDC. Write it as a number with up to six decimal places, such as 12.5.",
+  zero: "A bid of nothing is not a bid, and the contract refuses a zero price.",
+} as const;
+
+export type PriceRead = { units: bigint } | { refused: keyof typeof PRICE_REFUSALS; say: string };
+
+/**
+ * A typed price, in millionths of a USDC.
+ *
+ * THE SCALE IS THE WHOLE FUNCTION. `bidAuthority` scales its bands to millionths because that is
+ * the finest scale migration 0016's CHECK admits, and `priceUnits` has to arrive in the same one: a
+ * caller that passed whole USDC would compare 12 against a band of 12000000 and refuse every bid a
+ * nomination covers, and a caller that passed wei would authorise anything. USDC's own six decimals
+ * make the contract's `price` argument and `bidAuthority`'s `priceUnits` the same integer, which is
+ * why one value serves both and nothing here rescales between them.
+ *
+ * The pattern is deliberately the same as `bidAuthority`'s own `toUnits`: anything a band could not
+ * have been written as is not a price this can compare against one.
+ */
+export function readPriceUnits(text: string): PriceRead {
+  const m = /^([0-9]{1,20})(?:\.([0-9]{1,6}))?$/.exec(text.trim());
+  if (!m) return { refused: "unreadable", say: PRICE_REFUSALS.unreadable };
+  const units = BigInt((m[1] ?? "0") + (m[2] ?? "").padEnd(SCALE, "0"));
+  // `ZeroPrice` is one of the registry's own errors, so this refusal is in front of a revert.
+  if (units === 0n) return { refused: "zero", say: PRICE_REFUSALS.zero };
+  return { units };
+}
+
+export const DELIVERY_REFUSALS = {
+  unreadable:
+    "That is not a number of days to deliver in. Write a whole number of days, such as 14.",
+  tooLong:
+    "That is longer than the delivery window this tender was created with, and the contract refuses a bid that exceeds it.",
+} as const;
+
+export type DeliveryRead =
+  | { seconds: number }
+  | { refused: keyof typeof DELIVERY_REFUSALS; say: string };
+
+/**
+ * A delivery time in whole days, as seconds, bounded by the window the tender was created with.
+ *
+ * In days because that is how a supplier thinks about delivery and `generateTerms` already states
+ * the window in words for the same reason. Bounded here because `RFQRegistry` reverts with
+ * `DeliveryExceedsWindow`, and a revert after the wallet prompt costs gas to learn something this
+ * page already knew.
+ */
+export function readDeliverySeconds(days: string, windowSeconds: number): DeliveryRead {
+  const n = Number(days.trim());
+  if (!/^[0-9]{1,5}$/.test(days.trim()) || !Number.isInteger(n) || n < 1) {
+    return { refused: "unreadable", say: DELIVERY_REFUSALS.unreadable };
+  }
+  const seconds = n * 86_400;
+  if (seconds > windowSeconds) return { refused: "tooLong", say: DELIVERY_REFUSALS.tooLong };
+  return { seconds };
+}
+
+/**
+ * The half of `bidAuthority` that can be decided before a price has been typed.
+ *
+ * WHY THIS EXISTS AT ALL. `bidEligibility` takes an authority verdict, and the page calls it before
+ * the bidder has entered anything. Two of `bidAuthority`'s four refusals do not depend on a price —
+ * nobody was ever nominated, and nothing nominated is still in force — and those two belong on the
+ * page, because they are things only an administrator can lift and a supplier should not type a
+ * price before being told. The band and the currency do depend on it, so they are DEFERRED to the
+ * commit, which asks `bidAuthority` again with the typed price.
+ *
+ * IT IS A CALL AND NOT A REIMPLEMENTATION. Liveness — `revokedAt`, `expiresAt`, an injected `now`,
+ * an unreadable expiry treated as lapsed — is stated once, in `bidAuthority`, and asking it with a
+ * zero price is how this function gets that answer without writing a second copy of it that is free
+ * to drift. The two deferred sentences are recognised by identity against the module's own
+ * constants rather than by text.
+ *
+ * EVERY ROW GOES IN, revoked and expired included, which is the caller's obligation and not this
+ * function's choice: with the lapsed rows filtered out, "nominated but nothing live" arrives as an
+ * empty list and reads as "nobody ever opted in", so a company that deliberately restricted who may
+ * commit silently reopens. That was a fail-open found in review once already.
+ */
+export function authorityBeforePrice(input: {
+  nominated: ReadonlyArray<BidSigner>;
+  bidder: string;
+  currency: string;
+  now: Date;
+}): BidAuthority {
+  const verdict = bidAuthority({
+    nominated: input.nominated,
+    bidder: input.bidder,
+    // Zero, because the price does not exist yet. A zero price reaches the band check and misses
+    // any band with a floor, which is exactly the answer deferred below.
+    priceUnits: 0n,
+    currency: input.currency,
+    now: input.now,
+  });
+  if (verdict.may) return verdict;
+  const deferred = DEFERRED_TO_COMMIT.has(verdict.say);
+  return deferred ? { may: true } : verdict;
+}
+
+/**
+ * The two refusals that are about the price and therefore not the page's to make. Imported values,
+ * so renaming a sentence in `bidAuthority` cannot leave this matching nothing.
+ */
+const DEFERRED_TO_COMMIT: ReadonlySet<string> = new Set([BID_BAND_MISS, BID_CURRENCY_MISS]);
+
+/**
+ * A wallet prompt the bidder dismissed, which is an ordinary event and not an error.
+ *
+ * `deriveSecret` hands the signing to its caller and does not catch it: a wallet that refuses
+ * throws, and `bidSecret.ts` leaves that to the surface on purpose, because what to do about it is
+ * a question about the surface. So the surface catches it here, in a function that can be tested,
+ * rather than in a component that cannot.
+ */
+export const SECRET_DISMISSED =
+  "You dismissed the signature in your wallet, so no secret was derived and nothing was sent. Nothing has been committed and you can try again.";
+
+export type CommitSecret = DerivedSecret | SecretRefusal | { refused: "dismissed"; say: string };
+
+export async function deriveSecretOrRefusal(
+  args: Parameters<typeof deriveSecret>[0],
+): Promise<CommitSecret> {
+  try {
+    return await deriveSecret(args);
+  } catch (e) {
+    // Logged and not shown: which wallet error it was is for us, and the bidder's situation is the
+    // same either way — nothing was signed, nothing was sent.
+    console.error("the bid secret was not signed", e);
+    return { refused: "dismissed", say: SECRET_DISMISSED };
+  }
+}
+
+/** The hash of the terms the bidder accepted, as `bid_bindings.terms_hash` stores it. */
+export function termsHashOf(terms: string): Hex {
+  return keccak256(toHex(terms));
+}
+
+export const BINDING_REFUSALS = {
+  unknownRoot:
+    "That is not a document version this tender has published, so what the bid answered was not recorded.",
+  wrongTerms:
+    "The terms this tender states are not the ones accepted, so what the bid answered was not recorded. Reload the bid page, read the terms as they stand now and accept those.",
+} as const;
+
+/**
+ * Whether a binding a browser presents may be written down.
+ *
+ * The browser supplies the root because the root it presents is the version its bid actually
+ * priced — the same reason `PublishToArc` sends the root its transaction committed rather than
+ * letting the server read the current one. An addendum may have landed while the form was open, and
+ * a stale root is a legitimate fact about the bid; re-reading it on the server would overwrite that
+ * fact with a convenient one.
+ *
+ * So the server checks rather than recomputes: the root must be one this tender really published,
+ * any version of it, and the terms hash must be the hash of the terms this tender states. Without
+ * the first, a browser could record a root the buyer never issued and `describeBinding` would call
+ * the bid `unknown` for good. Without the second, a bidder could record having accepted terms
+ * nobody wrote.
+ *
+ * Compared case-insensitively because a hash upper-cased in transport is the same hash;
+ * `recordBidBinding` lower-cases what it stores for the same reason.
+ */
+export function bindingRecordable(input: {
+  presentedRoot: Hex;
+  publishedRoots: ReadonlyArray<Hex>;
+  presentedTermsHash: Hex;
+  expectedTermsHash: Hex;
+}): { ok: true } | { ok: false; say: string } {
+  const root = input.presentedRoot.toLowerCase();
+  if (!input.publishedRoots.some((r) => r.toLowerCase() === root)) {
+    return { ok: false, say: BINDING_REFUSALS.unknownRoot };
+  }
+  if (input.presentedTermsHash.toLowerCase() !== input.expectedTermsHash.toLowerCase()) {
+    return { ok: false, say: BINDING_REFUSALS.wrongTerms };
+  }
+  return { ok: true };
+}
+
+/**
+ * Which registry function places this bid, and whether a permit signature is part of it.
+ *
+ * ONE TRANSACTION WHERE THAT IS POSSIBLE. `commitBidWithPermit` takes the deposit on the strength
+ * of an ERC-2612 signature, so posting a sealed bid is a single on-chain action instead of an
+ * approve followed by a commit. A Safe cannot produce that signature — it answers EIP-1271 and its
+ * signature is assembled from its owners', which is the same property that stops it deriving its
+ * own salt — so a contract bidder takes `commitBid` and an allowance it set beforehand. Asking a
+ * Safe for a permit would offer a signature it cannot give.
+ *
+ * `placeOpenBid` has no permit form in the ABI at all, so an open bid is always an allowance
+ * followed by a placement, whatever the wallet is.
+ */
+export function commitFunctionFor(input: { mode: BidMode; kind: "eoa" | "contract" }): {
+  functionName: "commitBidWithPermit" | "commitBid" | "placeOpenBid";
+  permit: boolean;
+} {
+  if (input.mode === "open") return { functionName: "placeOpenBid", permit: false };
+  if (input.kind === "contract") return { functionName: "commitBid", permit: false };
+  return { functionName: "commitBidWithPermit", permit: true };
+}
+
+/**
+ * One wallet link as `listMemberWallets` returns it, in the shape this decision needs.
+ *
+ * Deliberately the database's own column names: the rows are passed through untouched so that the
+ * decision below is made on what the table says and not on a caller's rewrite of it.
+ */
+export type SeatWalletLink = {
+  user_id: string;
+  address: string;
+  chain_namespace: string;
+  chain_id: number;
+  revoked_at: string | null;
+};
+
+/**
+ * Which wallet this session would bid from, and who holds the organisation's one seat.
+ *
+ * THE SEAT IS ONE PER ORGANISATION PER TENDER, so "a colleague already holds it" is a refusal a
+ * supplier has to be able to act on — bid from that wallet — and not a dead end. The three answers
+ * `bidEligibility` takes are decided here, from the live links this session can read.
+ *
+ * WHAT THIS CANNOT SEE, said plainly rather than hidden. `wallet_links`'s permissive policies OR
+ * together to `user_id = app.current_user_id()` for anybody who is not an administrator, so a
+ * member cannot see a colleague's link at all and will be told the seat is unclaimed when a
+ * colleague holds it. The consequence is a refusal that sends them to link a wallet rather than to
+ * their colleague, and the cause is the same missing read `lib/v2/bidderWallet.ts` documents: 0036
+ * answers about one NAMED address, so there is no way to ask "which address does this organisation
+ * bid from" without a migration. The *kind* of the chosen wallet still goes through
+ * `orgLiveWalletKind`, which is organisation-scoped, so that half of the defect is already closed.
+ *
+ * The chain pair is part of the question for the reason `bidderWallet.ts` gives: a Safe is a
+ * per-chain deployment, so the same address on another chain is not the same account.
+ */
+export function biddingSeat(input: {
+  links: ReadonlyArray<SeatWalletLink>;
+  userId: string;
+  chainId: number;
+}): { seatHolder: "this-wallet" | "colleague" | "unclaimed"; bidder: Hex | null } {
+  let colleague = false;
+  for (const l of input.links) {
+    if (l.revoked_at !== null) continue;
+    if (l.chain_namespace !== "eip155" || l.chain_id !== input.chainId) continue;
+    if (l.user_id === input.userId) {
+      return { seatHolder: "this-wallet", bidder: l.address as Hex };
+    }
+    colleague = true;
+  }
+  return { seatHolder: colleague ? "colleague" : "unclaimed", bidder: null };
+}

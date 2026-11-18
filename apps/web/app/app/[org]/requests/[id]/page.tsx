@@ -59,7 +59,10 @@ export default async function RequestPage({
           {request.parent_rfi_id && (
             <>
               {" · converted from "}
-              <Link className="linklike" href={`/app/${orgSegment}/requests/${request.parent_rfi_id}`}>
+              <Link
+                className="linklike"
+                href={`/app/${orgSegment}/requests/${request.parent_rfi_id}`}
+              >
                 the original RFI
               </Link>
             </>
@@ -146,7 +149,10 @@ export default async function RequestPage({
                 <div className="note">{cannotPublishBecause}</div>
               ) : (
                 <div className="panel-body">
-                  <Link className="btn-primary" href={`/app/${orgSegment}/requests/${request.id}/publish`}>
+                  <Link
+                    className="btn-primary"
+                    href={`/app/${orgSegment}/requests/${request.id}/publish`}
+                  >
                     Publish this request
                   </Link>
                   <span className="under-button">
@@ -157,16 +163,45 @@ export default async function RequestPage({
               )}
             </div>
           )}
+          {/*
+            THE BID LINK GOES TO A PARTICIPANT AND NOT TO THE OWNER, which is the whole of the
+            condition: `isOwner` is already the branch this page is built on, and a buyer cannot bid
+            on its own tender — `bidEligibility` refuses it first and in as many words, so offering
+            the link would be offering a page that exists only to say no.
+
+            Gated on a recorded tender as well, because that is the one refusal the bid page cannot
+            do anything about: with no `chain_tenders` row there is no RFQ id, no registry and
+            nothing to commit into. Everything else a supplier might be refused for — the phase, the
+            pack, the proposal, the seat — is theirs to act on and belongs on the page that explains
+            it, not in this condition.
+          */}
+          {!isOwner && chainLinks.length > 0 && (
+            <div className="panel">
+              <div className="head">
+                Bid on this tender<span className="hint">posts a deposit</span>
+              </div>
+              <div className="panel-body">
+                <Link
+                  className="btn-primary"
+                  href={`/app/${orgSegment}/requests/${request.id}/bid`}
+                >
+                  Place your bid
+                </Link>
+                <span className="under-button">
+                  You accept the terms, your price is sealed in this browser, and the reveal file is
+                  downloaded before any transaction is offered. A sealed bid that is never revealed
+                  forfeits its deposit, so the file is a gate and not a reminder.
+                </span>
+              </div>
+            </div>
+          )}
           {isOwner && request.type === "RFI" && responses.length > 0 && (
             <div className="panel">
               <div className="head">
                 Analyse the responses<span className="hint">advisory</span>
               </div>
               <div className="panel-body">
-                <Link
-                  className="btn"
-                  href={`/app/${orgSegment}/requests/${request.id}/analysis`}
-                >
+                <Link className="btn" href={`/app/${orgSegment}/requests/${request.id}/analysis`}>
                   Read what the market said
                 </Link>
                 <span className="under-button">

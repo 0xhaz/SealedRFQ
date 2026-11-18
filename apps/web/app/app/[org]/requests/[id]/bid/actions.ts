@@ -1,7 +1,12 @@
 "use server";
 
+import { bindingRecordable } from "@/lib/v2/bidCommit";
+import { readBidTender } from "@/lib/v2/bidTender";
 import { optionalTenant } from "@/lib/v2/tenant";
+import { recordBidBinding } from "@sealedrfq/db";
 import { putDocument } from "@sealedrfq/db/documents";
+import { packVersions } from "@sealedrfq/db/packs";
+import { getRequest } from "@sealedrfq/db/workspace";
 import type { Hex } from "viem";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -88,4 +93,88 @@ export async function attachProposalAction(
     return { ok: false, say: NOT_STORED_SAY };
   }
   return { ok: true, proposalHash: `0x${stored.sha256}` };
+}
+
+/**
+ * Record what a bid answered: the pack version it was priced against, and the terms it accepted.
+ *
+ * AFTER THE TRANSACTION, DELIBERATELY, AND NOT BEFORE IT. This is the last step of a commit and it
+ * runs once the chain has confirmed. If it fails, the bid exists with no record of what it
+ * answered, which is `describeBinding`'s `absent` — a state sub-project 1 already built an honest
+ * sentence for, asking the bidder to confirm which version they priced. Recording first would
+ * instead leave bindings for bids that were never placed, and `bid_bindings` has no UPDATE and no
+ * DELETE path through this role to withdraw one. A retry is safe: the primary key makes a second
+ * attempt a refusal rather than a second row, which is why the surface offers one.
+ *
+ * `requestId` IS THE ROUTE'S, bound by the page, for the reason `attachProposalAction` gives at
+ * length: a caller controls what it posts, and this value decides which tender a record lands
+ * against.
+ *
+ * THE ROOT IS CHECKED AND NOT RECOMPUTED. The browser presents the root its transaction actually
+ * priced, the same way `PublishToArc` presents the root its transaction committed: an addendum may
+ * have landed while the form was open, and a stale root is a true fact about the bid that
+ * re-reading the current one would quietly overwrite. `bindingRecordable` therefore asks whether
+ * this tender ever published that root, and whether the terms accepted are the terms this tender
+ * states.
+ */
+export type BindingRecorded = { ok: true } | { ok: false; say: string };
+
+export const BINDING_SIGNED_OUT_SAY =
+  "sign in before recording what your bid answered; the bid itself is on chain and unaffected";
+export const BINDING_NO_ORGANISATION_SAY =
+  "choose the organisation you bid for before recording what your bid answered; the bid itself is on chain and unaffected";
+export const BINDING_SESSION_UNREADABLE_SAY =
+  "your session could not be read just now, so what your bid answered was not recorded; the bid itself is on chain and unaffected, and this can be retried";
+export const BINDING_BAD_REQUEST_ID_SAY =
+  "this page passed a tender id that is not a valid id, so what your bid answered was not recorded; this is a fault in the page, not in your bid";
+export const BINDING_NO_TENDER_SAY =
+  "that tender is not one you can record a bid against, so what your bid answered was not recorded";
+export const BINDING_NO_PACK_SAY =
+  "this tender has published no document pack, so there is no version for a bid to have been priced against";
+export const BINDING_NOT_STORED_SAY =
+  "what your bid answered could not be written down, so only the commitment on chain says the bid exists; this can be retried";
+
+export async function recordBidBindingAction(
+  requestId: string,
+  input: { manifestRoot: Hex; termsHash: Hex; commitTx: string },
+): Promise<BindingRecorded> {
+  const session = await optionalTenant();
+  if (!session.readable) return { ok: false, say: BINDING_SESSION_UNREADABLE_SAY };
+  if (!session.signedIn) return { ok: false, say: BINDING_SIGNED_OUT_SAY };
+  if (!session.tenant) return { ok: false, say: BINDING_NO_ORGANISATION_SAY };
+  const { tenant } = session;
+  if (!UUID.test(requestId)) return { ok: false, say: BINDING_BAD_REQUEST_ID_SAY };
+
+  const request = await getRequest(tenant.userId, tenant.orgId, requestId);
+  if (!request) return { ok: false, say: BINDING_NO_TENDER_SAY };
+
+  const [versions, tender] = await Promise.all([
+    packVersions(tenant.userId, tenant.orgId, requestId),
+    readBidTender(tenant.userId, tenant.orgId, requestId, request),
+  ]);
+  if (versions.length === 0) return { ok: false, say: BINDING_NO_PACK_SAY };
+  if (!tender.ok) return { ok: false, say: tender.say };
+
+  const allowed = bindingRecordable({
+    presentedRoot: input.manifestRoot,
+    publishedRoots: versions.map((v) => v.manifestRoot),
+    presentedTermsHash: input.termsHash,
+    expectedTermsHash: tender.tender.termsHash,
+  });
+  if (!allowed.ok) return { ok: false, say: allowed.say };
+
+  try {
+    await recordBidBinding(tenant.userId, tenant.orgId, {
+      requestId,
+      manifestRoot: input.manifestRoot,
+      termsHash: input.termsHash,
+      commitTx: input.commitTx,
+    });
+  } catch (e) {
+    // `recordBidBinding`'s own sentences are better than anything this layer could write: they name
+    // the already-recorded case, the refused case and the deployment fault separately.
+    console.error("a bid binding could not be recorded", e);
+    return { ok: false, say: e instanceof Error ? e.message : BINDING_NOT_STORED_SAY };
+  }
+  return { ok: true };
 }
