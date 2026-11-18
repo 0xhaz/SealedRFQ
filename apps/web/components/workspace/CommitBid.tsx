@@ -95,7 +95,7 @@ type Stage =
   | "failed";
 
 export const SAFE_CANNOT_SIGN_SAY =
-  "A company Safe cannot derive this secret: its signature is assembled from its owners' and is not the same twice, so the same message would not give the same secret twice. This bid takes a random secret instead, and the file you download is the only thing that can reveal it — keep it as your company's own copy.";
+  "A company Safe cannot derive this secret: its signature is assembled from its owners' and is not the same twice, so the same message would not give the same secret twice. This bid takes a random secret instead. This browser holds a copy of it, but that copy dies with the browser — the file you download is the only one that outlives this device, so keep it as your company's own copy.";
 export const NO_PACK_TO_RECORD_SAY =
   "This tender has published no document pack, so there is no version for the bid to be recorded against. The commitment on chain is the whole of the bid.";
 export const ALLOWANCE_FIRST_SAY =

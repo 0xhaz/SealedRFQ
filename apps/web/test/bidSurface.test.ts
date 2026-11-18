@@ -1276,6 +1276,19 @@ describe("the server's own refusals, where a driver's words are not the bidder's
       "What your bid answered could not be sent to this workspace at all, so only the commitment on chain says the bid exists. The bid itself is unaffected and the deposit has been taken; this can be retried, and it sends no transaction.",
     );
   });
+
+  /**
+   * The Safe panel's own sentence, held to the literal it is written out as here, because it is the
+   * Safe bidder's whole account of what they are holding. It used to end "the file you download is
+   * the only thing that can reveal it", which is the same overstatement `WARN_SAFE_SECRET` was
+   * corrected for: this browser's record can reveal it too, right up until the browser is gone.
+   * Saying otherwise invites a bidder to test the claim by losing the file.
+   */
+  it("tells a Safe bidder what the browser's copy is worth, without overstating the file's", () => {
+    expect(code(COMMIT)).toContain(
+      "A company Safe cannot derive this secret: its signature is assembled from its owners' and is not the same twice, so the same message would not give the same secret twice. This bid takes a random secret instead. This browser holds a copy of it, but that copy dies with the browser — the file you download is the only one that outlives this device, so keep it as your company's own copy.",
+    );
+  });
 });
 
 describe("the request page offers the bid", () => {
