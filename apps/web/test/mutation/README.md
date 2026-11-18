@@ -1,6 +1,7 @@
 # Mutation harness for the bid surface
 
-`mutate.py` asks one question of `test/bidSurface.test.ts` and `test/bidEligibility.test.ts`:
+`mutate.py` asks one question of `test/bidSurface.test.ts`, `test/bidEligibility.test.ts` and
+`test/bidReveal.test.ts`:
 **would these tests notice if the behaviour they name were deleted?**
 
 A passing suite says the code does what the tests ask. It does not say the tests ask for anything.
@@ -21,7 +22,7 @@ the harness refusing to produce misleading evidence: a red baseline, an anchor t
 exactly once, and a restore that did not put the tree back.
 
 It edits files in `apps/web` in place and restores them after each mutation, byte for byte, checked
-against a pristine copy. Do not run it with uncommitted work you care about in the eleven files
+against a pristine copy. Do not run it with uncommitted work you care about in the fourteen files
 `FILES` lists.
 
 ## What it does for each mutation

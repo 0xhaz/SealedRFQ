@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mutation harness for the bid surface (task 5), extended through fix round 2.
+"""Mutation harness for the bid surface: the commit half, its two fix rounds, and the reveal.
 
 For every rule: apply a count-checked textual mutation, PROVE IT LANDED by diffing the file
 against a pristine copy taken before anything was touched, and only then run the suite and read
@@ -49,26 +49,36 @@ WEB = os.path.dirname(os.path.dirname(HERE))
 REPO = os.path.dirname(os.path.dirname(WEB))
 
 # A temporary directory and not a path inside the repository: the pristine copy is scaffolding, and
-# a copy of eleven source files sitting in `test/` is a thing someone would eventually edit.
+# a copy of fourteen source files sitting in `test/` is a thing someone would eventually edit.
 PRISTINE = tempfile.mkdtemp(prefix="sealedrfq-mutation-pristine-")
 
 FILES = [
     "lib/bidStore.ts",
     "lib/v2/bidCommit.ts",
+    "lib/v2/bidReveal.ts",
     "lib/v2/bidEligibility.ts",
     "lib/v2/bidTender.ts",
     "app/app/[org]/requests/[id]/bid/page.tsx",
     "app/app/[org]/requests/[id]/bid/actions.ts",
     "app/app/[org]/requests/[id]/page.tsx",
     "components/workspace/CommitBid.tsx",
+    "components/workspace/RevealBid.tsx",
     "components/workspace/AttachProposal.tsx",
     "test/bidSurface.test.ts",
     "test/bidEligibility.test.ts",
+    "test/bidReveal.test.ts",
 ]
 
-# Two files, one vitest run. `--root` from the repository root is what produces false failures
-# here, not naming two suites in one invocation.
-SUITE = ["npx", "vitest", "run", "test/bidSurface.test.ts", "test/bidEligibility.test.ts"]
+# Three files, one vitest run. `--root` from the repository root is what produces false failures
+# here, not naming several suites in one invocation.
+SUITE = [
+    "npx",
+    "vitest",
+    "run",
+    "test/bidSurface.test.ts",
+    "test/bidEligibility.test.ts",
+    "test/bidReveal.test.ts",
+]
 
 # apps/web imports three workspace packages that exist only as gitignored `dist` output, so a bare
 # `vitest run` can pass against whatever was compiled last. Built here, before the baseline.
@@ -965,6 +975,352 @@ def _():
     i = body.index("      // Before the wait, because from here on a commitment exists")
     j = body.index("      const receipt = await waitForTransactionReceipt(", i)
     replace("components/workspace/CommitBid.tsx", body[i:j], "")
+
+
+# ================================================================ the reveal surface
+# One mutation per load-bearing decision in `lib/v2/bidReveal.ts`, `components/workspace/
+# RevealBid.tsx` and the reveal branch of the bid page. The question each one asks is the question
+# the harness exists for: would the suite notice if this rule were simply not there? A reveal is
+# where a correct, paid-for, correctly sealed bid can still be lost, because `revealBid` recomputes
+# the commitment over `msg.sender` and `RFQRegistry` has no path that returns the deposit of a bid
+# that was never revealed.
+
+
+@mutation(
+    "THE ORACLE: a candidate is admitted without comparing it to the chain's commitment",
+    "re-derives the secret and checks it against the on-chain commitment before revealing",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    return same(recomputed, chain.commitHash);\n",
+        "    return recomputed.length > 0;\n",
+    )
+
+
+@mutation(
+    "a candidate no preimage can be computed from throws out of the surface instead of failing",
+    "fails the check instead of throwing out of the surface offering it",
+)
+def _():
+    body = read("lib/v2/bidReveal.ts")
+    i = body.index("  } catch {\n    // A candidate no preimage")
+    j = body.index("    return false;\n  }\n", i) + len("    return false;\n  }\n")
+    replace("lib/v2/bidReveal.ts", body[i:j], "  } catch (e) {\n    throw e;\n  }\n")
+
+
+@mutation(
+    "this browser's own record is trusted on its origin rather than on the recompute",
+    "re-derives the secret and checks it against the on-chain commitment before revealing",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    if (revealable(record, chain)) {\n",
+        "    if (true) {\n",
+    )
+
+
+@mutation(
+    "a re-derived salt is trusted on faith, which RFC 6979 does not guarantee",
+    "falls back to the uploaded file when the re-derived secret does not match",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    if (revealable(derived, chain)) {\n",
+        "    if (true) {\n",
+    )
+
+
+@mutation(
+    "an uploaded file is trusted because it is a file",
+    "refuses a file whose commitment does not match the chain, rather than sending a doomed reveal",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    if (revealable(file, chain)) {\n",
+        "    if (true) {\n",
+    )
+
+
+@mutation(
+    "a Safe's random secret is offered a re-derivation nobody can perform",
+    "offers only the file for a bid whose secret was random",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    record !== null && record.saltSource === "signature" && record.derivedBy !== null;\n',
+        "    record !== null && record.derivedBy !== null;\n",
+    )
+
+
+@mutation(
+    "a record that names no deriver is offered a signature anyway",
+    "names the address that derived the secret, so the right colleague signs",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    record !== null && record.saltSource === "signature" && record.derivedBy !== null;\n',
+        '    record !== null && record.saltSource === "signature";\n',
+    )
+
+
+@mutation(
+    "mayRederive ignores the recorded source and believes any address beside it",
+    "offers only the file for a bid whose secret was random",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  if (record.saltSource !== "signature") return { may: false, say: SECRET_WAS_RANDOM_SAY };\n',
+        "",
+    )
+
+
+@mutation(
+    "THE ORDER: the uploaded file is tried before this browser's own record",
+    "tries the record, then a re-derivation, then the file",
+)
+def _():
+    move_block(
+        "lib/v2/bidReveal.ts",
+        "  if (file !== null) {\n",
+        "  // A signature that has not been tried yet is the next thing to offer",
+        "  const { record, derived, file } = input.candidates;",
+    )
+
+
+@mutation(
+    "THE SENDER: the reveal is offered to an account the commitment does not name",
+    "sends from the address the bid was committed from and refuses every other",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  if (!same(connected, secret.bidder)) return { may: false, say: NOT_THE_BIDDER_SAY };\n",
+        "",
+    )
+
+
+@mutation(
+    "the reveal is offered with no wallet connected at all",
+    "sends from the address the bid was committed from and refuses every other",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  if (connected === null) return { may: false, say: CONNECT_TO_REVEAL_SAY };\n",
+        "",
+    )
+
+
+@mutation(
+    "THE FAILED READ: a chain that would not answer is reported as an empty commitment",
+    "offers nothing and says the chain would not answer, rather than proceeding",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  if (!read.ok) return { reveal: false, say: REVEAL_UNREADABLE_SAY };\n",
+        "  if (!read.ok) return { reveal: false, say: NO_COMMITMENT_SAY };\n",
+    )
+
+
+@mutation(
+    "a bid that is already revealed is offered a second reveal",
+    "treats an already-revealed bid as done, and offers no second reveal",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  if (read.revealed) return { reveal: false, say: ALREADY_REVEALED_SAY };\n",
+        "",
+    )
+
+
+@mutation(
+    "an empty commitment is treated as a live one",
+    "says there is nothing to reveal when the commitment is empty",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  if (ZERO_COMMITMENT.test(read.commitHash)) return { reveal: false, say: NO_COMMITMENT_SAY };\n",
+        "",
+    )
+
+
+@mutation(
+    "the chain is asked about whoever is connected instead of about the bid being revealed",
+    "reads the commitment for the bid being revealed and not for whoever is connected",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  return candidates.record?.bidder ?? candidates.file?.bidder ?? connected;\n",
+        "  return connected;\n",
+    )
+
+
+@mutation(
+    "THE FILE: a price written as a JSON number is accepted, after JSON.parse has rounded it",
+    "refuses a price written as a number, which JSON could already have rounded",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  if (typeof f.price !== "string" || !DECIMAL_UNITS.test(f.price)) {\n',
+        "  if (false) {\n",
+    )
+
+
+@mutation(
+    "THE FILE: a file written before saltSource existed is refused rather than read as random",
+    "treats a file that predates saltSource as random rather than refusing it",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  if (f.saltSource !== undefined && f.saltSource !== null) {\n",
+        "  if (true) {\n",
+    )
+
+
+@mutation(
+    "THE FILE: a corrupt saltSource is carried through instead of refused",
+    "refuses a file missing or malformed in any field the commitment is computed from",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    if (f.saltSource !== "signature" && f.saltSource !== "random") {\n',
+        "    if (false) {\n",
+    )
+
+
+@mutation(
+    "the signature is asked for under an arrangement guessed rather than recorded",
+    "asks for the signature under the arrangement the record recorded",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  return record.derivedBy !== null && !same(record.derivedBy, record.bidder) ? "contract" : "eoa";\n',
+        '  return "eoa";\n',
+    )
+
+
+@mutation(
+    "THE PHASE: a refusal that is not about the phase is answered with a reveal",
+    "offers no reveal to a buyer on its own tender or a company that never registered",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  if (verdict.because !== "phase") return false;\n',
+        "",
+    )
+
+
+@mutation(
+    "THE PHASE: a reveal is offered in any phase at all",
+    "offers no reveal in a phase that is not the reveal phase, and none while bidding is open",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  return facts.phase === "Reveal";\n',
+        "  return true;\n",
+    )
+
+
+@mutation(
+    "THE PHASE: an open bid, whose price was never hidden, is offered a reveal",
+    "offers no reveal for an open bid, which carried its price in the clear",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  if (facts.bidMode !== "sealed") return false;\n',
+        "",
+    )
+
+
+# ---------------------------------------------------------------- the shipped surface
+@mutation(
+    "G1 ON THE REVEAL: the write is not pinned, so a mid-flight account switch changes msg.sender",
+    "pins the reveal to the address the commitment names, not to whichever is active",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "        account: sending.bidder,\n",
+        "",
+    )
+
+
+@mutation(
+    "the sender is assumed rather than re-asserted in the call that spends the gas",
+    "re-asserts the sender inside the call that sends the reveal",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "    const sending = mayRevealFrom(chosen.secret, address ?? null);\n",
+        "    const sending = { may: true as const, bidder: chosen.secret.bidder };\n",
+    )
+
+
+@mutation(
+    "THE GATE: the transaction is offered without asking who may send it",
+    "offers the transaction only behind a matched candidate and the bidding account",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "    use !== null && sender?.may === true && isConnected",
+        "    use !== null && isConnected",
+    )
+
+
+@mutation(
+    "the component reports a failed chain read as an empty commitment",
+    "treats a chain read that failed as an answer of its own, not as an empty commitment",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "      setChainBid({ ok: false });\n",
+        '      setChainBid({ ok: true, commitHash: `0x${"00".repeat(32)}`, revealed: false });\n',
+    )
+
+
+@mutation(
+    "the uploaded file is parsed in the component instead of through the tested parser",
+    "decides nothing itself: the chain read, the plan, the sender and the file are all asked",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "    const parsed = readRevealFile(await chosen.text());\n",
+        "    const parsed = { ok: true as const, secret: JSON.parse(await chosen.text()) };\n",
+    )
+
+
+@mutation(
+    "THE PAGE: the reveal phase falls through to the generic refusal and the reveal is never offered",
+    "renders the reveal from the page's verdict and writes no refusal of its own",
+)
+def _():
+    body = read("app/app/[org]/requests/[id]/bid/page.tsx")
+    i = body.index("    if (revealOffered(verdict, facts)) {")
+    j = body.index("    return (\n      <>", i)
+    replace("app/app/[org]/requests/[id]/bid/page.tsx", body[i:j], "")
+
 
 def restore():
     for rel in FILES:
