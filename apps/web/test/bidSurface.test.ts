@@ -1319,14 +1319,59 @@ describe("the commit surface keeps the order it cannot afford to lose", () => {
     expect(src).not.toContain("Date.now() - mountedAt");
   });
 
-  /** F9. A download that did not happen leaves the gate shut. */
+  /**
+   * F9. A download that did not happen leaves the gate shut.
+   *
+   * REPOINTED BY TASK 7, which merged the receipt into this file and so gave the three places that
+   * write it one body to share. The rule is unchanged and so is the mutation that proves it; what
+   * moved is where the `try` lives. The gate is now opened from the ANSWER that body returns rather
+   * than from having called it, which is the same statement with the sentence in one place.
+   */
   it("keeps the gate shut when the download throws", () => {
     const src = code(COMMIT);
-    const take = src.slice(src.indexOf("function take()"), src.indexOf("async function send()"));
-    expect(take).toContain("downloadBid(saved)");
-    expect(take).toContain("catch");
-    expect(take).toContain("DOWNLOAD_FAILED_SAY");
-    expect(take.indexOf("catch")).toBeLessThan(take.indexOf("setFileDownloaded(true)"));
+    const write = src.slice(
+      src.indexOf("function writeReceipt("),
+      src.indexOf("async function send()"),
+    );
+    expect(write).toContain("downloadBid(bidReceipt(");
+    expect(write).toContain("catch");
+    expect(write).toContain("return DOWNLOAD_FAILED_SAY;");
+    expect(write.indexOf("catch")).toBeLessThan(write.indexOf("return DOWNLOAD_FAILED_SAY;"));
+    // And the gate is opened from that answer, never from the call having been made.
+    const take = src.slice(src.indexOf("function take()"), src.indexOf("function takeExisting()"));
+    expect(take).toContain("writeReceipt(saved");
+    expect(take).toContain("setFileDownloaded(failed === null)");
+    expect(take).not.toContain("setFileDownloaded(true)");
+  });
+
+  /**
+   * TASK 7. The gate's download is the merged artifact, and it is offered again afterwards.
+   *
+   * The one way the receipt could silently break Task 5 is by writing the file somewhere other
+   * than where the gate is watching, so the gate's own function is the one checked here.
+   */
+  it("downloads the receipt at the gate, and offers the same bytes again after the commit", () => {
+    const src = code(COMMIT);
+    const take = src.slice(src.indexOf("function take()"), src.indexOf("function takeExisting()"));
+    expect(take).toContain("writeReceipt(saved, { manifestRoot, termsHash })");
+    // The earlier visit's record states neither, because a pack amended since would put a root in
+    // the file that the bid never priced.
+    const existing = src.slice(
+      src.indexOf("function takeExisting()"),
+      src.indexOf("function takeAgain()"),
+    );
+    expect(existing).toContain("manifestRoot: null, termsHash: null");
+    // The re-offer: the same builder over the same record, and its failure in its own slot so a
+    // blocked download cannot erase the reason the bid was not recorded.
+    const again = src.slice(
+      src.indexOf("function takeAgain()"),
+      src.indexOf("function discardSeal()"),
+    );
+    expect(again).toContain("writeReceipt(saved, { manifestRoot, termsHash })");
+    expect(again).toContain("setReoffered(");
+    expect(again).not.toContain("setMessage(");
+    expect(src).toContain("{SAME_FILE_AGAIN_SAY}");
+    expect(src).toContain("{fileAgain()}");
   });
 
   /** F10. Sealing again over a live commitment destroys one of its two recoveries. */
@@ -1426,9 +1471,90 @@ describe("the server's own refusals, where a driver's words are not the bidder's
    * Saying otherwise invites a bidder to test the claim by losing the file.
    */
   it("tells a Safe bidder what the browser's copy is worth, without overstating the file's", () => {
-    expect(code(COMMIT)).toContain(
+    // Read out of the declaration, not searched for: `toContain` here was satisfied by anything
+    // APPENDED to this sentence, which is how the five sentences below were found unguarded.
+    expect(declaredSay(code(COMMIT), "SAFE_CANNOT_SIGN_SAY")).toBe(
       "A company Safe cannot derive this secret: its signature is assembled from its owners' and is not the same twice, so the same message would not give the same secret twice. This bid takes a random secret instead. This browser holds a copy of it, but that copy dies with the browser — the file you download is the only one that outlives this device, so keep it as your company's own copy.",
     );
+  });
+});
+
+/**
+ * The commit surface's own fixed sentences, written out.
+ *
+ * FOUR OF THESE WERE EXPORTED AND ASSERTED BY NOTHING. Task 6's reviewer found four sentences on
+ * the reveal surface asserted by no test; fixing that turned up the same gap here, and Task 6 was
+ * told not to touch this file. It is a drift lock and not a correctness check — an equally wrong
+ * sentence written into both places would pass it — and it is still worth having, because
+ * `SAFE_CANNOT_SIGN_SAY` has already been rewritten once on this branch for saying something false.
+ *
+ * Asserted against the source text and not against an import, because this is a client component
+ * that pulls in wagmi and React and cannot be imported into this suite. Each is checked where it is
+ * USED as well as where it is written, so a sentence nobody shows cannot pass.
+ *
+ * AND READ OUT OF THE DECLARATION RATHER THAN SEARCHED FOR IN THE FILE. `toContain` on the sentence
+ * is satisfied by an APPENDED clause, because the original stays a substring of the longer one —
+ * five rewording mutations landed against exactly that and came back green. `declaredSay` parses
+ * the literal out and compares it whole, which is what the suites that can import their constants
+ * get from `toBe` for free. It handles no escaped quote, because none of these sentences has one;
+ * a sentence that needs one needs this reader extended rather than an assertion that cannot see it.
+ */
+const declaredSay = (src: string, name: string): string => {
+  const at = src.indexOf(`export const ${name} =`);
+  expect(at).toBeGreaterThan(-1);
+  const body = src.slice(at);
+  const open = body.indexOf('"');
+  const close = body.indexOf('";', open);
+  expect(close).toBeGreaterThan(open);
+  return body.slice(open + 1, close);
+};
+
+describe("the sentences the commit surface writes down and shows", () => {
+  it("says, in its own sentence, that there is no published pack to record the bid against", () => {
+    const src = code(COMMIT);
+    expect(declaredSay(src, "NO_PACK_TO_RECORD_SAY")).toBe(
+      "This tender has published no document pack, so there is no version for the bid to be recorded against. The commitment on chain is the whole of the bid.",
+    );
+    expect(src).toContain("setMessage(NO_PACK_TO_RECORD_SAY)");
+  });
+
+  it("says, in its own sentence, that a path with no permit needs an allowance first", () => {
+    const src = code(COMMIT);
+    expect(declaredSay(src, "ALLOWANCE_FIRST_SAY")).toBe(
+      "This path cannot use a permit signature, so the deposit needs an allowance first: that is two transactions, an approval and then the bid.",
+    );
+    // Shown from the same routing the transaction takes, so the notice and the call cannot disagree.
+    expect(src).toContain("{ALLOWANCE_FIRST_SAY}");
+    expect(src).toContain("!route.permit &&");
+  });
+
+  it("says, in its own sentence, that the bidding wallet and not the sign-in decides", () => {
+    const src = code(COMMIT);
+    expect(declaredSay(src, "CONNECT_TO_BID_SAY")).toBe(
+      "Connect the wallet you are bidding from. The seat on this tender and the deposit belong to the address that commits, so what may be bid is decided about that address and not about your sign-in.",
+    );
+    expect(src).toContain("{CONNECT_TO_BID_SAY}");
+  });
+
+  it("says, in its own sentence, what it is doing while the wallet is being checked", () => {
+    const src = code(COMMIT);
+    expect(declaredSay(src, "CHECKING_WALLET_SAY")).toBe(
+      "Checking what your company has recorded about this wallet, and whether it may commit a bid.",
+    );
+    expect(src).toContain("{CHECKING_WALLET_SAY}");
+  });
+
+  /**
+   * TASK 7. The re-offer's own sentence. It claims two things that must both stay true: that the
+   * bytes are the same ones, which `bidReceipt` being a pure function of the record is what makes
+   * true, and that nothing is sent, which is why it may be drawn beside a live commitment at all.
+   */
+  it("says, in its own sentence, that the file offered after the commit is the same file", () => {
+    const src = code(COMMIT);
+    expect(declaredSay(src, "SAME_FILE_AGAIN_SAY")).toBe(
+      "The same file, byte for byte: this writes out the receipt you downloaded before committing, from the record this browser still holds. It sends no transaction and spends nothing.",
+    );
+    expect(src).toContain("{SAME_FILE_AGAIN_SAY}");
   });
 });
 

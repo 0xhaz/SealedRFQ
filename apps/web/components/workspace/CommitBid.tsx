@@ -28,6 +28,7 @@ import {
   sealMatches,
   serverNow,
 } from "@/lib/v2/bidCommit";
+import { type BidAnswered, bidReceipt } from "@/lib/v2/bidReceipt";
 import { buildSavedBid, randomSecret, secretPlanFor } from "@/lib/v2/bidSecret";
 import { RFQRegistryAbi, USDC_ADDRESS } from "@sealedrfq/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -84,6 +85,14 @@ import { readContract, waitForTransactionReceipt } from "wagmi/actions";
  * be revealed and its deposit can never be recovered. Switching accounts therefore clears the seal
  * AND the gate, the price and delivery are frozen behind a commitment, and `send()` re-asks the
  * invariant rather than trusting a disabled button.
+ *
+ * THE FILE IS THE RECEIPT, AND IT IS THE SAME FILE AFTERWARDS. `bidReceipt` adds the sealing time,
+ * the registry, the pack version's root and the terms hash BESIDE the reveal file's own fields, so
+ * there is one download and not two — a supplier asked to keep two files keeps neither. It is a
+ * pure function of the record and those facts, which is what lets the panels that stand after the
+ * commitment offer the same bytes again rather than a second, differently-worded document. There is
+ * no transaction hash in it and there never will be: the gate requires the file on disk before the
+ * transaction exists.
  */
 type Stage =
   | "idle"
@@ -106,6 +115,8 @@ export const CONNECT_TO_BID_SAY =
   "Connect the wallet you are bidding from. The seat on this tender and the deposit belong to the address that commits, so what may be bid is decided about that address and not about your sign-in.";
 export const CHECKING_WALLET_SAY =
   "Checking what your company has recorded about this wallet, and whether it may commit a bid.";
+export const SAME_FILE_AGAIN_SAY =
+  "The same file, byte for byte: this writes out the receipt you downloaded before committing, from the record this browser still holds. It sends no transaction and spends nothing.";
 
 const usdc = (v: bigint) => `${formatUnits(v, 6)} USDC`;
 
@@ -194,6 +205,15 @@ export function CommitBid({
   const [answeredAt, setAnsweredAt] = useState<number | null>(null);
   /** A bid this browser already holds for this tender and this wallet; see the panel below. */
   const [existing, setExisting] = useState<SavedBid | null>(null);
+  /**
+   * Why the file was not written out again, on the panels that stand after the commitment.
+   *
+   * ITS OWN SLOT AND NOT `message`. On the `unrecorded` panel `message` is the reason the binding
+   * was not recorded, which the panel reads out inside a sentence about a bid that exists and a
+   * deposit that is gone; on `done` it may be `NO_PACK_TO_RECORD_SAY`. Either way it is a true
+   * statement about the bid, and a failed re-download must not erase it to report itself.
+   */
+  const [reoffered, setReoffered] = useState<string>();
   /** Two fast account switches must not leave the answer about one address beside another. */
   const askToken = useRef(0);
 
@@ -411,31 +431,33 @@ export function CommitBid({
    */
   function take() {
     if (saved === null) return;
-    try {
-      downloadBid(saved);
-    } catch (e) {
-      console.error("the reveal file was not downloaded", e);
-      setMessage(DOWNLOAD_FAILED_SAY);
-      setFileDownloaded(false);
-      return;
-    }
-    setMessage(undefined);
-    setFileDownloaded(true);
+    const failed = writeReceipt(saved, { manifestRoot, termsHash });
+    setMessage(failed ?? undefined);
+    // The gate opens on a download that HAPPENED, which is the answer and not the call.
+    setFileDownloaded(failed === null);
   }
 
   /**
    * The file for the bid this browser already held, written out again. It opens no gate — a bid
    * sealed in an earlier visit is not this visit's commitment — and it sends nothing.
+   *
+   * IT STATES NEITHER THE ROOT NOR THE TERMS HASH. This record was sealed against whatever was
+   * published then; a pack amended since, or terms regenerated since, would put a value in the
+   * file that this bid never answered. Null says the file does not state it, which is true.
    */
   function takeExisting() {
     if (existing === null) return;
-    try {
-      downloadBid(existing);
-      setMessage(undefined);
-    } catch (e) {
-      console.error("the reveal file was not downloaded", e);
-      setMessage(DOWNLOAD_FAILED_SAY);
-    }
+    setMessage(writeReceipt(existing, { manifestRoot: null, termsHash: null }) ?? undefined);
+  }
+
+  /**
+   * The same bytes again, from the panels that stand after the commitment. `bidReceipt` is pure
+   * over the record and these two facts, and the record is frozen once the commitment was sent, so
+   * this is the file the bidder already has and not a second document that could disagree with it.
+   */
+  function takeAgain() {
+    if (saved === null) return;
+    setReoffered(writeReceipt(saved, { manifestRoot, termsHash }) ?? undefined);
   }
 
   /**
@@ -453,6 +475,26 @@ export function CommitBid({
     setFileDownloaded(false);
     setMessage(undefined);
     setStage("idle");
+  }
+
+  /**
+   * The artifact, written out: the receipt AND the reveal file, one download and not two.
+   *
+   * IT RETURNS THE SENTENCE RATHER THAN SETTING IT. `downloadBid` throws rather than reporting a
+   * download that did not happen, and the three callers put that sentence in two different slots —
+   * the gate's own `message`, and `reoffered` on the panels that stand beside a commitment already
+   * on chain, where overwriting `message` would erase the reason the bid was not recorded. So the
+   * failure travels back as a value and each caller places it, which is also the one place the
+   * throw is caught at all.
+   */
+  function writeReceipt(bid: SavedBid, answered: BidAnswered): string | null {
+    try {
+      downloadBid(bidReceipt({ bid, registry, ...answered }));
+      return null;
+    } catch (e) {
+      console.error("the reveal file was not downloaded", e);
+      return DOWNLOAD_FAILED_SAY;
+    }
   }
 
   async function send() {
@@ -629,6 +671,27 @@ export function CommitBid({
     setStage("done");
   }
 
+  /**
+   * The re-offer, drawn on both panels that stand after the commitment rather than written twice.
+   *
+   * An open bid has no file: `placeOpenBid` carried the price in the clear, there is no secret and
+   * nothing to keep, so there is no control here to offer it.
+   */
+  const fileAgain = () =>
+    sealed && saved !== null ? (
+      <div className="panel-body">
+        <button className="btn" type="button" onClick={takeAgain}>
+          Download the reveal file again
+        </button>
+        <span className="under-button">{SAME_FILE_AGAIN_SAY}</span>
+        {reoffered && (
+          <div className="note warn" role="alert">
+            {reoffered}
+          </div>
+        )}
+      </div>
+    ) : null;
+
   if (stage === "done" && committed) {
     return (
       <div className="panel">
@@ -648,6 +711,7 @@ export function CommitBid({
             secret, and a sealed bid that is never revealed forfeits its deposit to the buyer.
           </div>
         )}
+        {fileAgain()}
       </div>
     );
   }
@@ -682,6 +746,7 @@ export function CommitBid({
             This sends no transaction and spends nothing: it only writes down what the bid answered.
           </span>
         </div>
+        {fileAgain()}
       </div>
     );
   }

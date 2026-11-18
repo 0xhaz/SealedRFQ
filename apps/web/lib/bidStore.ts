@@ -170,7 +170,11 @@ const REVOKE_AFTER_MS = 60_000;
  * IT THROWS RATHER THAN SWALLOWING. A download that did not happen must not report that it did:
  * `take()` on the bid surface keeps the gate shut when this throws. Nothing here catches anything.
  *
- * Shared with the reveal surface, so the file's name, shape and contents are unchanged.
+ * Shared with the reveal surface, so the file's name and the names and types of the fields below
+ * are not this function's to change. What it is handed is a `lib/v2/bidReceipt.ts` receipt — these
+ * fields with five more added BESIDE them at the top level, which is the one shape
+ * `readRevealFile` tolerates — and it serialises whatever own properties the object has, so the
+ * receipt and the reveal file are one artifact and one download.
  */
 export function downloadBid(bid: SavedBid) {
   const blob = new Blob([JSON.stringify(bid, null, 2)], { type: "application/json" });
