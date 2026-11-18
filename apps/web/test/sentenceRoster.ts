@@ -14,15 +14,17 @@
  * these tests exist to prevent.
  *
  * `\b` instead of ` =` is what admits the one-line form without admitting `X_SAYING`. The rule and
- * not the pattern is what is tested, in `test/bidReveal.test.ts`: narrow it back and the two forms
- * stop being equivalent, which is red there.
+ * not the pattern is what is tested: the two regression tests in `test/bidReveal.test.ts` named
+ * "the roster that tells the sentence tests what exists" compare both declaration forms against
+ * this pattern, so narrowing it back is red there.
  *
- * AND ONLY THERE, WHICH THIS COMMENT USED TO OVERCLAIM. It said narrowing was also red at the
- * commit surface's own completeness count; a reviewer measured it and it is not, because every one
- * of that component's declarations is two-line, so the narrow pattern sees all of them and the
- * count stays green. The regression test in the reveal suite is the whole of this shape's
- * evidence. A prose overclaim about evidence, in the file whose job is to prevent that, is worse
- * than no comment at all.
+ * THIS COMMENT HAS CLAIMED TOO MUCH TWICE, so it now claims less on purpose. It said once that
+ * narrowing was also red at the commit surface's completeness count, which was measured false; the
+ * replacement said that the reveal regression test was the whole of this shape's evidence AND ONLY
+ * THERE, which was measured false too — `app/app/[org]/requests/[id]/bid/actions.ts` declares two
+ * sentences on one line, so `test/bidSentences.test.ts`'s check over that file reddens as well. A
+ * comment that names where the evidence IS cannot go stale the way one that rules out where it is
+ * not does, so this one names only that, and the tests are the inventory.
  *
  * It returns a fresh regex each call because `g` carries `lastIndex` between uses.
  */

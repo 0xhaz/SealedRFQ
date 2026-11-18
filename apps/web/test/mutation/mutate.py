@@ -2822,6 +2822,27 @@ COMMIT_SAYS = [
         "SAME_FILE_AGAIN_SAY",
         "says, in its own sentence, that the file offered after the commit is the same file",
     ),
+    # The four the branch fix added and the three this round added, through the loop the completeness
+    # test gained in fix round 1: rewording any of them reddens it by name.
+    (
+        "COMMIT_UNCONFIRMED_SAY",
+        "holds a written-out literal for every sentence this surface exports",
+    ),
+    ("COMMIT_REVERTED_SAY", "holds a written-out literal for every sentence this surface exports"),
+    (
+        "RECHECK_SENDS_NOTHING_SAY",
+        "holds a written-out literal for every sentence this surface exports",
+    ),
+    (
+        "RECORD_SENDS_NOTHING_SAY",
+        "holds a written-out literal for every sentence this surface exports",
+    ),
+    ("OPEN_UNCONFIRMED_SAY", "holds a written-out literal for every sentence this surface exports"),
+    ("OPEN_REVERTED_SAY", "holds a written-out literal for every sentence this surface exports"),
+    (
+        "RECEIPT_UNREADABLE_SAY",
+        "holds a written-out literal for every sentence this surface exports",
+    ),
 ]
 
 for _commit_say, _commit_test in COMMIT_SAYS:
@@ -3047,6 +3068,61 @@ for _rel, _say in BRANCH_SAYS:
     @mutation(f"B8: {_say} is reworded", _BRANCH_TEST[_rel])
     def _(_r=_rel, _n=_say):
         reword(_n, _r)
+
+
+# ======================================= the adjudication: four text-local defects in the F-1 fix
+# Two of them are the same lesson twice: a sentence must not claim something its state cannot know,
+# and a sentence must not name a control that is not there. N-1 reintroduced the first through a
+# shared helper, in the commit that removed it; N-2 broke the second for the eighth time on this
+# branch. N-3 needs no mutation, because deleting a false prose claim is not a decision code makes.
+
+
+@mutation(
+    "C1: the receipt-read failure borrows describeTxError, which says nothing was submitted",
+    "describes a receipt it could not read without claiming anything about submission",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "    setMessage(RECEIPT_UNREADABLE_SAY);\n",
+        "    setMessage(describeTxError(e));\n",
+    )
+
+
+@mutation(
+    "C2: the unknown-fate sentence stops branching, so an open bid is told to keep a secret",
+    "says what is true of an open bid, which has no secret and nothing to reveal",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "          {sealed ? COMMIT_UNCONFIRMED_SAY : OPEN_UNCONFIRMED_SAY}\n",
+        "          {COMMIT_UNCONFIRMED_SAY}\n",
+    )
+
+
+@mutation(
+    "C3: the reverted sentence stops branching, so an open bid is told its seal is unchanged",
+    "says what is true of an open bid, which has no secret and nothing to reveal",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "                  {sealed ? COMMIT_REVERTED_SAY : OPEN_REVERTED_SAY}\n",
+        "                  {COMMIT_REVERTED_SAY}\n",
+    )
+
+
+@mutation(
+    "C4: the unrevealed-deposit warning is shown beside a sentence saying no deposit was taken",
+    "warns about an unrevealed deposit only where a commitment was confirmed",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "                  committed !== undefined ? (\n",
+        "                  sent !== undefined ? (\n",
+    )
 
 
 def restore():

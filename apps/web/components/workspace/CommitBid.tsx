@@ -141,6 +141,34 @@ export const COMMIT_UNCONFIRMED_SAY =
  */
 export const COMMIT_REVERTED_SAY =
   "The transaction was mined and reverted, so nothing was committed: the registry holds no commitment from this bid and the deposit was not taken. The gas it cost is spent. Your seal is unchanged and the secret this browser holds is still the secret for it.";
+/**
+ * N-2. THE SAME TWO FACTS FOR AN OPEN BID, WHICH HAS NO SECRET AND NOTHING TO REVEAL.
+ *
+ * `placeOpenBid` carries the price in the clear and `SealedBid.placeOpenBid` sets `revealed = true`,
+ * so for an open bid there is no commitment, no salt, no file and no reveal deadline — and no seal
+ * control anywhere on this surface, because the seal block is `{sealed && …}` and `fileAgain()`
+ * returns null. Both of the sentences above are therefore wrong here in the two ways this branch
+ * keeps finding: one names a control that does not exist, the other states something false. Every
+ * neighbouring panel branches on `sealed`; these now do too, rather than reaching for one sentence
+ * true of both modes — which is the mistake that produced the three-state split in the first place.
+ */
+export const OPEN_UNCONFIRMED_SAY =
+  "Your wallet submitted this transaction and returned its hash, so that transaction exists — what failed is this page reading its receipt. Until the chain is asked again this page cannot say what became of it. If it landed, the deposit has been taken and your price and delivery time are on the registry in the clear, where the buyer can already see them. If it did not, nothing has been placed and nothing has been spent. An open bid keeps no secret and needs no reveal, so there is nothing to lose here but the answer.";
+export const OPEN_REVERTED_SAY =
+  "The transaction was mined and reverted, so nothing was placed: the registry holds no bid from this address and the deposit was not taken. The gas it cost is spent. An open bid keeps no secret, so the price and the delivery time above are the whole of what placing it again needs.";
+/**
+ * N-1. WHY `describeTxError` IS NOT REUSED FOR A RECEIPT THIS PAGE COULD NOT READ.
+ *
+ * It was, for one commit, and it put the F-1 defect straight back onto the F-1 panel: a receipt
+ * timeout, an HTTP transport failure and a 429 all three come back as "Could not reach an Arc node,
+ * so nothing was submitted", which asserts the one thing this state cannot claim — two lines under
+ * the sentence saying the deposit may be live. Every network branch of that helper ends in a claim
+ * about SUBMISSION, and submission is exactly what already happened here: the wallet returned a
+ * hash. So this state gets its own sentence, which describes the failure to READ and says nothing
+ * at all about what the transaction did.
+ */
+export const RECEIPT_UNREADABLE_SAY =
+  "What failed is reading this transaction's receipt — a timeout, a dropped connection, or a node that would not answer. That is a statement about this page's reading and not about the transaction: it was already submitted and its hash is above. Reading the chain again is what settles what became of it.";
 export const RECHECK_SENDS_NOTHING_SAY =
   "Reading the chain again sends no transaction and spends nothing: it asks the registry what became of the hash above. If it landed, this also writes down which document version you priced and which terms you accepted.";
 export const RECORD_SENDS_NOTHING_SAY =
@@ -634,8 +662,7 @@ export function CommitBid({
           chainId: chainId as never,
         });
       } catch (e) {
-        console.error("the commit transaction's receipt could not be read", e);
-        setMessage(describeTxError(e));
+        receiptUnreadable(e);
         setStage("unconfirmed");
         return;
       }
@@ -652,6 +679,19 @@ export function CommitBid({
     // committed." over a bid that exists. A bidder who reads that places a second bid or throws
     // away the reveal file for the first.
     await record(txHash);
+  }
+
+  /**
+   * A receipt that could not be read, said once for both the places that meet one.
+   *
+   * It owns the log line and the sentence together, because the two callers were near-verbatim
+   * duplicates down to the same `console.error` string — and because the sentence is the whole of
+   * N-1: `describeTxError` must not be reached from here, since every network branch of it ends in
+   * a claim about whether anything was submitted and this state knows a hash came back.
+   */
+  function receiptUnreadable(e: unknown) {
+    console.error("the commit transaction's receipt could not be read", e);
+    setMessage(RECEIPT_UNREADABLE_SAY);
   }
 
   /**
@@ -673,8 +713,7 @@ export function CommitBid({
         chainId: chainId as never,
       });
     } catch (e) {
-      console.error("the commit transaction's receipt could not be read", e);
-      setMessage(describeTxError(e));
+      receiptUnreadable(e);
       setRechecking(false);
       return;
     }
@@ -848,8 +887,11 @@ export function CommitBid({
           Your bid<span className="hint">sent, fate not established</span>
         </div>
         <div className="note warn" role="alert">
-          <b>A commit transaction was sent and this page could not read its receipt.</b>{" "}
-          {COMMIT_UNCONFIRMED_SAY}
+          <b>
+            {sealed ? "A commit transaction" : "A bid transaction"} was sent and this page could not
+            read its receipt.
+          </b>{" "}
+          {sealed ? COMMIT_UNCONFIRMED_SAY : OPEN_UNCONFIRMED_SAY}
           <br />
           <span className="mono-sm">{sent}</span>
           {message && (
@@ -1132,9 +1174,13 @@ export function CommitBid({
                       </button>
                       <span className="under-button">{DISCARD_SEAL_SAY}</span>
                     </>
-                  ) : (
+                  ) : /* N-4: only where a commitment is CONFIRMED. The sentence says a sealed bid
+                       that is never revealed forfeits its deposit, and it stood on the same screen
+                       as the reverted panel's "the deposit was not taken" — two sentences
+                       disagreeing about whether a deposit exists at all. */
+                  committed !== undefined ? (
                     <span className="under-button">{SEAL_COMMITTED_SAY}</span>
-                  )}
+                  ) : null}
                 </div>
               )}
 
@@ -1189,7 +1235,8 @@ export function CommitBid({
                   once a hash exists: the read failing is `unconfirmed` and returns above. */}
               {stage === "failed" && sent !== undefined && (
                 <div className="note warn" role="alert">
-                  <b>The transaction was mined and reverted.</b> {COMMIT_REVERTED_SAY}
+                  <b>The transaction was mined and reverted.</b>{" "}
+                  {sealed ? COMMIT_REVERTED_SAY : OPEN_REVERTED_SAY}
                   <br />
                   <span className="mono-sm">{sent}</span>
                   {message && (

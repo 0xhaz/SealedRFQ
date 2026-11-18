@@ -1479,8 +1479,9 @@ describe("the transaction this page lost track of", () => {
       send.indexOf('throw new Error("the transaction reverted")'),
     );
     // And the two states say different things, neither claiming the other's outcome.
-    expect(src).toContain("{COMMIT_UNCONFIRMED_SAY}");
-    expect(src).toContain("{COMMIT_REVERTED_SAY}");
+    // Each branched on `sealed` since N-2, so the names are asserted through the branch.
+    expect(src).toContain("COMMIT_UNCONFIRMED_SAY : OPEN_UNCONFIRMED_SAY}");
+    expect(src).toContain("COMMIT_REVERTED_SAY : OPEN_REVERTED_SAY}");
   });
 
   it("offers the chain and the file, and not the seal, to a bidder whose fate is unknown", () => {
@@ -1503,6 +1504,86 @@ describe("the transaction this page lost track of", () => {
     expect(src.indexOf('if (stage === "unconfirmed") {')).toBeLessThan(
       src.indexOf('seal("random")'),
     );
+  });
+
+  /**
+   * N-1. `describeTxError` PUT THE F-1 DEFECT BACK ONTO THE F-1 PANEL.
+   *
+   * A viem receipt timeout, an HTTP transport failure and a 429 all three come back from it as
+   * "Could not reach an Arc node, so nothing was submitted" — asserted two lines under the sentence
+   * saying the deposit may be live, and phrased as a conclusion with an instruction. Every network
+   * branch of that helper ends in a claim about submission, and submission is the one thing this
+   * state knows happened: the wallet returned a hash.
+   */
+  it("describes a receipt it could not read without claiming anything about submission", () => {
+    const src = code(COMMIT);
+    const owner = src.slice(
+      src.indexOf("function receiptUnreadable("),
+      src.indexOf("async function recheck("),
+    );
+    expect(owner).toContain("setMessage(RECEIPT_UNREADABLE_SAY)");
+    expect(owner).not.toContain("describeTxError");
+    // Both places that meet an unreadable receipt go through that one owner, so neither can reach
+    // the helper directly and the sentence has one home.
+    const send = sendBody(src);
+    const unreadable = send.slice(
+      send.indexOf("} catch (e) {"),
+      send.indexOf('setStage("unconfirmed");'),
+    );
+    expect(unreadable).toContain("receiptUnreadable(e);");
+    expect(unreadable).not.toContain("describeTxError");
+    const recheck = src.slice(
+      src.indexOf("async function recheck(txHash: Hex)"),
+      src.indexOf("async function allow()"),
+    );
+    expect(recheck).toContain("receiptUnreadable(e);");
+    expect(recheck).not.toContain("describeTxError");
+    // And the sentence makes no claim either way about what the transaction did.
+    const say = declaredSay(src, "RECEIPT_UNREADABLE_SAY");
+    for (const claim of ["nothing was submitted", "nothing was sent", "was not submitted"]) {
+      expect(say).not.toContain(claim);
+    }
+  });
+
+  /**
+   * N-2. BOTH OF THESE STATES ARE REACHABLE VIA `placeOpenBid`, where there is no commitment, no
+   * salt, no file and no reveal — `SealedBid.placeOpenBid` sets `revealed = true` — and no seal
+   * control anywhere, because the seal block is `{sealed && …}` and `fileAgain()` returns null. The
+   * sealed wording therefore named a control that does not exist and stated something false. Every
+   * neighbouring panel branches on `sealed`; these did not.
+   */
+  it("says what is true of an open bid, which has no secret and nothing to reveal", () => {
+    const src = code(COMMIT);
+    expect(src).toContain("{sealed ? COMMIT_UNCONFIRMED_SAY : OPEN_UNCONFIRMED_SAY}");
+    expect(src).toContain("{sealed ? COMMIT_REVERTED_SAY : OPEN_REVERTED_SAY}");
+    // The open wording claims no forfeiture and names no sealing, because neither exists for a bid
+    // whose price went on chain in the clear and which the registry already counts as revealed.
+    for (const name of ["OPEN_UNCONFIRMED_SAY", "OPEN_REVERTED_SAY"]) {
+      const say = declaredSay(src, name);
+      expect(say).not.toContain("forfeit");
+      expect(say).not.toContain("sealing");
+      expect(say).not.toContain("commitment");
+    }
+    // And the sealed wording still carries both, so the branch cannot be collapsed onto the open
+    // sentence and left green.
+    expect(declaredSay(src, "COMMIT_UNCONFIRMED_SAY")).toContain("forfeits that deposit");
+    expect(declaredSay(src, "COMMIT_REVERTED_SAY")).toContain("the secret this browser holds");
+  });
+
+  /**
+   * N-4. `SEAL_COMMITTED_SAY` says a sealed bid that is never revealed forfeits its deposit. It
+   * stood on the same screen as the reverted sentence's "nothing was committed… the deposit was not
+   * taken": two sentences disagreeing about whether a deposit exists.
+   */
+  it("warns about an unrevealed deposit only where a commitment was confirmed", () => {
+    const src = code(COMMIT);
+    const open = "committed !== undefined ? (";
+    expect(src).toContain(open);
+    const guard = src.slice(src.indexOf(open) + open.length, src.indexOf("{SEAL_COMMITTED_SAY}"));
+    // Nothing between that guard and the sentence, so no other branch can reach it.
+    expect(guard).not.toContain("?");
+    expect(guard).not.toContain(" : ");
+    expect(guard.length).toBeLessThan(80);
   });
 
   it("reaches the recording through the answer and not beside the question", () => {
@@ -1647,6 +1728,18 @@ const COMMIT_SAYS: ReadonlyArray<readonly [string, string]> = [
   [
     "RECORD_SENDS_NOTHING_SAY",
     "This sends no transaction and spends nothing: it only writes down what the bid answered.",
+  ],
+  [
+    "OPEN_UNCONFIRMED_SAY",
+    "Your wallet submitted this transaction and returned its hash, so that transaction exists — what failed is this page reading its receipt. Until the chain is asked again this page cannot say what became of it. If it landed, the deposit has been taken and your price and delivery time are on the registry in the clear, where the buyer can already see them. If it did not, nothing has been placed and nothing has been spent. An open bid keeps no secret and needs no reveal, so there is nothing to lose here but the answer.",
+  ],
+  [
+    "OPEN_REVERTED_SAY",
+    "The transaction was mined and reverted, so nothing was placed: the registry holds no bid from this address and the deposit was not taken. The gas it cost is spent. An open bid keeps no secret, so the price and the delivery time above are the whole of what placing it again needs.",
+  ],
+  [
+    "RECEIPT_UNREADABLE_SAY",
+    "What failed is reading this transaction's receipt — a timeout, a dropped connection, or a node that would not answer. That is a statement about this page's reading and not about the transaction: it was already submitted and its hash is above. Reading the chain again is what settles what became of it.",
   ],
 ];
 
