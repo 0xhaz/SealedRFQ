@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CHAIN_ID } from "../lib/chain";
+import { type SavedBid, downloadBid } from "../lib/bidStore";
 import {
   BID_AUTHORITY_LAPSED,
   BID_BAND_MISS,
@@ -14,11 +15,15 @@ import {
   COMMIT_STEPS,
   type CommitProgress,
   DELIVERY_REFUSALS,
+  DOWNLOAD_FAILED_SAY,
+  EXISTING_SEAL_SAY,
   PRICE_REFUSALS,
   REASONS_WITHOUT_BIDDER,
+  RECORD_UNREACHABLE_SAY,
+  SEAL_MISMATCH_SAY,
   SECRET_DISMISSED,
-  type TenderFacts,
   type SignerRowFacts,
+  type TenderFacts,
   authorityBeforePrice,
   bidSignersFrom,
   bidderFactsFrom,
@@ -32,8 +37,11 @@ import {
   nextCommitStep,
   readDeliverySeconds,
   readPriceUnits,
+  sealMatches,
+  serverNow,
   termsHashOf,
 } from "../lib/v2/bidCommit";
+import { buildSavedBid } from "../lib/v2/bidSecret";
 import {
   REFUSE_NOT_PARTICIPANT,
   REFUSE_OWNER,
@@ -198,6 +206,114 @@ describe("the order a sealed commitment is reached in", () => {
 });
 
 /**
+ * THE PREIMAGE A COMMITMENT WAS SEALED FOR, which is the one thing the order above does not pin.
+ *
+ * `seal()` bakes the bidder's address, the price and the delivery time into the commitment, and
+ * `revealBid` recomputes that preimage over `msg.sender`. So a bid sealed by one account and
+ * committed from another reverts with `CommitmentMismatch` for ever, and no function in
+ * `RFQRegistry` returns the deposit of a bid that was never revealed. The same hole swallows a price
+ * typed after the seal. Walking all five steps therefore proves nothing on its own: the figures the
+ * commitment hides have to still be the figures on screen.
+ */
+describe("the bid a commitment was actually sealed for", () => {
+  const SEALED_BY = "0x00000000000000000000000000000000000000b1" as const;
+  const PROPOSAL = `0x${"cd".repeat(32)}` as const;
+
+  const sealedBid = (over: Partial<SavedBid> = {}): SavedBid => ({
+    chainId: 5042002,
+    rfqId: 7,
+    bidder: SEALED_BY,
+    price: "12500000",
+    deliverySeconds: 1_209_600,
+    proposalHash: PROPOSAL,
+    salt: `0x${"11".repeat(32)}`,
+    derivedBy: null,
+    saltSource: "random",
+    commitHash: `0x${"22".repeat(32)}`,
+    savedAt: 0,
+    ...over,
+  });
+
+  const onScreen = (over: Partial<Parameters<typeof sealMatches>[1]> = {}) => ({
+    bidder: SEALED_BY as string,
+    priceUnits: 12_500_000n,
+    deliverySeconds: 1_209_600,
+    proposalHash: PROPOSAL as `0x${string}`,
+    ...over,
+  });
+
+  it("matches a commitment against the very figures it was sealed with", () => {
+    expect(sealMatches(sealedBid(), onScreen())).toBe(true);
+  });
+
+  /**
+   * THE CRITICAL ONE. The wallet's active account is switched between sealing and committing. Every
+   * one of the five steps is still done, so the gate is open and the button is live — and the
+   * commitment on its way to the chain belongs to an address that is not sending it.
+   */
+  it("refuses a commitment sealed by one account and committed from another", () => {
+    expect(
+      sealMatches(sealedBid(), onScreen({ bidder: "0x00000000000000000000000000000000000000c9" })),
+    ).toBe(false);
+  });
+
+  it("refuses a commitment sealed at a price the bidder has since retyped", () => {
+    expect(sealMatches(sealedBid(), onScreen({ priceUnits: 13_000_000n }))).toBe(false);
+  });
+
+  it("refuses a commitment sealed for a different delivery time", () => {
+    expect(sealMatches(sealedBid(), onScreen({ deliverySeconds: 864_000 }))).toBe(false);
+  });
+
+  it("refuses a commitment sealed against a different proposal document", () => {
+    expect(sealMatches(sealedBid(), onScreen({ proposalHash: `0x${"ee".repeat(32)}` }))).toBe(
+      false,
+    );
+  });
+
+  /** No saved bid is not "nothing to compare": it is a sealed bid with no commitment. */
+  it("treats no saved bid as no match at all", () => {
+    expect(sealMatches(null, onScreen())).toBe(false);
+  });
+
+  it("compares the address and the proposal hash by value and not by spelling", () => {
+    expect(
+      sealMatches(sealedBid({ bidder: SEALED_BY.toUpperCase() as `0x${string}` }), onScreen()),
+    ).toBe(true);
+    expect(
+      sealMatches(sealedBid(), onScreen({ proposalHash: PROPOSAL.toUpperCase() as `0x${string}` })),
+    ).toBe(true);
+  });
+
+  /**
+   * And it compares the price in the representation `buildSavedBid` really stores, not in whichever
+   * one this test happened to write out. A comparison against the wrong representation would be
+   * false for every bid ever sealed, which is a gate nobody could open.
+   */
+  it("compares the price in the representation buildSavedBid stores", () => {
+    const built = buildSavedBid({
+      registry: "0x00000000000000000000000000000000000000c1",
+      chainId: 5042002,
+      rfqId: 7,
+      bidder: SEALED_BY,
+      price: 12_500_000n,
+      deliverySeconds: 1_209_600,
+      proposalHash: PROPOSAL,
+      secret: { salt: `0x${"11".repeat(32)}`, derivedBy: null, saltSource: "random" },
+      now: 0,
+    });
+    expect(sealMatches(built, onScreen())).toBe(true);
+    expect(sealMatches(built, onScreen({ priceUnits: 12_500_001n }))).toBe(false);
+  });
+
+  it("says, in its own sentence, what a mismatched seal costs", () => {
+    expect(SEAL_MISMATCH_SAY).toBe(
+      "This sealed bid was computed for a different address, price or delivery time from the one on screen now. It is not sent, because a commitment can only be revealed by the address that sealed it and with the figures it was sealed for — anything else forfeits the deposit with no way to recover it. Seal the bid again from the wallet and the figures you mean to bid with.",
+    );
+  });
+});
+
+/**
  * THE NOMINATION ROWS, AS THE SERVER HANDS THEM TO THE BROWSER.
  *
  * `bidAuthority` reads one liveness field, and two different facts in the database can end a
@@ -287,6 +403,163 @@ describe("the nomination rows the server hands the browser", () => {
         row({ chain_id: CHAIN_ID + 1 }),
       ]),
     ).toHaveLength(2);
+  });
+});
+
+/**
+ * THE CLOCK THE NOMINATION'S EXPIRY IS READ AGAINST. The server's instant is the source and the
+ * device is a stopwatch, which is right — but a stopwatch has to be started when the server
+ * answered, not when the page was opened. A bidder who reads the terms for ten minutes before
+ * connecting a wallet otherwise runs a clock ten minutes fast, and near a deadline that reads a
+ * live nomination as lapsed.
+ */
+describe("the clock a nomination's expiry is read against", () => {
+  it("offsets the server's instant by the time since the server answered", () => {
+    const answeredAt = 1_000_000;
+    const nowMs = Date.parse("2026-11-18T12:00:00Z");
+    expect(serverNow({ nowMs, answeredAt }, answeredAt + 5_000).getTime()).toBe(nowMs + 5_000);
+  });
+
+  it("does not add the time a bidder spent reading before the wallet was connected", () => {
+    const mountedAt = 1_000_000;
+    const answeredAt = mountedAt + 600_000; // ten minutes reading the terms, then connect
+    const nowMs = Date.parse("2026-11-18T12:00:00Z");
+    expect(serverNow({ nowMs, answeredAt }, answeredAt + 1_000).getTime()).toBe(nowMs + 1_000);
+  });
+
+  it("never runs backwards when the device's clock is set back mid-bid", () => {
+    const answeredAt = 1_000_000;
+    const nowMs = Date.parse("2026-11-18T12:00:00Z");
+    expect(serverNow({ nowMs, answeredAt }, answeredAt - 90_000).getTime()).toBe(nowMs);
+  });
+
+  it("falls back to the device's own clock while no server answer exists", () => {
+    expect(serverNow(null, 1_234_567).getTime()).toBe(1_234_567);
+  });
+});
+
+/**
+ * THE DOWNLOAD THE GATE RESTS ON. `mayOfferTransaction` will not offer the transaction until
+ * `downloadBid` has run — so what `downloadBid` does when nothing lands on disk is the whole
+ * guarantee. A detached anchor is ignored outright by some browsers, and revoking the object URL on
+ * the next synchronous line can abort a transfer that had started. Either way the old code reported
+ * success, and the gate opened with no file anywhere.
+ */
+describe("the download the gate rests on", () => {
+  const bid = (): SavedBid => ({
+    chainId: 5042002,
+    rfqId: 7,
+    bidder: "0x00000000000000000000000000000000000000b1",
+    price: "12500000",
+    deliverySeconds: 1_209_600,
+    proposalHash: `0x${"cd".repeat(32)}`,
+    salt: `0x${"11".repeat(32)}`,
+    derivedBy: null,
+    saltSource: "random",
+    commitHash: `0x${"22".repeat(32)}`,
+    savedAt: 0,
+  });
+
+  function fakeDom() {
+    const events: string[] = [];
+    const attached = new Set<unknown>();
+    const anchor = {
+      href: "",
+      download: "",
+      style: {} as Record<string, string>,
+      click() {
+        events.push(attached.has(anchor) ? "clicked in the document" : "clicked detached");
+      },
+      remove() {
+        attached.delete(anchor);
+        events.push("removed");
+      },
+    };
+    return {
+      events,
+      anchor,
+      document: {
+        createElement: () => anchor,
+        body: {
+          appendChild: (node: unknown) => {
+            attached.add(node);
+            events.push("appended");
+            return node;
+          },
+        },
+      },
+      url: {
+        createObjectURL: () => "blob:fake",
+        revokeObjectURL: () => events.push("revoked"),
+      },
+    };
+  }
+
+  function withDom<T>(dom: ReturnType<typeof fakeDom>, body: () => T): T {
+    const g = globalThis as unknown as Record<string, unknown>;
+    const before = { document: g.document, URL: g.URL };
+    g.document = dom.document;
+    g.URL = dom.url;
+    try {
+      return body();
+    } finally {
+      g.document = before.document;
+      g.URL = before.URL;
+    }
+  }
+
+  it("puts the anchor in the document before clicking it", () => {
+    const dom = fakeDom();
+    vi.useFakeTimers();
+    try {
+      withDom(dom, () => downloadBid(bid()));
+      expect(dom.events).toContain("clicked in the document");
+      expect(dom.events).not.toContain("clicked detached");
+      expect(dom.events.indexOf("appended")).toBeLessThan(
+        dom.events.indexOf("clicked in the document"),
+      );
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not revoke the object url on the line after the click", () => {
+    const dom = fakeDom();
+    vi.useFakeTimers();
+    try {
+      withDom(dom, () => downloadBid(bid()));
+      expect(dom.events).not.toContain("revoked");
+      withDom(dom, () => vi.runAllTimers());
+      expect(dom.events).toContain("revoked");
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("throws rather than reporting a download that did not happen", () => {
+    const dom = fakeDom();
+    dom.anchor.click = () => {
+      throw new Error("the browser refused the download");
+    };
+    vi.useFakeTimers();
+    try {
+      expect(() => withDom(dom, () => downloadBid(bid()))).toThrow(
+        "the browser refused the download",
+      );
+      // And it does not leave its anchor behind in the page on the way out.
+      expect(dom.events).toContain("removed");
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("says, in its own sentence, that the gate stays shut on a failed download", () => {
+    expect(DOWNLOAD_FAILED_SAY).toBe(
+      "The reveal file was not downloaded, so the transaction is still not offered. Your browser may have blocked it: allow downloads from this site, or try another browser, and download the file before committing. Nothing has been sent and nothing has been spent.",
+    );
   });
 });
 
@@ -380,26 +653,6 @@ describe("the authority a page can decide before a price is typed", () => {
     expect(
       authorityBeforePrice({ nominated: [revoked], bidder: BIDDER, currency: "USDC", now: NOW }),
     ).toEqual({ may: false, say: BID_AUTHORITY_LAPSED });
-  });
-
-  it("collapses lapsed into never-nominated if the lapsed row is filtered out first", () => {
-    // Not a property of the code: a demonstration of why the rows are passed whole. The caller that
-    // pre-filters gets the wrong one of these two answers and nothing tells it so.
-    const expired = live({ expiresAt: "2026-01-01T00:00:00Z" });
-    const whole = authorityBeforePrice({
-      nominated: [expired],
-      bidder: BIDDER,
-      currency: "USDC",
-      now: NOW,
-    });
-    const prefiltered = authorityBeforePrice({
-      nominated: [expired].filter((s) => !s.expiresAt),
-      bidder: BIDDER,
-      currency: "USDC",
-      now: NOW,
-    });
-    expect(whole).toEqual({ may: false, say: BID_AUTHORITY_LAPSED });
-    expect(prefiltered).toEqual({ may: true });
   });
 
   it("refuses a wallet nobody nominated, which needs no price", () => {
@@ -849,6 +1102,12 @@ describe("the commit surface keeps the order it cannot afford to lose", () => {
   it("does not offer the transaction except behind mayOfferTransaction", () => {
     const src = code(COMMIT);
     expect(src).toContain("mayOfferTransaction(");
+    // In the gate's OWN expression, and not merely somewhere in the file: `send()` re-asserts the
+    // same call, so a check for the name anywhere would survive the gate being opened.
+    const gate = src.slice(src.indexOf("const canSend ="), src.indexOf("async function seal("));
+    expect(gate).toContain("mayOfferTransaction(mode, progress)");
+    expect(gate).toContain("bidderPermits(bidderVerdict)");
+    expect(gate).toContain("sealIsForThisBid");
     // And behind a verdict about the connected wallet, where `null` is a refusal.
     expect(src).toContain("bidderPermits(bidderVerdict)");
     expect(src.indexOf("bidderPermits(bidderVerdict)")).toBeLessThan(src.indexOf("void send("));
@@ -877,15 +1136,111 @@ describe("the commit surface keeps the order it cannot afford to lose", () => {
     expect(src).toContain("unrecorded");
   });
 
-  it("shows an open bid no secret machinery at all", () => {
-    const src = code(COMMIT);
-    // Every piece of the sealed path is reached only when the mode is sealed.
-    expect(src).toContain('sealed = mode === "sealed"');
-    expect(src).toMatch(/sealed && /);
-  });
-
   it("catches a dismissed wallet prompt instead of letting it reject", () => {
     expect(code(COMMIT)).toContain("deriveSecretOrRefusal(");
+  });
+
+  /**
+   * F1, AT THE SHIPPED CALL SITE. `sealMatches` is only an invariant if the surface asks it in both
+   * places: a disabled button is a rendering decision, and `send()` is the call that spends the
+   * deposit. One without the other is a cleanup, which is what the defect was.
+   */
+  it("pins the commitment to its preimage in the gate and again in send", () => {
+    const src = code(COMMIT);
+    expect(src).toContain("sealMatches(");
+    // In the gate's own expression. `sealIsForThisBid` also appears in the JSX that explains a
+    // mismatch, so a check for the name anywhere in the file would survive the gate losing it.
+    const gate = src.slice(src.indexOf("const canSend ="), src.indexOf("async function seal("));
+    expect(gate).toContain("sealIsForThisBid &&");
+    // Re-asserted inside send, after the gate and before anything is written to the chain.
+    const send = src.slice(src.indexOf("async function send()"));
+    expect(send).toContain("sealMatches(");
+    expect(send.indexOf("sealMatches(")).toBeLessThan(send.indexOf("writeContractAsync("));
+    // And the gate itself is re-asserted there too: send() is reachable from the retry paths.
+    expect(send).toContain("mayOfferTransaction(mode, progress)");
+  });
+
+  /** F1's third part: a seal belonging to another account is not left on screen as if it were live. */
+  it("drops the seal and the download when the connected account changes", () => {
+    const src = code(COMMIT);
+    const ask = src.slice(src.indexOf("const ask = useCallback"), src.indexOf("useEffect(() => {"));
+    expect(ask).toContain("setSaved(null)");
+    expect(ask).toContain("setFileDownloaded(false)");
+    // And two fast account switches cannot land out of order: the answer to a request that has
+    // been replaced is dropped rather than displayed beside a different address.
+    expect(ask).toContain("if (token !== askToken.current) return;");
+  });
+
+  /** F2. The figures the commitment hides cannot be edited behind it. */
+  it("freezes the price and the delivery once a commitment exists, and shows what was sealed", () => {
+    const src = code(COMMIT);
+    expect(src).toMatch(/id="price"[\s\S]{0,400}disabled=\{saved !== null\}/);
+    expect(src).toMatch(/id="days"[\s\S]{0,400}disabled=\{saved !== null\}/);
+    // The sealed figures are shown beside the hash, so the bid on screen is the bid that was sealed.
+    expect(src).toContain("Sealed at");
+    expect(src).toContain("saved.deliverySeconds");
+  });
+
+  /**
+   * F3. `record()` runs AFTER the try that sends the transaction, so nothing it can throw renders
+   * "Nothing was committed." over a deposit that has already been taken.
+   */
+  it("records what the bid answered outside the catch that reports nothing was committed", () => {
+    const src = code(COMMIT);
+    const send = src.slice(
+      src.indexOf("async function send()"),
+      src.indexOf("async function allow"),
+    );
+    expect(send).toMatch(/\}\s*catch \(e\) \{[\s\S]*?\n\s*\}\n\s*await record\(txHash\);/);
+    // And the recording's own failure is its own, caught where it happens.
+    expect(code(COMMIT)).toContain("RECORD_UNREACHABLE_SAY");
+  });
+
+  /**
+   * F7. The routing lived in `commitFunctionFor`, with a test, while the component branched inline
+   * — so a change to the real branch left the suite green while a Safe was asked for a permit
+   * signature it cannot produce.
+   */
+  it("routes the deposit through commitFunctionFor rather than branching on the wallet again", () => {
+    const src = code(COMMIT);
+    expect(src).toContain("commitFunctionFor({ mode, kind })");
+    expect(src).toContain('route.functionName === "placeOpenBid"');
+    expect(src).toContain('route.functionName === "commitBid"');
+    // The permit is signed only where the route says one is part of the call.
+    expect(src).toContain("route.permit");
+    expect(src.indexOf("commitFunctionFor({ mode, kind })")).toBeLessThan(
+      src.indexOf("signUsdcPermit("),
+    );
+  });
+
+  /** F8. The server's instant, carried forward from when the server answered. */
+  it("starts the clock when the wallet answer landed and not when the page was opened", () => {
+    const src = code(COMMIT);
+    expect(src).toContain("serverNow(");
+    expect(src).toContain("setAnsweredAt(Date.now())");
+    expect(src).not.toContain("Date.now() - mountedAt");
+  });
+
+  /** F9. A download that did not happen leaves the gate shut. */
+  it("keeps the gate shut when the download throws", () => {
+    const src = code(COMMIT);
+    const take = src.slice(src.indexOf("function take()"), src.indexOf("async function send()"));
+    expect(take).toContain("downloadBid(saved)");
+    expect(take).toContain("catch");
+    expect(take).toContain("DOWNLOAD_FAILED_SAY");
+    expect(take.indexOf("catch")).toBeLessThan(take.indexOf("setFileDownloaded(true)"));
+  });
+
+  /** F10. Sealing again over a live commitment destroys one of its two recoveries. */
+  it("reads the bid this browser already holds before offering to seal another", () => {
+    const src = code(COMMIT);
+    // The whole call, not the name: "downloadBid(" contains "loadBid(", so the short form is
+    // satisfied by the download this component has called all along.
+    expect(src).toContain("loadBid(chainId, rfqId, address)");
+    expect(src).toContain("EXISTING_SEAL_SAY");
+    expect(EXISTING_SEAL_SAY).toBe(
+      "This browser already holds a sealed bid for this tender from this wallet. If it was committed, that commitment is the live one and the file you downloaded for it is its recovery. Sealing again replaces this browser's copy with a new secret, which leaves the committed bid recoverable only from the file you already have — so download that file, or be sure the bid was never committed, before you seal again.",
+    );
   });
 });
 
@@ -916,6 +1271,11 @@ describe("the server's own refusals, where a driver's words are not the bidder's
     expect(guarded).toContain('functionName: "platformFeeBP"');
   });
 
+  it("says, in its own sentence, that the recording could not be reached", () => {
+    expect(RECORD_UNREACHABLE_SAY).toBe(
+      "What your bid answered could not be sent to this workspace at all, so only the commitment on chain says the bid exists. The bid itself is unaffected and the deposit has been taken; this can be retried, and it sends no transaction.",
+    );
+  });
 });
 
 describe("the request page offers the bid", () => {

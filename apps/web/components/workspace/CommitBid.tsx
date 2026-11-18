@@ -2,7 +2,7 @@
 
 import type { BidderFactsRead } from "@/app/app/[org]/requests/[id]/bid/actions";
 import { recordBidBindingAction } from "@/app/app/[org]/requests/[id]/bid/actions";
-import { type SavedBid, downloadBid, saveBid } from "@/lib/bidStore";
+import { type SavedBid, downloadBid, loadBid, saveBid } from "@/lib/bidStore";
 import { chain } from "@/lib/chain";
 import { signUsdcPermit } from "@/lib/permit";
 import { describeTxError } from "@/lib/txError";
@@ -10,18 +10,25 @@ import { bidAuthority } from "@/lib/v2/bidAuthority";
 import {
   COMMIT_STEPS,
   type CommitProgress,
+  DOWNLOAD_FAILED_SAY,
+  EXISTING_SEAL_SAY,
+  RECORD_UNREACHABLE_SAY,
+  SEAL_MISMATCH_SAY,
   type TenderFacts,
   bidderPermits,
+  commitFunctionFor,
   deriveSecretOrRefusal,
   eligibilityForBidder,
   mayOfferTransaction,
   nextCommitStep,
   readDeliverySeconds,
   readPriceUnits,
+  sealMatches,
+  serverNow,
 } from "@/lib/v2/bidCommit";
 import { buildSavedBid, randomSecret, secretPlanFor } from "@/lib/v2/bidSecret";
 import { RFQRegistryAbi, USDC_ADDRESS } from "@sealedrfq/shared";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type Hex, erc20Abi, formatUnits } from "viem";
 import {
   useAccount,
@@ -68,6 +75,13 @@ import { readContract, waitForTransactionReceipt } from "wagmi/actions";
  *
  * AN OPEN BID SHOWS NO SECRET MACHINERY. `placeOpenBid` carries the price in the clear: there is no
  * salt, no local record, no file and no gate, because there is nothing to lose.
+ *
+ * A COMMITMENT IS PINNED TO THE BID IT WAS SEALED FOR, and that is `sealMatches`, asked twice. The
+ * commitment bakes in the address, the price and the delivery time, and `revealBid` recomputes the
+ * preimage over `msg.sender` — so a bid sealed by one account and committed from another can never
+ * be revealed and its deposit can never be recovered. Switching accounts therefore clears the seal
+ * AND the gate, the price and delivery are frozen behind a commitment, and `send()` re-asks the
+ * invariant rather than trusting a disabled button.
  */
 type Stage =
   | "idle"
@@ -92,6 +106,21 @@ export const CHECKING_WALLET_SAY =
   "Checking what your company has recorded about this wallet, and whether it may commit a bid.";
 
 const usdc = (v: bigint) => `${formatUnits(v, 6)} USDC`;
+
+/**
+ * What a saved bid was sealed for, in words. Defensive about the price because the record comes
+ * back out of this browser's own storage, where a hand-edited or truncated value is possible and
+ * must not take the panel that explains the record down with it.
+ */
+function sealedFigures(bid: SavedBid): string {
+  let price: string;
+  try {
+    price = usdc(BigInt(bid.price));
+  } catch {
+    price = `${bid.price} (unreadable)`;
+  }
+  return `${price} · ${Math.round(bid.deliverySeconds / 86_400)} days to deliver`;
+}
 
 export function CommitBid({
   requestId,
@@ -148,7 +177,12 @@ export function CommitBid({
   const [stage, setStage] = useState<Stage>("idle");
   const [message, setMessage] = useState<string>();
   const [committed, setCommitted] = useState<{ txHash: Hex }>();
-  const [mountedAt] = useState(() => Date.now());
+  /** The DEVICE's clock when the server's answer landed, which is what its `nowMs` is offset from. */
+  const [answeredAt, setAnsweredAt] = useState<number | null>(null);
+  /** A bid this browser already holds for this tender and this wallet; see the panel below. */
+  const [existing, setExisting] = useState<SavedBid | null>(null);
+  /** Two fast account switches must not leave the answer about one address beside another. */
+  const askToken = useRef(0);
 
   /**
    * Asked about the CONNECTED address, and asked again whenever it changes.
@@ -157,21 +191,49 @@ export function CommitBid({
    * answers, so the previous answer is cleared rather than left to look current — the one that would
    * matter is `seatHolder`, and a stale "this-wallet" against a wallet nobody linked is the sentence
    * that sends a supplier to commit from an address that cannot hold the seat.
+   *
+   * AND IT CLEARS THE SEAL, which is the half that could cost a deposit. The commitment binds the
+   * address that sealed it, so a seal belonging to the previous account is not a seal for this one:
+   * leaving it on screen would show a stale commitment, a live download gate and a "Download the
+   * reveal file again" button for a bid this wallet cannot reveal. `sealMatches` is the invariant
+   * that holds even if this clearing is ever lost.
    */
   const ask = useCallback(async () => {
-    if (!address) {
-      setAbout(null);
-      return;
-    }
-    setAsking(true);
+    const token = ++askToken.current;
     setAbout(null);
-    setAbout(await askAboutWallet(address));
+    setAnsweredAt(null);
+    setSaved(null);
+    setFileDownloaded(false);
+    if (!address) return;
+    setAsking(true);
+    const answer = await askAboutWallet(address);
+    // An answer about an address that is no longer connected is dropped: the request that replaced
+    // this one owns the state, including turning `asking` off.
+    if (token !== askToken.current) return;
+    setAbout(answer);
+    setAnsweredAt(Date.now());
     setAsking(false);
   }, [address, askAboutWallet]);
 
   useEffect(() => {
     void ask();
   }, [ask]);
+
+  /**
+   * The bid this browser already holds, read BEFORE another is offered.
+   *
+   * `saveBid` is keyed by chain, tender and bidder, so sealing again overwrites the record of a bid
+   * that may already be committed — and with a different salt, which destroys one of that bid's two
+   * recoveries while the commitment stays on chain. So the record is read on mount and said out
+   * loud, with what it was sealed for, before anything offers to replace it.
+   */
+  useEffect(() => {
+    if (!address) {
+      setExisting(null);
+      return;
+    }
+    setExisting(loadBid(chainId, rfqId, address));
+  }, [address, chainId, rfqId]);
 
   const sealed = mode === "sealed";
   const depositUnits = BigInt(deposit);
@@ -185,7 +247,18 @@ export function CommitBid({
   const bidderVerdict = about?.ok ? eligibilityForBidder(facts, about.facts) : null;
   const kind = about?.ok && about.facts.bidderWalletKind === "contract" ? "contract" : "eoa";
   const nominated = about?.ok ? about.nominated : [];
-  const nowMs = about?.ok ? about.nowMs : mountedAt;
+
+  /**
+   * The clock the nomination's expiry is read against: the SERVER's instant, carried forward by
+   * however long the device says has passed SINCE THE SERVER ANSWERED.
+   *
+   * The device's clock is a stopwatch and not a source, the way `PublishToArc` treats chain time: a
+   * machine whose clock is days behind would otherwise treat an expired nomination as live. But the
+   * stopwatch starts when the answer landed, not when the page was opened — those are different
+   * instants, and the gap is however long the bidder spent reading the terms before connecting.
+   */
+  const answer = about?.ok && answeredAt !== null ? { nowMs: about.nowMs, answeredAt } : null;
+  const clock = () => serverNow(answer, Date.now());
 
   /**
    * The band check, with the price that now exists.
@@ -193,10 +266,6 @@ export function CommitBid({
    * The server already refused a wallet nobody nominated and a company whose nominations have all
    * lapsed; those need no price. This is the other half, and it is asked here because the price is
    * typed after that answer came back.
-   *
-   * `now` is the SERVER's clock plus however long since it answered. The device's clock is a
-   * stopwatch and not a source, the way `PublishToArc` treats chain time: a machine whose clock is
-   * days behind would otherwise treat an expired nomination as live.
    */
   const authority =
     priceUnits === null || !address
@@ -206,7 +275,7 @@ export function CommitBid({
           bidder: address,
           priceUnits,
           currency: "USDC",
-          now: new Date(nowMs + Math.max(0, Date.now() - mountedAt)),
+          now: clock(),
         });
 
   const progress: CommitProgress = {
@@ -225,14 +294,33 @@ export function CommitBid({
     stage === "sending" ||
     stage === "recording";
 
+  /** Which registry function this bid goes through, and whether a permit signature is part of it. */
+  const route = commitFunctionFor({ mode, kind });
+
+  /**
+   * Whether the commitment that exists is the commitment for the bid on screen.
+   *
+   * An open bid seals nothing, so there is nothing to pin. A sealed one is pinned to all four
+   * figures of its preimage, and `sealMatches` refuses a null record, so this is false for a sealed
+   * bid that has not been sealed yet — which `mayOfferTransaction` has already refused anyway.
+   */
+  const sealIsForThisBid =
+    !sealed ||
+    (address !== undefined &&
+      priceUnits !== null &&
+      deliverySeconds !== null &&
+      sealMatches(saved, { bidder: address, priceUnits, deliverySeconds, proposalHash }));
+
   /**
    * THE GATE. Everything the transaction needs, and the download among it. `mayOfferTransaction` is
-   * the authority on the order and `bidderPermits` on the wallet; the rest of this expression is
-   * about this moment — the right chain, a readable price and a nomination that covers it.
+   * the authority on the order, `bidderPermits` on the wallet and `sealMatches` on the preimage; the
+   * rest of this expression is about this moment — the right chain, a readable price and a
+   * nomination that covers it.
    */
   const canSend =
     mayOfferTransaction(mode, progress) &&
     bidderPermits(bidderVerdict) &&
+    sealIsForThisBid &&
     authority.may &&
     priceUnits !== null &&
     deliverySeconds !== null &&
@@ -288,25 +376,70 @@ export function CommitBid({
     });
     saveBid(bid);
     setSaved(bid);
+    setExisting(bid);
     setFileDownloaded(false);
     setStage("idle");
   }
 
-  /** The second recovery of the salt, and the gate the transaction is behind. */
+  /**
+   * The second recovery of the salt, and the gate the transaction is behind.
+   *
+   * `downloadBid` throws rather than reporting a download that did not happen, and the gate stays
+   * shut when it does: a browser that blocks the click would otherwise satisfy the one condition
+   * this surface exists to enforce with no file anywhere.
+   */
   function take() {
     if (saved === null) return;
-    downloadBid(saved);
+    try {
+      downloadBid(saved);
+    } catch (e) {
+      console.error("the reveal file was not downloaded", e);
+      setMessage(DOWNLOAD_FAILED_SAY);
+      setFileDownloaded(false);
+      return;
+    }
+    setMessage(undefined);
     setFileDownloaded(true);
+  }
+
+  /**
+   * The file for the bid this browser already held, written out again. It opens no gate — a bid
+   * sealed in an earlier visit is not this visit's commitment — and it sends nothing.
+   */
+  function takeExisting() {
+    if (existing === null) return;
+    try {
+      downloadBid(existing);
+      setMessage(undefined);
+    } catch (e) {
+      console.error("the reveal file was not downloaded", e);
+      setMessage(DOWNLOAD_FAILED_SAY);
+    }
   }
 
   async function send() {
     if (!address || priceUnits === null || deliverySeconds === null) return;
+    // The gate itself, re-asserted. `canSend` disables the button, but a disabled button is a
+    // rendering decision and this is the call that spends the deposit.
+    if (!mayOfferTransaction(mode, progress)) return;
     // A sealed bid has no transaction without its commitment. `mayOfferTransaction` has already
     // refused the button; this is the same statement at the type level, so nothing below can reach
     // the registry with a commitment that was never computed.
     const commitment = saved === null ? null : saved.commitHash;
     if (sealed && commitment === null) return;
+    // THE PREIMAGE INVARIANT. Nothing below may send a commitment computed for another address,
+    // another price or another delivery time: it could never be revealed and the deposit could
+    // never be recovered.
+    if (
+      sealed &&
+      !sealMatches(saved, { bidder: address, priceUnits, deliverySeconds, proposalHash })
+    ) {
+      setMessage(SEAL_MISMATCH_SAY);
+      setStage("failed");
+      return;
+    }
     setMessage(undefined);
+    let txHash: Hex;
     try {
       // Asked again at the last moment, because the server's verdict was reached before the price
       // existed and this is the call that spends the deposit.
@@ -315,7 +448,7 @@ export function CommitBid({
         bidder: address,
         priceUnits,
         currency: "USDC",
-        now: new Date(nowMs + Math.max(0, Date.now() - mountedAt)),
+        now: clock(),
       });
       if (!allowed.may) {
         setMessage(allowed.say);
@@ -323,8 +456,9 @@ export function CommitBid({
         return;
       }
 
-      let txHash: Hex;
-      if (!sealed) {
+      // The routing is `commitFunctionFor`'s, which is where it is tested. Each branch below is
+      // only the call that routing names: the arguments differ, the decision does not.
+      if (route.functionName === "placeOpenBid") {
         await allow();
         setStage("sending");
         txHash = await writeContractAsync({
@@ -336,7 +470,7 @@ export function CommitBid({
         });
       } else if (commitment === null) {
         return;
-      } else if (kind === "contract") {
+      } else if (route.functionName === "commitBid") {
         await allow();
         setStage("sending");
         txHash = await writeContractAsync({
@@ -370,11 +504,17 @@ export function CommitBid({
       });
       if (receipt.status !== "success") throw new Error("the transaction reverted");
       setCommitted({ txHash });
-      await record(txHash);
     } catch (e) {
       setMessage(describeTxError(e));
       setStage("failed");
+      return;
     }
+    // OUTSIDE THE TRY, DELIBERATELY. The deposit has been taken by the time this runs, and anything
+    // `record` could reject with — a server-action transport failure, a session that could not be
+    // read, a driver error — would otherwise land in the catch above and render "Nothing was
+    // committed." over a bid that exists. A bidder who reads that places a second bid or throws
+    // away the reveal file for the first.
+    await record(txHash);
   }
 
   /** An allowance for the deposit, for the two paths with no permit form. */
@@ -411,11 +551,22 @@ export function CommitBid({
       return;
     }
     setStage("recording");
-    const recorded = await recordBidBindingAction(requestId, {
-      manifestRoot,
-      termsHash,
-      commitTx: txHash,
-    });
+    let recorded: Awaited<ReturnType<typeof recordBidBindingAction>>;
+    try {
+      recorded = await recordBidBindingAction(requestId, {
+        manifestRoot,
+        termsHash,
+        commitTx: txHash,
+      });
+    } catch (e) {
+      // The action could not be reached at all, which is not a refusal it returned. It lands on the
+      // `unrecorded` panel — the bid exists and the deposit is gone, and that panel says so and
+      // offers the retry — and never on the panel that says nothing was committed.
+      console.error("what the bid answered could not be recorded", e);
+      setMessage(RECORD_UNREACHABLE_SAY);
+      setStage("unrecorded");
+      return;
+    }
     if (!recorded.ok) {
       setMessage(recorded.say);
       setStage("unrecorded");
@@ -572,10 +723,13 @@ export function CommitBid({
                     value={price}
                     inputMode="decimal"
                     placeholder="12.500000"
+                    disabled={saved !== null}
                     onChange={(e) => setPrice(e.target.value)}
                   />
                   <span className="field-hint">
-                    Six decimal places. This is the figure the commitment hides until you reveal.
+                    {saved === null
+                      ? "Six decimal places. This is the figure the commitment hides until you reveal."
+                      : "Sealed. The commitment hides this figure and the reveal opens at it, so it cannot be changed now — seal again to bid a different price."}
                   </span>
                 </div>
                 <div className="field">
@@ -584,11 +738,13 @@ export function CommitBid({
                     id="days"
                     value={days}
                     inputMode="numeric"
+                    disabled={saved !== null}
                     onChange={(e) => setDays(e.target.value)}
                   />
                   <span className="field-hint">
-                    The tender's own window is {Math.floor(deliveryWindow / 86_400)} days, and the
-                    contract refuses a bid that exceeds it.
+                    {saved === null
+                      ? `The tender's own window is ${Math.floor(deliveryWindow / 86_400)} days, and the contract refuses a bid that exceeds it.`
+                      : "Sealed into the commitment with the price, so it cannot be changed now either."}
                   </span>
                 </div>
               </div>
@@ -634,6 +790,34 @@ export function CommitBid({
                 <b className="mono-sm">{proposalHash}</b>
               </div>
 
+              {sealed && existing !== null && saved === null && (
+                <div className="panel-body">
+                  <div className="note warn" role="alert">
+                    <b>This browser already holds a sealed bid for this tender.</b>{" "}
+                    {EXISTING_SEAL_SAY}
+                  </div>
+                  <div className="kv">
+                    <span>Sealed at</span>
+                    <b>{sealedFigures(existing)}</b>
+                  </div>
+                  <div className="kv">
+                    <span>Its commitment</span>
+                    <b className="mono-sm">{existing.commitHash}</b>
+                  </div>
+                  <div className="kv">
+                    <span>Sealed by</span>
+                    <b className="mono-sm">{existing.bidder}</b>
+                  </div>
+                  <button className="btn" type="button" onClick={() => takeExisting()}>
+                    Download that bid's reveal file
+                  </button>
+                  <span className="under-button">
+                    This sends no transaction. It writes out the file for the bid above, from the
+                    record this browser still holds.
+                  </span>
+                </div>
+              )}
+
               {sealed && (
                 <div className="panel-body">
                   <div className="note">
@@ -676,6 +860,20 @@ export function CommitBid({
                   <div className="kv">
                     <span>Commitment</span>
                     <b className="mono-sm">{saved.commitHash}</b>
+                  </div>
+                  {/* The figures the commitment hides, shown beside it: the hash is unreadable, and
+                      a bidder has to be able to see that the bid they are about to send is the bid
+                      they sealed. */}
+                  <div className="kv">
+                    <span>Sealed at</span>
+                    <b>
+                      {usdc(BigInt(saved.price))} ·{" "}
+                      {Math.round(saved.deliverySeconds / 86_400)} days to deliver
+                    </b>
+                  </div>
+                  <div className="kv">
+                    <span>Sealed by</span>
+                    <b className="mono-sm">{saved.bidder}</b>
                   </div>
                   <button className="btn-primary" type="button" onClick={take}>
                     {fileDownloaded ? "Download the reveal file again" : "Download the reveal file"}
@@ -720,8 +918,12 @@ export function CommitBid({
                 </span>
               </div>
 
-              {(!sealed || kind === "contract") && (
-                <div className="note">{ALLOWANCE_FIRST_SAY}</div>
+              {/* The same routing the transaction takes, so the notice and the call cannot disagree. */}
+              {!route.permit && <div className="note">{ALLOWANCE_FIRST_SAY}</div>}
+              {sealed && !sealIsForThisBid && saved !== null && (
+                <div className="note warn" role="alert">
+                  {SEAL_MISMATCH_SAY}
+                </div>
               )}
               {stage === "failed" && (
                 <div className="note warn" role="alert">

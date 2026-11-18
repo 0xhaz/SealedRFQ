@@ -1,3 +1,4 @@
+import type { SavedBid } from "@/lib/bidStore";
 import { CHAIN_ID } from "@/lib/chain";
 import {
   BID_BAND_MISS,
@@ -132,6 +133,75 @@ export function mayOfferTransaction(mode: BidMode, p: CommitProgress): boolean {
 }
 
 /**
+ * THE COMMITMENT IS PINNED TO THE BID IT WAS SEALED FOR, AND THIS IS WHERE THAT IS DECIDED.
+ *
+ * `buildSavedBid` bakes the bidder's address, the price and the delivery time into the commitment,
+ * and `RFQRegistry.revealBid` recomputes that same preimage over `msg.sender`. So a commitment
+ * sealed by one account and sent from another reverts with `CommitmentMismatch` for ever, and there
+ * is no function in the registry that returns the deposit of a bid that was never revealed. A price
+ * retyped after the seal does the same thing more quietly: the commitment still hides the figure it
+ * was sealed at, the reveal opens at that figure, and nothing on screen said so.
+ *
+ * WHY IT IS A FUNCTION AND NOT A CLEANUP. The obvious repair is to clear the saved bid whenever the
+ * connected account changes, and that repair is also done — but a cleanup is one missed `setState`
+ * away from not happening, and what it misses costs the whole deposit. This is the same kind of rule
+ * as `mayOfferTransaction`: a decision stated once, where a suite with no jsdom can test it, and
+ * asked by the surface both to disable the button and again inside the call that spends the deposit.
+ *
+ * A null `saved` is false and never "nothing to compare": the only way to reach here without one is
+ * a sealed bid whose commitment was never computed, which must not transact.
+ */
+export function sealMatches(
+  saved: SavedBid | null,
+  now: { bidder: string; priceUnits: bigint; deliverySeconds: number; proposalHash: Hex },
+): boolean {
+  if (saved === null) return false;
+  return (
+    // Lowercased on both sides, for the reason `saltMessage` lowercases: a checksummed address and
+    // its lowercase spelling are one address, and the commitment binds the value.
+    saved.bidder.toLowerCase() === now.bidder.toLowerCase() &&
+    // The representation `buildSavedBid` stores — JSON has no bigint — so this compares the figure
+    // the preimage actually used rather than two spellings of it.
+    saved.price === now.priceUnits.toString() &&
+    saved.deliverySeconds === now.deliverySeconds &&
+    saved.proposalHash.toLowerCase() === now.proposalHash.toLowerCase()
+  );
+}
+
+export const SEAL_MISMATCH_SAY =
+  "This sealed bid was computed for a different address, price or delivery time from the one on screen now. It is not sent, because a commitment can only be revealed by the address that sealed it and with the figures it was sealed for — anything else forfeits the deposit with no way to recover it. Seal the bid again from the wallet and the figures you mean to bid with.";
+
+export const DOWNLOAD_FAILED_SAY =
+  "The reveal file was not downloaded, so the transaction is still not offered. Your browser may have blocked it: allow downloads from this site, or try another browser, and download the file before committing. Nothing has been sent and nothing has been spent.";
+
+export const EXISTING_SEAL_SAY =
+  "This browser already holds a sealed bid for this tender from this wallet. If it was committed, that commitment is the live one and the file you downloaded for it is its recovery. Sealing again replaces this browser's copy with a new secret, which leaves the committed bid recoverable only from the file you already have — so download that file, or be sure the bid was never committed, before you seal again.";
+
+export const RECORD_UNREACHABLE_SAY =
+  "What your bid answered could not be sent to this workspace at all, so only the commitment on chain says the bid exists. The bid itself is unaffected and the deposit has been taken; this can be retried, and it sends no transaction.";
+
+/**
+ * The server's own instant, carried forward by however long the DEVICE says has passed since the
+ * server answered.
+ *
+ * The server's clock is the source and the device's is a stopwatch, the way `PublishToArc` treats
+ * chain time: a machine days behind would otherwise read an expired nomination as live. But a
+ * stopwatch has to be started when the server answered — the surface used to start it when the page
+ * mounted, which is EARLIER, so a bidder who read the terms for ten minutes before connecting a
+ * wallet ran a clock ten minutes fast and near a deadline read a live nomination as lapsed.
+ *
+ * `Math.max(0, …)` because a device clock set backwards mid-bid must not wind the server's instant
+ * back behind what the server said; the safe direction for an expiry is not-yet-expired.
+ */
+export function serverNow(
+  answer: { nowMs: number; answeredAt: number } | null,
+  clientNow: number,
+): Date {
+  if (answer === null) return new Date(clientNow);
+  return new Date(answer.nowMs + Math.max(0, clientNow - answer.answeredAt));
+}
+
+/**
  * The columns of a `listSigners` row this mapping reads, structurally, so a test can build one
  * without a database and without widening what this module imports.
  */
@@ -186,7 +256,6 @@ export function bidSignersFrom(rows: ReadonlyArray<SignerRowFacts>): BidSigner[]
     };
   });
 }
-
 
 /** Millionths, the scale `bidAuthority` scales its bands to, and the scale USDC itself uses. */
 const SCALE = 6;

@@ -149,12 +149,41 @@ export function loadBid(chainId: number, rfqId: number, bidder: string): SavedBi
   }
 }
 
+/**
+ * How long the object URL is kept alive after the click. Long enough that a browser which starts
+ * the transfer asynchronously has finished reading the blob, and short enough that the page does
+ * not hold it for the session.
+ */
+const REVOKE_AFTER_MS = 60_000;
+
+/**
+ * The file. It is the one recovery of a sealed bid that outlives this browser, and the gate in
+ * `lib/v2/bidCommit.ts` will not offer the transaction until this function has run — so what this
+ * function does when nothing lands on disk is the whole of that guarantee.
+ *
+ * TWO WAYS IT USED TO DO NOTHING AND SAY NOTHING. A detached anchor is ignored outright by some
+ * browsers, so the anchor is appended to the document before it is clicked and removed afterwards.
+ * And revoking the object URL on the next synchronous line can abort a transfer that had only just
+ * begun, so the revoke is deferred rather than dropped — a leaked blob url costs a few kilobytes
+ * until the tab closes, and the alternative costs a deposit.
+ *
+ * IT THROWS RATHER THAN SWALLOWING. A download that did not happen must not report that it did:
+ * `take()` on the bid surface keeps the gate shut when this throws. Nothing here catches anything.
+ *
+ * Shared with the reveal surface, so the file's name, shape and contents are unchanged.
+ */
 export function downloadBid(bid: SavedBid) {
   const blob = new Blob([JSON.stringify(bid, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = `sealedrfq-bid-${bid.rfqId}-${bid.bidder.slice(0, 8)}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
+  a.style.display = "none";
+  document.body.appendChild(a);
+  try {
+    a.click();
+  } finally {
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);
+  }
 }
