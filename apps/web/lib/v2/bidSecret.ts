@@ -31,9 +31,9 @@ import { recoverMessageAddress } from "viem";
  * guaranteed by the spec, so a re-derived salt is still checked against the on-chain commitment
  * before it is trusted.
  */
+// Both kinds derive; only who signs differs. If a kind that cannot derive ever exists, add it to
+// this type then, rather than carrying a field that is always true.
 export type SecretPlan = {
-  /** Whether a signature derives the salt. False for no kind today, but callers must ask. */
-  derive: boolean;
   /** Who signs: the bidding wallet itself, or a separate ordinary wallet. */
   signer: "bidder" | "separate";
   say: string;
@@ -42,13 +42,11 @@ export type SecretPlan = {
 export function secretPlanFor(kind: "eoa" | "contract"): SecretPlan {
   if (kind === "contract") {
     return {
-      derive: true,
       signer: "separate",
       say: "This bid is placed from a company Safe, whose own signature is assembled from its owners and is not the same twice. Sign the secret with an ordinary wallet you control instead; the Safe still commits, holds the seat and pays the deposit.",
     };
   }
   return {
-    derive: true,
     signer: "bidder",
     say: "Sign the secret with the bidding wallet itself; the same wallet can regenerate it later.",
   };

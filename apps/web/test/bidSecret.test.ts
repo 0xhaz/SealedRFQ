@@ -1,6 +1,6 @@
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { describe, expect, it } from "vitest";
-import { computeCommitment, saltFromSignature, saltMessage } from "../lib/bidStore";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { computeCommitment, loadBid, saltFromSignature, saltMessage } from "../lib/bidStore";
 import {
   bidForServer,
   buildSavedBid,
@@ -181,5 +181,27 @@ describe("bid secret", () => {
       secret: { salt: args.salt, derivedBy: null, saltSource: "random" },
     });
     expect(bid.commitHash).toBe(literal);
+  });
+});
+
+describe("loadBid on a record saved before derivedBy existed", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("loads with derivedBy null and saltSource random, so only the file is offered", () => {
+    const old = {
+      chainId: CHAIN,
+      rfqId: RFQ,
+      bidder: SAFE,
+      price: "2500000",
+      deliverySeconds: 604800,
+      proposalHash: `0x${"11".repeat(32)}`,
+      salt: `0x${"22".repeat(32)}`,
+      commitHash: `0x${"33".repeat(32)}`,
+      savedAt: 1,
+    };
+    vi.stubGlobal("localStorage", { getItem: () => JSON.stringify(old) });
+    const bid = loadBid(CHAIN, RFQ, SAFE);
+    expect(bid?.derivedBy).toBeNull();
+    expect(bid?.saltSource).toBe("random");
+    expect(bid?.salt).toBe(old.salt);
   });
 });
