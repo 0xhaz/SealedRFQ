@@ -1068,9 +1068,18 @@ export const GAS_ALREADY_SPENT_SAY =
  * What is left is the account it was sent from, the reveal window having closed, and the bid having
  * already been revealed — most likely by an earlier attempt from this page. All three are answered
  * by asking the chain again, which is the control this state offers.
+ *
+ * AND IT NO LONGER ASSERTS THAT THE WINDOW IS OPEN. The sentence used to end "and the reveal window
+ * is still running while this is read", which is FALSE in the most plausible instance of the very
+ * cause it lists two clauses earlier: `revealOffered` gates this surface on `facts.phase ===
+ * "Reveal"` read at render, so the window closing while the page is open is exactly how a reveal
+ * reverts for that reason, and the sentence then told the bidder the opposite of what had happened.
+ * The clause was residue of an instruction that moved to a sentence emitted only in the branch that
+ * offers the control it names; nothing needs it, and a sentence this surface prints over spent gas
+ * is the last place to carry a presupposition it cannot check.
  */
 export const REVEAL_REVERTED_SAY =
-  "The reveal transaction was mined and reverted, so the bid is still sealed and the gas is spent. The secret was not the problem: the figures sent recomputed to exactly the commitment this tender holds, which is the only reason they were offered at all. What the registry refuses over now is the account that sent it, the reveal window having closed, or this bid having already been revealed — by an earlier attempt from this page, most likely. Only what the registry holds now says which, and the reveal window is still running while this is read.";
+  "The reveal transaction was mined and reverted, so the bid is still sealed and the gas is spent. The secret was not the problem: the figures sent recomputed to exactly the commitment this tender holds, which is the only reason they were offered at all. What the registry refuses over now is the account that sent it, the reveal window having closed, or this bid having already been revealed — by an earlier attempt from this page, most likely. Only what the registry holds now says which.";
 export const REVERT_NOT_A_FILE_PROBLEM_SAY =
   "Another reveal file will not help while this one still opens the commitment, so none is asked for: the secret that was sent already matched this tender's commitment, and every other file either matches that same commitment or is refused by the same check. Read the chain again instead: what the registry holds now is the only thing that says which of the three reasons it refused over.";
 
