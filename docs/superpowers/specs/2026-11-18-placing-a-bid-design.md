@@ -104,16 +104,35 @@ So for the custody arrangement this project recommends, `saltFromSignature` is u
 downloaded file becomes the *only* recovery — which is precisely the loss sub-project 1 feared, now
 attached to the path it recommended.
 
-**Decision: the surface branches on `account_type`, and says which branch it is on.**
+**Decision: two recoveries, so neither is fatal alone.** The surface branches on `account_type`,
+which `app.org_live_wallet_kind` already returns for the acting organisation, so the branch costs a
+value already in hand.
 
-| Bidder | Salt | Recovery | What the surface says |
+| Bidder | Salt derived by | Second recovery | What the surface says |
 |---|---|---|---|
-| `eoa` | derived from the signature | re-derive, checked against the commitment; file as fallback | the wallet can regenerate this |
-| `contract` (Safe) | random (`randomSalt`) | **the file only** | this cannot be regenerated — keep the file |
+| `eoa` | the bidding wallet itself | the file | this wallet can regenerate the secret |
+| `contract` (Safe) | **an EOA the committing person controls** | the file | the person who signed can regenerate it; the file is the company's copy |
 
-`wallet_links.account_type` already distinguishes them and sub-project 4's
-`app.org_live_wallet_kind` already returns it for the acting organisation, so the branch costs one
-value that is already in hand.
+**The Safe is still the bidder; only the signer differs.** `saltMessage` names
+`(chainId, registry, rfqId, bidder)` with `bidder` = the Safe, which is what the commitment binds —
+nothing in the preimage says who produced the salt. So the message is signed with an ordinary
+wallet, whose ECDSA signature is deterministic and therefore regenerable, while the Safe remains the
+address that commits, holds the seat and pays the deposit. The non-determinism that defeats a Safe
+signature is sidestepped rather than fought.
+
+Record the deriving address in the saved bid and on the receipt, so the reveal surface can say
+*"this bid's secret was derived by 0xabc…; sign with that wallet, or use the file."* It is a public
+address and secret to nobody, and without it a reveal months later is a guessing game about which
+colleague signed. Keep it in the bidder's own record, not server-side: which **person** inside a
+supplier signed is not a fact the tender needs.
+
+**And the file is a gate, not a warning.** The commit transaction is not offered until the reveal
+file has actually been downloaded. Sub-project 4 refused an unlinked bidder rather than warning,
+because the loss was irrecoverable; losing a Safe's salt is irrecoverable in exactly the same way,
+and the same reasoning applies. A warning is something to click past.
+
+So the two recoveries cover each other's gap: the signature survives a lost laptop, the file
+survives staff turnover. Both are gone only if the company loses its people *and* its file.
 
 **Rejected: a server-derived salt.** Deriving it like the nullifier — HMAC over a server secret and
 the tender — would make the salt recoverable for everyone and is the obvious idea. It is refused
@@ -133,6 +152,17 @@ Each of these exists in the data layer with no surface asking for it.
 "belongs on the bid" and left its mechanics open. `generateTerms` in `lib/terms.ts` builds the
 terms and has no caller. Accepting them is a condition of bidding, not of reading.
 
+**The proposal document, uploaded at commit.** Settled: it goes into the existing encrypted,
+membership-gated `documents` store when the bid is committed, not at reveal. Sub-project 2's quality
+envelope already assumes exactly this — *"a bidder submits the proposal before `bidDeadline`, because
+its hash is bound into the commitment"* — and the two alternatives both cost more than they save.
+Hashing locally and uploading at reveal leaves the buyer unable to know the document existed when
+the bid was sealed, and turns a lost file into a compliant price with no proposal behind it.
+Encrypting it to the bidder's key removes the row-level-security caveat but needs a key-custody
+answer this project does not have, which is why sub-project 2 deferred it.
+The caveat travels with the decision, in spec 2's own words: the seal **stops the buyer's session
+through the application, not database access**, and no comment here will claim otherwise.
+
 **The pack version the bid answers.** `describeBinding` in `lib/v2/packBinding.ts` already returns
 `current`, `stale`, `absent`, `no-pack` or `unreadable` for a manifest root. A bid must carry the
 root it was priced against, and `acknowledgedOrdinal` (`packAccess.ts:190`) already records which
@@ -148,6 +178,27 @@ transaction rather than two.
 
 **The receipt.** Sub-project 1 specified it and nothing issues one: submission time, manifest root,
 bid commitment — something the bidder holds. It is also the natural place to put the salt file.
+
+## Who may commit
+
+**Settled: any member, until the company nominates a bid signer.** Nomination is opt-in, and binds
+once taken.
+
+The decisive fact is that `organization_signers` holds **zero rows**, so a hard requirement would
+block every organisation on day one — a control nobody has configured yet is a closed door, not a
+safeguard. So while no `bid` signer is nominated any member may commit; once one is, only a
+nominated signer whose amount band covers the bid price may. That is how delegated authority
+actually gets adopted: available before it is mandatory.
+
+It needs one migration. The scope CHECK is
+`approval_scope = ANY (ARRAY['award', 'payment'])` today, so `'bid'` is a third value and
+`organization_signers` gains its second consumer after sub-project 3's award sign-off.
+
+**The caveat is the same one award sign-off carries, and it is not smaller here.** The chain
+authorises by address: whoever operates the Safe can commit directly, and
+`organization_signers` is a record the application reads rather than a gate any contract checks.
+What this buys is an internal control over the application's own path and an audit trail of which
+nomination a commitment relied on — not a guarantee. The surface says so where it enforces it.
 
 ## Open bid mode needs none of this
 
@@ -170,16 +221,15 @@ salt file for a tender that never had a secret.
 
 ## Open questions
 
-1. **Does a Safe bidder get a warning, or a refusal?** Sub-project 4 refused an unlinked bidder
-   because the loss was irrecoverable. A Safe's salt is equally irrecoverable if the file is lost —
-   but refusing Safes would refuse the custody arrangement this project recommends, which cannot be
-   right. A warning seems forced; whether it is enough is a product decision.
-2. **Who at the company may commit?** `organization_signers` nominates wallets with an approval
-   scope and a band, and nothing consults it. A bid is a financial commitment, so it is the obvious
-   second consumer after award sign-off — and the same honest caveat applies: the chain authorises
-   by address, not by nomination.
-3. **Where does the proposal document live before the deadline?** Sub-project 1 built a
-   content-addressed store for *published pack* files and kept the private `documents` store
-   encrypted and membership-gated. A bidder's proposal is the second kind, and whether it is
-   uploaded at commit or merely hashed locally and uploaded at reveal changes what the buyer can
-   see and when. Sub-project 2's quality envelope assumes the former.
+None outstanding.
+
+*Resolved:*
+
+- **Whether a Safe bidder gets a warning or a refusal.** Neither: two recoveries, with the file
+  download as a gate on the commit and the salt derived by an ordinary wallet the committing person
+  controls. See *The salt*.
+- **Who at the company may commit.** Any member until a `bid` signer is nominated; then that
+  signer, within their band. See *Who may commit*.
+- **Where the proposal document lives before the deadline.** Uploaded at commit into the private
+  store, sealed by row-level security, with sub-project 2's caveat about what that seal does and
+  does not stop. See *What a bid carries beyond price*.
