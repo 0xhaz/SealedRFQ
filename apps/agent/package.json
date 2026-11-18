@@ -7,7 +7,7 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -w --preserveWatchOutput & node --watch dist/main.js",
     "start": "node dist/main.js",
-    "test": "vitest run --passWithNoTests",
+    "test": "pnpm --filter @sealedrfq/shared build && pnpm --filter @sealedrfq/concordium build && vitest run --passWithNoTests",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

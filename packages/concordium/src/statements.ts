@@ -119,6 +119,28 @@ export function describeStatement(policy: QualificationPolicy): string {
 }
 
 /**
+ * The exact bytes the nullifier's HMAC is fed, separate so the property that matters can be tested
+ * with values the typed kind would never permit.
+ *
+ * Each variable-length field that is followed by another is length-prefixed, so no way of moving
+ * characters across a field boundary yields the same bytes: `tender:1` + `2...` cannot collide with
+ * `tender:12` + `...`, and a kind cannot absorb the front of a tender or a subject. The subject is
+ * last, so it needs no prefix. The kind keeps two namespaces apart; it is not written anywhere
+ * beside the nullifier, so nothing on-chain records which kind produced a given value.
+ */
+export function nullifierPreimage(
+  subjectKind: string,
+  tenderId: number | string,
+  subject: string,
+): Buffer {
+  const tender = `${tenderId}`;
+  return Buffer.from(
+    `${subjectKind.length}:${subjectKind}${tender.length}:${tender}${subject}`,
+    "utf8",
+  );
+}
+
+/**
  * The nullifier: what stops one entity bidding twice from two wallets.
  *
  * `ConcordiumQualifier` records one nullifier per tender and refuses a second wallet claiming the
@@ -139,8 +161,17 @@ export function describeStatement(policy: QualificationPolicy): string {
  * count is resistant to casual duplication, not to a deliberate sybil.
  */
 export async function deriveNullifier(input: {
-  /** The credential identifier the proof spoke for, as returned by verification. */
+  /** What `subject` identifies: the value the proof spoke for, or the organisation it was resolved to. */
   subject: string;
+  /**
+   * Which kind of thing `subject` is. Part of the preimage, so a credential identifier and an
+   * organisation id that happen to be the same string still get different nullifiers, and a value of
+   * one kind cannot be presented as the other. (The kind is not stored beside the nullifier, so a
+   * reader of the chain cannot tell which kind produced a given value.) Required, with no default: a caller that could
+   * omit it would get one, and a default is how two namespaces merge by accident. Exactly two kinds;
+   * a verified company registration number would be a third, added deliberately and not before.
+   */
+  subjectKind: "credential" | "organisation";
   tenderId: number | string;
   /** At least 32 bytes. Not derivable from anything public. */
   secret: Uint8Array;
@@ -151,10 +182,6 @@ export async function deriveNullifier(input: {
   if (!input.subject) throw new Error("a nullifier needs a subject");
   const { createHmac } = await import("node:crypto");
   const mac = createHmac("sha256", Buffer.from(input.secret));
-  // Length-prefixed so `tender:1` + `2...` cannot collide with `tender:12` + `...`.
-  mac.update(`${input.tenderId}`.length.toString());
-  mac.update(":");
-  mac.update(`${input.tenderId}`);
-  mac.update(input.subject);
+  mac.update(nullifierPreimage(input.subjectKind, input.tenderId, input.subject));
   return `0x${mac.digest("hex")}`;
 }

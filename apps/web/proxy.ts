@@ -9,11 +9,21 @@ import { type NextFetchEvent, type NextRequest, NextResponse } from "next/server
  * is public because Clerk calls it unauthenticated and proves itself by signature.
  *
  * The verification surfaces are public because that is the project's central claim: anyone can
- * re-check a decision against the chain. `/audit` re-hashes a published memo, `/qualify` proves a
- * wallet's own attributes, and `/api/concordium` reads a badge off a public chain — none of them
- * touch organization-scoped data, and `docs/verifying-a-decision.md` sends anonymous readers
- * straight to `/audit/{id}`. Requiring an account to check a decision would be the end of the
- * claim, not a tightening of it.
+ * re-check a decision against the chain. `/audit` re-hashes a published memo, `/qualify` states the
+ * qualification policy and its limits, and `/api/concordium` reads a badge off a public chain, and
+ * `docs/verifying-a-decision.md` sends anonymous readers straight to `/audit/{id}`. Requiring an
+ * account to check a decision would be the end of the claim, not a tightening of it.
+ *
+ * `/qualify` AND `/api/concordium` STAY LISTED ALTHOUGH PROVING NOW NEEDS A SESSION, which is the
+ * same arrangement as the download route below and for the same reason. A qualification is recorded
+ * against the *organisation*, so the organisation must come from the verified session — otherwise a
+ * competitor could claim another company's one seat on a tender against an address they control.
+ * But `auth.protect()` here would redirect a stranger who followed a public notice to a sign-in
+ * page, dropping the page that carries the policy's disclosures; and it would answer an API call
+ * with a redirect to HTML. So the matcher leaves both reachable and each surface refuses in its own
+ * words: the page shows the next step in place of the button, the routes refuse with a reason
+ * naming sign-in or registration. The page is public to *read*; the act is what is gated, and the
+ * gate lives where it can explain itself.
  *
  * The tender's *notice* is public, and after migration 0031 that is all of `/tender` that is: the
  * supplier participation design decides "A public notice, a gated pack", so the request's own facts,

@@ -71,6 +71,12 @@ export type QualifyInput = {
    * a caller that could pick the nullifier could dodge the one-principal rule with a fresh one.
    */
   subject: string;
+  /**
+   * What `subject` is: a credential identifier or an organisation id. Passed through to the
+   * nullifier, never chosen here: the decision belongs to whoever resolved the subject. Like the
+   * subject, it is not the caller's to use to steer the nullifier, and it has no default.
+   */
+  subjectKind: "credential" | "organisation";
   bidder: Hex;
   tenderId: bigint | number;
   /**
@@ -165,6 +171,7 @@ export async function qualify(input: QualifyInput, deps: QualifierDeps): Promise
   // The agent derives the nullifier from a secret it alone holds; the caller never supplies one.
   const nullifier = await deriveNullifier({
     subject: input.subject,
+    subjectKind: input.subjectKind,
     tenderId: tenderId.toString(),
     secret: deps.nullifierSecret,
   });

@@ -35,6 +35,7 @@ export class QualifierService {
 
   qualify(input: {
     subject: string;
+    subjectKind: "credential" | "organisation";
     bidder: Hex;
     tenderId: number | bigint;
     synthetic: boolean;

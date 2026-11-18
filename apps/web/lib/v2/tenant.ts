@@ -49,6 +49,51 @@ export const sessionTenant = cache(async (): Promise<Tenant | null> => {
 });
 
 /**
+ * The same tenant, for a surface that is PUBLIC and gates an act rather than a page.
+ *
+ * Two differences from `sessionTenant`, and each exists for a surface that must still answer when
+ * there is nobody there.
+ *
+ * IT SAYS WHICH KIND OF NOTHING. `sessionTenant` returns null for two unrelated facts — no session
+ * at all, and a session with no active organization — and the next step differs: sign in, or
+ * register a company. Telling somebody who is already signed in to sign in is a dead end, so
+ * `signedIn` is reported alongside. `auth()` is consulted for that one bit only, and only when the
+ * tenant did not resolve; which organization is active still comes from `sessionTenant` and
+ * nowhere else.
+ *
+ * IT NEVER THROWS, for the reason the pack download route's `resolveSession` does not: `proxy.ts`'s
+ * keyless branch serves every public route without running `clerkMiddleware`, on the promise that
+ * "a clone with no Clerk keys still serves everything that does not need an account", and Clerk's
+ * `auth()` raises when it cannot tell that `clerkMiddleware` ran. Unwrapped, that promise becomes a
+ * 500 on exactly the pages it is most about.
+ *
+ * AND IT SAYS SO, rather than calling that caller signed out. The read also upserts the user and
+ * the organization, so a Postgres outage lands in the same `catch` as a missing middleware — and
+ * "sign in" is then the wrong diagnosis twice over: the person is signed in and can do nothing
+ * about it, and whoever is on call sees a surface reporting an authentication problem it does not
+ * have. `readable: false` is a third state for that, and it still grants nothing: there is no
+ * tenant, so every caller refuses, which is the same failing closed as before.
+ */
+export type SessionRead = {
+  tenant: Tenant | null;
+  /** Whether Clerk says somebody is here. False whenever the read failed, since nothing is known. */
+  signedIn: boolean;
+  /** False only when the read itself failed. A refusal, not an answer about the caller. */
+  readable: boolean;
+};
+
+export async function optionalTenant(): Promise<SessionRead> {
+  try {
+    const tenant = await sessionTenant();
+    if (tenant) return { tenant, signedIn: true, readable: true };
+    return { tenant: null, signedIn: Boolean((await auth()).userId), readable: true };
+  } catch (e) {
+    console.error("the session could not be read; refusing without blaming the caller", e);
+    return { tenant: null, signedIn: false, readable: false };
+  }
+}
+
+/**
  * Resolve the tenant for the URL's organization, or redirect.
  *
  * A segment that differs from the session's is sent to the session's own inbox without being looked

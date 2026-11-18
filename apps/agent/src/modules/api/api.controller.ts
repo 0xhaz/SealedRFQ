@@ -27,6 +27,7 @@ import { EvaluatorService } from "../evaluator/evaluator.service.js";
 import { IndexerService } from "../indexer/indexer.service.js";
 import { QualifierService } from "../qualifier/qualifier.service.js";
 import { DirectoryService } from "../reputation/directory.service.js";
+import { qualifyBody } from "../qualifier/qualify-body.js";
 import { ReputationService } from "../reputation/reputation.service.js";
 import { StatsService } from "../reputation/stats.service.js";
 import { X402Middleware } from "../x402/x402.middleware.js";
@@ -415,29 +416,10 @@ export class ApiController {
    */
   @Post("qualifications")
   @UseGuards(TokenGuard)
-  async qualify(
-    @Body() body: {
-      subject?: string;
-      bidder?: string;
-      tenderId?: number | string;
-      synthetic?: boolean;
-    },
-  ) {
-    if (!body?.subject || !body.bidder || body.tenderId === undefined) {
-      throw new BadRequestException("subject, bidder and tenderId are required");
-    }
-    if (typeof body.synthetic !== "boolean") {
-      throw new BadRequestException("synthetic must be stated as true or false");
-    }
-    if (!/^0x[0-9a-fA-F]{40}$/.test(body.bidder)) {
-      throw new BadRequestException("bidder must be an address");
-    }
-    const result = await this.qualifier.qualify({
-      subject: body.subject,
-      bidder: body.bidder as `0x${string}`,
-      tenderId: BigInt(body.tenderId),
-      synthetic: body.synthetic,
-    });
+  async qualify(@Body() body: unknown) {
+    const parsed = qualifyBody(body);
+    if (!parsed.ok) throw new BadRequestException(parsed.message);
+    const result = await this.qualifier.qualify(parsed.args);
     const json = JSON.parse(
       JSON.stringify(result, (_k, v) => (typeof v === "bigint" ? v.toString() : v)),
     );

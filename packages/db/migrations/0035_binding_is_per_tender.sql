@@ -1,0 +1,164 @@
+-- The credential-to-organisation binding is per tender, not global.
+--
+-- 0034 made `credential_digest` the whole primary key, so one credential bound to one organisation
+-- for all time. That was wrong in both directions, and it is worth being precise about why, because
+-- the correction looks like a weakening and is not.
+--
+-- TOO STRICT. A person who changes employer is not committing fraud. Under 0034's key they could
+-- never qualify for the new company at all, and there is no surface that could release the old
+-- binding — deliberately, since an UPDATE path is the hole the table exists to close. So the one
+-- state the schema made unreachable was an ordinary career move, and the only remedy was a
+-- migration-role act performed by hand.
+--
+-- TOO WEAK, AND THIS IS THE HALF THAT MATTERS. Sub-project 1's spec already records that one
+-- Concordium identity can back several credentials, each with its own identifier, so a determined
+-- supplier can obtain two and bid twice. A global binding therefore binds only the honest, while
+-- reading — to anyone who met the table before the spec — as though it were a cryptographic
+-- guarantee that one human takes one seat. It is not, and that spec is explicit that the
+-- same-person-behind-two-companies case is a DISCLOSURE OBLIGATION rather than a cryptographic
+-- property. A schema that overclaims is worse than one that claims less, because the overclaim is
+-- what somebody later relies on.
+--
+-- WHAT IS ACTUALLY WORTH PREVENTING is two seats on ONE tender through two companies: the same
+-- credential, presented twice on the same competition, under two organisations' names. That is the
+-- rule this file makes the key, and it mirrors the nullifier's own scoping — `claimedBy` on
+-- `ConcordiumQualifier` is `mapping(uint256 tenderId => mapping(bytes32 nullifier => address))`,
+-- per tender by design, and this table should not be broader than the thing it protects.
+--
+-- A NEW FILE AND NOT AN EDIT TO 0034, which has already run. Append-only is a rule precisely so
+-- that it is not re-argued every time there is a good reason; 0034 stands as written, including its
+-- reasoning, and a reader who finds the two files in order sees the correction rather than a
+-- rewritten history.
+
+-- NOT NULL WITH NO DEFAULT AND NO BACKFILL, which deserves a sentence because it is the one
+-- statement here that can fail.
+--
+-- There is no value to backfill with. A binding whose tender is unknown is not a binding: it could
+-- not be matched against a future proof, and defaulting it to some sentinel tender would silently
+-- declare that every existing binding belonged to that competition. So if this table holds rows,
+-- this statement fails — and failing loudly is the correct outcome, because the right repair is a
+-- decision about those specific rows and not something a migration can guess. Under
+-- `scripts/migrate.sh` the failure is contained: each file runs in one transaction with its ledger
+-- row, so a failure here leaves the schema untouched and the migration unrecorded.
+--
+-- As it happens there is nothing to lose today. `qualification_subjects` has never existed outside
+-- this branch and a test database: 0034 landed on this branch, and its accessor has no caller yet —
+-- the Concordium verify route gains one in a later task — so the table is empty everywhere it
+-- exists, and there is nothing anywhere that a backfill would matter to.
+--
+-- ### SO BE EXPLICIT: THIS FILE CANNOT APPLY OVER A POPULATED 0034, added as a comment after the
+-- fact. Only comments in this file have been edited; not one statement has, and it still applies
+-- exactly as it did. (The append-only rule is about statements — `0028_request_description.sql`
+-- carries a comment-only edit on the same footing, and 0034 carries one pointing at this file.)
+--
+-- Run against a `qualification_subjects` holding even one row, the ALTER TABLE below fails on
+-- `NOT NULL` with no default, the whole file rolls back with its ledger row, and the migration is
+-- not recorded. That is the designed outcome and not a defect: see the paragraphs above for why
+-- there is no value a backfill could honestly use. What was missing was saying so where somebody
+-- meeting the failure would read it, rather than leaving them to infer it from a constraint error.
+--
+-- IF YOU ARE THE PERSON WHO MET IT, the repair is a decision about those specific rows and the
+-- decision is per row, so it is migration-role work done by hand and before this file is run again:
+--
+--   1. Read them: `SELECT credential_digest, organization_id, bound_at FROM
+--      qualification_subjects;` — as the migration role, since the application role has no policy
+--      that shows another organisation's row. Expect a handful; the table is written once per
+--      company per tender.
+--   2. For each, establish which tender it was bound on. The row does not say — that is the whole
+--      point of this migration — so the evidence is outside it: `claimedBy[tenderId][nullifier]`
+--      on `ConcordiumQualifier` for that organisation's nullifier, or the application log line from
+--      the verify route that recorded it. A row whose tender cannot be established is not a binding
+--      and should be deleted rather than guessed at: a wrong tender silently gives one credential a
+--      second company's seat on a live competition, which is the exact fraud this table refuses,
+--      and there is no UPDATE path to correct it with afterwards.
+--   3. Then either run this file with the column added as nullable, backfilled per row, and set
+--      NOT NULL — as its own new migration, not an edit to this one — or, if the rows are
+--      reconstructible by re-proving, `DELETE FROM qualification_subjects;` and run this file as
+--      written. Deleting is the safer of the two whenever the suppliers involved can prove again:
+--      a seat re-taken honestly costs a presentation, and a seat filed under the wrong tender
+--      cannot be taken back at all.
+--
+-- DO NOT reach for `DEFAULT <sentinel>` to get past the failure. That is the hazard the next
+-- paragraph is about, and against a key it is worse than it looks.
+--
+-- AND SO NOT THE `DEFAULT <value>` THEN `DROP DEFAULT` DANCE, which has in-repo precedent (0028)
+-- and is the wrong move here. `scripts/migrate.sh` explains the hazard against 0028 itself: a
+-- failure between the two statements "leaves a column that silently accepts a blank scope — the
+-- exact thing the file exists to forbid". The equivalent here would be a column that silently
+-- accepts a sentinel tender, which is the same shape of defect against a key. There is no row to
+-- carry over, so there is no reason to take that risk.
+--
+-- A Solidity uint256, so `numeric` and not `bigint`, copying `chain_tenders.rfq_id` (0018) and its
+-- reason: "an id above 2^63 stored in a bigint either errors or points at a different tender". An
+-- id that points at a different tender is exactly the failure this column must not have, since the
+-- tender is half of the key that decides whether a seat is taken.
+--
+-- `<= 2^256 - 1` is this file's addition rather than 0018's, and IT IS NOT MERELY A CEILING ON
+-- OVERSIZED IDS — DO NOT REMOVE IT AS REDUNDANT. Postgres `numeric` has a `NaN` value, and `NaN`
+-- satisfies the other two terms: `'NaN'::numeric >= 0` is true and `trunc('NaN') = 'NaN'` is true.
+-- So this third term is the only one that refuses `NaN`, and `NaN` is not a tender id at all — it
+-- would sit in a key, compare equal to no sane value, and name no competition. The ceiling itself is
+-- the other half of calling the column a uint256: a value above it cannot be a tender id on any
+-- chain.
+--
+-- 0018 bounds `rfq_id` below only, so that column — the one its own comment calls "what the evidence
+-- page trusts" — still accepts `NaN`. Noted and not corrected here, for the same append-only reason
+-- as above; it is a follow-up of its own.
+--
+-- A DIVERGENCE WORTH RECORDING WHILE SOMEBODY IS LOOKING AT IT: `chain_tenders.tender_id` — the same
+-- on-chain identifier, in the table that records a published tender — is `bigint`, which is narrower
+-- than the uint256 it holds. That column is read by the evidence page, and widening it is a
+-- migration whose whole subject it is, with its own proof that no reader of it breaks. Written down
+-- here so the next person finds the reasoning rather than the gap.
+ALTER TABLE qualification_subjects
+  ADD COLUMN tender_id numeric NOT NULL
+    CONSTRAINT qualification_subjects_tender_is_uint256
+      CHECK (tender_id >= 0 AND tender_id = trunc(tender_id) AND tender_id <= 2::numeric ^ 256 - 1);
+
+-- WHY THE KEY IS COMPOSITE, which is the sentence to read before touching it. Both columns are in
+-- it so that a person may change employer BETWEEN tenders while two companies are still refused one
+-- seat ON a single tender:
+--
+--   same credential, same tender, two organisations   → the second collides. The fraud.
+--   same credential, two tenders, two organisations   → both succeed. The career move.
+--   same credential, same tender, same organisation   → already bound here, and not an error: a
+--                                                       company may qualify a second wallet.
+--
+-- DO NOT TIDY THIS BACK TO `PRIMARY KEY (credential_digest)`. A single-column key looks simpler and
+-- is the previous version of this table; what it actually does is make an ordinary job change
+-- unrepresentable for ever, with no surface able to release it, while adding no protection against
+-- the fraud above — see this file's header, and 0034 for the key it replaces.
+--
+-- `credential_digest` stays leftmost so that the index still serves a lookup by digest alone, which
+-- is what a future "has this credential been seen at all?" question would ask. Nothing asks it
+-- today, and no separate index is added for the tender: every read this table serves names both
+-- halves, because a proof arrives for one tender.
+ALTER TABLE qualification_subjects DROP CONSTRAINT qualification_subjects_pkey;
+ALTER TABLE qualification_subjects
+  ADD CONSTRAINT qualification_subjects_pkey PRIMARY KEY (credential_digest, tender_id);
+
+-- The new column needs its own grant, and this is the mirror image of the note in 0029.
+--
+-- There, a *relation-level* grant covered every column of the relation including ones a later
+-- migration added, which is why no grant was needed for a new column. Here 0034 granted
+-- COLUMN-level privileges, which do not extend to a column that did not exist when they were made —
+-- so `tender_id` is unreadable and uninsertable by the application role until this line runs. That
+-- is the property the column-list rule is for, and it only works if each migration remembers to use
+-- it.
+GRANT SELECT (tender_id), INSERT (tender_id) ON qualification_subjects TO sealedrfq_app;
+
+-- No policy changes, which is a decision and not an omission.
+--
+-- Both of 0034's policies are `organization_id = app.active_org()`, and that term is exactly as true
+-- of the wider key as it was of the narrower one: what makes `organization_id` trustworthy is that
+-- the session cannot write another organisation's name, and the tender does not enter into it. A new
+-- policy could not help in any case — permissive policies OR together, so an added policy can only
+-- widen what the table accepts, never narrow it.
+--
+-- AND NO FOREIGN KEY ON `tender_id`, deliberately. The tender is an on-chain object; the only local
+-- record of one is `chain_tenders`, which is per workspace request, organisation-scoped and under
+-- row-level security. A reference to it would make a supplier's qualification depend on a row in the
+-- buyer's workspace being visible to the supplier, which it is not — and would refuse a qualification
+-- for a tender this workspace never published, which is a legitimate state: a supplier may qualify
+-- against any tender on chain. The column is the chain's identifier, carried, and nothing here
+-- claims the tender exists.

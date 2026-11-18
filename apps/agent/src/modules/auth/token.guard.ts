@@ -8,8 +8,21 @@
  * is not a path to the escrow — but choosing *when* a buyer's award lands is not theirs to choose.
  *
  * These endpoints are therefore disabled unless a token is configured, rather than open unless one
- * is. Nothing in this repository calls them — the web app only asks for evaluations — so failing
- * closed costs nothing and forgetting to set the token cannot quietly leave them exposed.
+ * is: failing closed means forgetting to set the token cannot quietly leave them exposed.
+ *
+ * `POST /qualifications` IS BEHIND THIS GATE TOO, AND IT IS THE ONE THE WEB APP CALLS. This comment
+ * used to say nothing in the repository called these endpoints, which was true when only award and
+ * reindex were gated and is not true now: `recordQualification` in `apps/web/lib/agent.ts` posts to
+ * `/qualifications` with `AGENT_API_TOKEN`, so the web app's whole qualification flow stops the day
+ * the token is unset — the endpoint answers 503 and the app reports it as "the agent has this
+ * endpoint disabled". Worth knowing before treating a 503 here as harmless.
+ *
+ * AND WORTH KNOWING WHAT THE TOKEN IS BEING ASKED TO STAND IN FOR. On `/qualifications` the body
+ * names both `subject` and `subjectKind` and the agent takes the caller's word for both; the token
+ * is the only thing between a caller and a nullifier of their choosing. That is why
+ * `qualify-body.ts` closes the `"credential"` namespace unless an environment variable reopens it:
+ * one bearer token should not also be the only thing standing in front of a seat space nothing in
+ * production writes.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import {

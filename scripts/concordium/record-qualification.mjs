@@ -122,7 +122,7 @@ const secret = /^(0x)?[0-9a-fA-F]{64,}$/.test(SECRET)
 
 try {
   const result = await qualify(
-    { subject, bidder, tenderId: BigInt(tender), synthetic: true },
+    { subject, subjectKind: "credential", bidder, tenderId: BigInt(tender), synthetic: true },
     {
       fetchProof: () => fetchFinalityProof(ccd),
       nullifierSecret: secret,
