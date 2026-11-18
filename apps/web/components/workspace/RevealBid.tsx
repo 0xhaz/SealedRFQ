@@ -6,29 +6,35 @@ import { describeTxError } from "@/lib/txError";
 import {
   type CommitmentRead,
   DROP_FILE_SAY,
+  type HeldAttempt,
+  NO_LEDGERS,
   REVEAL_SURFACE_SAY,
   type RevealAttempt,
   type RevealLedger,
+  type RevealLedgers,
   type RevealSecret,
   attemptForSubject,
   emptyLedger,
-  latestHash,
+  heldFor,
   ledgerFor,
   mayRederive,
   noteConfirmed,
   noteReverted,
   noteSent,
+  noteSettled,
   noteUnaccounted,
   mayRevealFrom,
   readRevealFile,
   recordForSubject,
   rederive,
   revealFigures,
+  revealHash,
   revealPanel,
   revealPlan,
   revealSubject,
   revealTarget,
   settleAttempt,
+  storeLedger,
   walletBusy,
 } from "@/lib/v2/bidReveal";
 import { RFQRegistryAbi } from "@sealedrfq/shared";
@@ -109,15 +115,22 @@ export function RevealBid({
   const [file, setFile] = useState<RevealSecret | null>(null);
   /** What `getBid` answered, or `{ ok: false }` when it would not answer at all. */
   const [chainBid, setChainBid] = useState<CommitmentRead | null>(null);
-  /** The current activity. One value, so no two booleans can disagree. */
-  const [heldAttempt, setAttempt] = useState<RevealAttempt>({ phase: "none" });
   /**
-   * The durable facts about reveal transactions for this bid: every hash the wallet returned, which
-   * of them went unaccounted for, which reverted, and which landed. Append-only and keyed to the
-   * subject, because `attempt` is replaced wholesale and a fact established by the activity it
-   * replaces must not go with it.
+   * The current activity, and the bid it was started for. One value, so no two booleans can
+   * disagree, and the subject travels with it: a prompt open for one bid is not an open prompt for
+   * another, and the previous version read "no ledger yet" as "another bid" — which discarded the
+   * whole activity until the first hash came back, with `busy` false while the first wallet prompt
+   * was open.
    */
-  const [ledger, setLedger] = useState<RevealLedger | null>(null);
+  const [held, setHeld] = useState<HeldAttempt | null>(null);
+  /**
+   * The durable facts about reveal transactions, ONE LEDGER PER BID: every hash the wallet
+   * returned, which of them went unaccounted for, which reverted, and which landed. Append-only,
+   * because `attempt` is replaced wholesale and a fact established by the activity it replaces must
+   * not go with it — and per subject, because one slot meant a send for a second bid overwrote the
+   * first bid's facts and the panel then said nothing had been spent on it over a reverted hash.
+   */
+  const [ledgers, setLedgers] = useState<RevealLedgers>(NO_LEDGERS);
 
   const subjectOf = revealSubject({ ownRecord, file }, address ?? null);
   const subject = subjectOf.subject;
@@ -129,8 +142,16 @@ export function RevealBid({
    * fact about an owner's, so both are keyed to the subject rather than carried across a change of
    * it — which is the same class of mistake as dropping a fact across a change of activity.
    */
-  const bidLedger = ledgerFor(ledger, subject);
-  const attempt = attemptForSubject(heldAttempt, ledger, subject);
+  const bidLedger = ledgerFor(ledgers, subject);
+  const attempt = attemptForSubject(held, subject);
+  /**
+   * An activity is recorded against the bid it was started FOR, which is the subject of the render
+   * that started it. A bidder who switches wallets mid-prompt does not make the open prompt belong
+   * to the bid they switched to.
+   */
+  const setAttempt = (next: RevealAttempt) => setHeld(heldFor(subject, next));
+  /** And facts go in beside what is known about every other bid, never over it. */
+  const noteLedger = (ledger: RevealLedger) => setLedgers((all) => storeLedger(all, ledger));
 
   // Keyed on the connected address and on the file, never on the subject those two produce. The
   // derivation is dropped with either, because it belongs to the record that was current then.
@@ -215,7 +236,12 @@ export function RevealBid({
 
   /** The chain, re-asked, and what that answer settles about a hash whose receipt went unread. */
   async function recheck() {
-    setAttempt(settleAttempt(attempt, await look()));
+    const settled = settleAttempt(attempt, await look());
+    // AND THE ANSWER IS RECORDED, not only displayed. A re-read that discovers the bid landed is
+    // the strongest fact this page can hold, and holding it only in the activity put it in the half
+    // that is explicitly not durable — the next change of activity dropped it.
+    if (bidLedger !== null) noteLedger(noteSettled(bidLedger, settled));
+    setAttempt(settled);
   }
 
   async function reveal() {
@@ -270,7 +296,7 @@ export function RevealBid({
     // during the wait no hash was on screen at all. The ledger is append-only, so it cannot be
     // dropped by the next activity either.
     const sentLedger = noteSent(bidLedger ?? emptyLedger(sending.bidder), txHash);
-    setLedger(sentLedger);
+    noteLedger(sentLedger);
     let status: "success" | "reverted";
     try {
       status = (await waitForTransactionReceipt(config, { hash: txHash, chainId: chainId as never }))
@@ -279,19 +305,19 @@ export function RevealBid({
       // A hash exists and its fate is not known. Both facts are recorded, separately, because they
       // are two facts: the second is the one the warning is about.
       console.error("the reveal's receipt could not be read", e);
-      setLedger(noteUnaccounted(sentLedger, txHash));
+      noteLedger(noteUnaccounted(sentLedger, txHash));
       setAttempt({ phase: "unconfirmed", tx: txHash });
       return;
     }
     if (status === "success") {
-      setLedger(noteConfirmed(sentLedger, txHash));
+      noteLedger(noteConfirmed(sentLedger, txHash));
       setAttempt({ phase: "confirmed", tx: txHash });
       void look();
       return;
     }
     // A revert spends gas and leaves the bid sealed. Both are recorded, so the next activity cannot
     // print "nothing was spent" over them.
-    setLedger(noteReverted(sentLedger, txHash));
+    noteLedger(noteReverted(sentLedger, txHash));
     setAttempt({ phase: "reverted", tx: txHash });
   }
 
@@ -346,7 +372,9 @@ export function RevealBid({
     setAttempt({ phase: "none" });
   }
 
-  const tx = latestHash(bidLedger);
+  // THE SAME HASH THE PANEL'S `shows` IS COMPUTED FROM, so a sentence saying "the hash is above"
+  // cannot be printed over a row this file decided not to render.
+  const tx = revealHash(attempt, bidLedger);
 
   return (
     <div className="panel">

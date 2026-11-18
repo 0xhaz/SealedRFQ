@@ -255,7 +255,7 @@ export function revealPlan(input: {
 }
 
 export const DERIVER_NOT_CONNECTED_SAY =
-  "The secret for this bid was derived from the signature of the address shown above, and only that address can produce it again. The wallet connected now would sign the same message into a different secret, which would not open the commitment, so no signature is offered. Connect that address, or upload the reveal file.";
+  "The secret for this bid was derived from the signature of the address shown above, and only that address can produce it again. The wallet connected now would sign the same message into a different secret, which would not open the commitment, so no signature is offered. Two recoveries are left: that address signing from its own wallet, or the file — upload the reveal file this application made you download when the bid was sealed.";
 
 /**
  * Whether this connected wallet may be asked to re-derive the secret, and which address must.
@@ -351,9 +351,9 @@ export async function rederive(args: {
 }
 
 export const CONNECT_TO_REVEAL_SAY =
-  "Connect the wallet that committed this bid. The registry recomputes the commitment over the account that sends the reveal, so the reveal can only come from the address that sealed it.";
+  "This page holds no verdict on whether the account connected now may send this reveal, so it is not offered. The registry recomputes the commitment over the account that sends the reveal, so it can only come from the address that sealed the bid, and which wallet is connected is something your wallet decides rather than this panel.";
 export const NOT_THE_BIDDER_SAY =
-  "The wallet connected now is not the address this bid was committed from, so the reveal is not offered. The registry recomputes the commitment over whichever account sends it, so a reveal sent from here would revert with a commitment mismatch, cost the gas and leave the bid unrevealed. Connect the bidding address shown above — for a bid placed by a company Safe, that is the Safe itself and not an owner's own wallet.";
+  "The wallet connected now is not the address this bid was committed from, so the reveal is not offered. The registry recomputes the commitment over whichever account sends it, so a reveal sent from here would revert with a commitment mismatch, cost the gas and leave the bid unrevealed. The reveal has to be sent from the bidding address shown above, and which account is active is something your own wallet decides — for a bid placed by a company Safe, that is the Safe itself and not an owner's own wallet.";
 
 export type SenderVerdict = { may: true; bidder: Hex } | { may: false; say: string };
 
@@ -692,6 +692,14 @@ export type RevealAttempt =
  * not a fact about an owner's, and carrying it across a change of subject is the same class of
  * mistake in the other direction.
  *
+ * AND STORED PER BID, WHICH IS WHERE MONOTONICITY NEARLY FAILED. Keying is necessary and not
+ * sufficient: while one ledger was held in one slot, a write for a second bid REPLACED the first
+ * bid's facts, and returning to the first bid printed "nothing has been spent on it" over spent gas
+ * and a reverted hash. Append-only writes prevent a fact being dropped BY A WRITE and say nothing
+ * about the store the writes go into, so the store is `RevealLedgers` — one ledger per subject —
+ * and the property over it is that storing facts for one bid cannot reduce what is known about
+ * another. The keying then refuses to SHOW another bid's facts without destroying them.
+ *
  * WHAT EACH FACT ANSWERS, and nothing else does:
  *   `sent`        does a transaction exist at all? ("nothing was revealed" is false if one does)
  *   `unaccounted` is a fate unknown? (NOT the same question as "does a transaction exist")
@@ -716,28 +724,64 @@ export function emptyLedger(subject: Hex): RevealLedger {
 }
 
 /**
+ * THE FACTS FOR EVERY BID THIS PAGE HAS SENT FOR, which is what a single slot could not be.
+ *
+ * One entry per subject, and a subject appears at most once. A bidder who opens a second bid in the
+ * same tender — a Safe's beside an owner's — makes the page hold two sets of facts at once, and the
+ * first set is not evidence about the second nor rubbish to be overwritten by it.
+ */
+export type RevealLedgers = ReadonlyArray<RevealLedger>;
+
+/** No transaction has been sent for any bid from this page yet. */
+export const NO_LEDGERS: RevealLedgers = [];
+
+/**
  * The ledger for THIS bid, or a fresh one. A ledger for another subject is not evidence about this
  * one, and silently reusing it is how a Safe's pending reveal would appear on an owner's panel.
  */
-export function ledgerFor(held: RevealLedger | null, subject: Hex | null): RevealLedger | null {
+export function ledgerFor(held: RevealLedgers, subject: Hex | null): RevealLedger | null {
   if (subject === null) return null;
-  if (held === null || !same(held.subject, subject)) return emptyLedger(subject);
-  return held;
+  return held.find((ledger) => same(ledger.subject, subject)) ?? emptyLedger(subject);
 }
 
 /**
- * The current activity, for THIS bid. A wallet prompt open for one bid is not an open prompt for
- * another, and an outcome recorded for one is not this one's — the ledger holds the outcomes, so
- * what resets here is only the activity.
+ * Facts for one bid, stored BESIDE what is known about every other rather than over it.
+ *
+ * The one write the store has, so the property that storing cannot reduce what is known about
+ * another bid is a property of one function rather than of each call site that happened to spread
+ * correctly.
  */
-export function attemptForSubject(
-  attempt: RevealAttempt,
-  held: RevealLedger | null,
-  subject: Hex | null,
-): RevealAttempt {
-  if (subject === null) return { phase: "none" };
-  if (held === null || !same(held.subject, subject)) return { phase: "none" };
-  return attempt;
+export function storeLedger(held: RevealLedgers, ledger: RevealLedger): RevealLedgers {
+  return [...held.filter((other) => !same(other.subject, ledger.subject)), ledger];
+}
+
+/**
+ * THE CURRENT ACTIVITY, AND THE BID IT WAS STARTED FOR, held together.
+ *
+ * A wallet prompt open for one bid is not an open prompt for another, so the activity is keyed to a
+ * subject like the facts are. What it is keyed to is the subject the activity itself was STARTED
+ * for, recorded here when it starts — not the existence of a ledger, which was the previous
+ * version's proxy for it. That proxy read "no transaction has been sent for this bid yet" as "this
+ * activity belongs to another bid", so until the first hash came back the whole activity was
+ * discarded: `walletBusy` was false while the first wallet prompt was open and every control stayed
+ * clickable, a wallet that refused the first reveal said nothing at all, and `NOTHING_REVEALED_SAY`
+ * could not be printed by the component in any state.
+ */
+export type HeldAttempt = { subject: Hex; attempt: RevealAttempt };
+
+/**
+ * Start holding an activity against the bid it is for. There is no subject to hold it against when
+ * there is no bid, and no activity can be about one either.
+ */
+export function heldFor(subject: Hex | null, attempt: RevealAttempt): HeldAttempt | null {
+  return subject === null ? null : { subject, attempt };
+}
+
+/** The activity for THIS bid: the one being held, if that is the bid it was started for. */
+export function attemptForSubject(held: HeldAttempt | null, subject: Hex | null): RevealAttempt {
+  if (subject === null || held === null) return { phase: "none" };
+  if (!same(held.subject, subject)) return { phase: "none" };
+  return held.attempt;
 }
 
 const withHash = (hashes: ReadonlyArray<Hex>, tx: Hex): ReadonlyArray<Hex> =>
@@ -801,6 +845,19 @@ export function latestHash(ledger: RevealLedger | null): Hex | null {
 }
 
 /**
+ * THE HASH THIS STATE HAS TO SHOW, as one answer, because two sentences say "the hash is above"
+ * and that is a claim about a row somebody has to render.
+ *
+ * The durable fact first, and the activity's own hash as the fallback: a phase that carries a `tx`
+ * is a phase in which a transaction exists, whatever the ledger was handed. The panel's `shows` and
+ * the row the component renders both come from here, so neither can claim a hash the other has not
+ * got — which is the shape of mistake `SENTENCE_CLAIMS` now covers for `shows` as well as `offers`.
+ */
+export function revealHash(attempt: RevealAttempt, ledger: RevealLedger | null): Hex | null {
+  return latestHash(ledger) ?? ("tx" in attempt ? attempt.tx : null);
+}
+
+/**
  * What a fresh chain answer settles about a transaction whose receipt could not be read.
  *
  * This is the transition the "read the chain again" control exists for, and it is a decision rather
@@ -815,6 +872,21 @@ export function settleAttempt(attempt: RevealAttempt, read: CommitmentRead | nul
   return read.revealed
     ? { phase: "confirmed", tx: attempt.tx }
     : { phase: "unaccounted", tx: attempt.tx };
+}
+
+/**
+ * WHAT THAT FRESH ANSWER RECORDS DURABLY, which `settleAttempt` alone did not.
+ *
+ * A chain re-read that discovers the bid landed is the strongest fact this page can hold, and it
+ * arrives through the one control built for it — so recording it only in the activity put it in the
+ * half that is explicitly not durable, and the next change of activity would have dropped it. An
+ * answer that still reports the bid sealed says the hash is unaccounted for rather than merely
+ * unread, which is a durable fact too; an answer that settled nothing writes nothing.
+ */
+export function noteSettled(ledger: RevealLedger, settled: RevealAttempt): RevealLedger {
+  if (settled.phase === "confirmed") return noteConfirmed(ledger, settled.tx);
+  if (settled.phase === "unaccounted") return noteUnaccounted(ledger, settled.tx);
+  return ledger;
 }
 
 /** Whether a wallet prompt is open, which is the one reason an offered control is not clickable. */
@@ -888,6 +960,22 @@ export const NOTHING_REVEALED_SAY =
   "Nothing was revealed: no reveal transaction has been submitted from this page for this bid, so the bid is exactly as it was and nothing has been spent on it.";
 
 /**
+ * THE SENTENCE THAT READS THE ONE DURABLE FACT NOTHING WAS READING.
+ *
+ * Of the four facts, `reverted` was the one no sentence asked about: it suppressed
+ * `NOTHING_REVEALED_SAY` through `anySent`, which is a superset of it, so the surface never
+ * actually said that gas had gone. A bidder who reverted and then did anything else — declined a
+ * retry, uploaded a file, opened another bid and came back — lost the only notice that it had
+ * happened, because `REVEAL_REVERTED_SAY` belongs to the activity and the activity had moved on.
+ *
+ * It states the cost and not the outcome, because the ledger holds both a reverted hash and a
+ * landed one and this sentence is true of either. Which of them it was is `REVEAL_REVERTED_SAY`'s
+ * and `REVEAL_SENT_SAY`'s to say, and those two phases say it instead of this.
+ */
+export const GAS_ALREADY_SPENT_SAY =
+  "Gas has already been spent on this bid: a reveal transaction sent from this page was mined, so that cost is gone whether or not it opened the bid. Its hash is above, and it stays a fact about this bid however this panel changes afterwards.";
+
+/**
  * The reverted sentence, and the reason it does not blame the secret.
  *
  * A CANDIDATE ONLY EVER REACHES THE TRANSACTION BY OPENING THE CHAIN'S OWN COMMITMENT — that is
@@ -901,9 +989,9 @@ export const NOTHING_REVEALED_SAY =
  * by asking the chain again, which is the control this state offers.
  */
 export const REVEAL_REVERTED_SAY =
-  "The reveal transaction was mined and reverted, so the bid is still sealed and the gas is spent. The secret was not the problem: the figures sent recomputed to exactly the commitment this tender holds, which is the only reason they were offered at all. What the registry refuses over now is the account that sent it, the reveal window having closed, or this bid having already been revealed — by an earlier attempt from this page, most likely. Read the chain again to see which, before the window closes.";
+  "The reveal transaction was mined and reverted, so the bid is still sealed and the gas is spent. The secret was not the problem: the figures sent recomputed to exactly the commitment this tender holds, which is the only reason they were offered at all. What the registry refuses over now is the account that sent it, the reveal window having closed, or this bid having already been revealed — by an earlier attempt from this page, most likely. Only what the registry holds now says which, and the reveal window is still running while this is read.";
 export const REVERT_NOT_A_FILE_PROBLEM_SAY =
-  "Another reveal file will not help while this one still opens the commitment, so none is asked for: the secret that was sent already matched this tender's commitment, and every other file either matches that same commitment or is refused by the same check.";
+  "Another reveal file will not help while this one still opens the commitment, so none is asked for: the secret that was sent already matched this tender's commitment, and every other file either matches that same commitment or is refused by the same check. Read the chain again instead: what the registry holds now is the only thing that says which of the three reasons it refused over.";
 
 /**
  * Everything the panel is derived from. Each field is one layer's answer, so nothing here is a
@@ -941,9 +1029,10 @@ export type RevealFacts = {
  * THE DEFECT THIS EXISTS FOR, because it is round 1's in mirror image. Round 1 told a bidder to try
  * the next recovery while disabling the control that would: it INSTRUCTED an action it forbade.
  * Review then found the reverse — the panel asked for the reveal file and, beneath the upload,
- * explained that the upload was not offered. That state is one of the 92,160 the cross product
- * walks and it passed every invariant, because no invariant related a sentence that mentions a
- * control to whether the control is there.
+ * explained that the upload was not offered. That state is one of the many the cross product walks
+ * and it passed every invariant, because no invariant related a sentence that mentions a control to
+ * whether the control is there. (No count here: the only honest place for the size of that space is
+ * the assertion in the test that computes it, and a copy of it in prose went stale twice.)
  *
  * SO THE RELATION IS DECLARED AND NOT INFERRED. A sentence that tells the bidder to use a control
  * `requires` it; one that explains a control's absence `denies` it; the test asserts both in every
@@ -962,15 +1051,31 @@ export const SENTENCE_CLAIMS: ReadonlyArray<{
   say: string;
   requires?: ReadonlyArray<RevealControl>;
   denies?: ReadonlyArray<RevealControl>;
+  /**
+   * AND WHAT IT CLAIMS IS ON THE PANEL, because a sentence can point at a row as easily as at a
+   * button. Review probed a state inside the enumeration where a sentence said "the hash is above"
+   * and no transaction row was rendered: F1's class, one dimension over. "Shows" is the same
+   * relation against `shows` rather than `offers`, declared the same way and asserted in every
+   * state by the same invariant.
+   */
+  shows?: ReadonlyArray<RevealDatum>;
 }> = [
   { say: CONNECT_TO_LOOK_SAY, requires: ["connect-a-wallet"] },
   { say: WRONG_CHAIN_SAY, requires: ["switch-the-chain"] },
-  { say: SIGN_AGAIN_SAY, requires: ["sign-the-secret-again"] },
+  { say: SIGN_AGAIN_SAY, requires: ["sign-the-secret-again"], shows: ["the-bid"] },
   { say: ASK_FOR_THE_FILE_SAY, requires: ["upload-a-file"] },
-  { say: DERIVER_NOT_CONNECTED_SAY, requires: ["upload-a-file"] },
+  { say: DERIVER_NOT_CONNECTED_SAY, requires: ["upload-a-file"], shows: ["the-bid"] },
   { say: FILE_NAMES_SUBJECT_SAY, requires: ["remove-the-file"] },
-  { say: READY_SAY, requires: ["send-the-reveal"] },
-  { say: REVERT_NOT_A_FILE_PROBLEM_SAY, denies: ["upload-a-file"] },
+  { say: READY_SAY, requires: ["send-the-reveal"], shows: ["the-candidate"] },
+  {
+    say: REVERT_NOT_A_FILE_PROBLEM_SAY,
+    requires: ["read-the-chain-again"],
+    denies: ["upload-a-file"],
+  },
+  { say: NOT_THE_BIDDER_SAY, shows: ["the-bid"] },
+  { say: REVEAL_UNCONFIRMED_SAY, shows: ["the-transaction"] },
+  { say: EARLIER_ATTEMPT_SAY, shows: ["the-transaction"] },
+  { say: GAS_ALREADY_SPENT_SAY, shows: ["the-transaction"] },
 ];
 
 /**
@@ -983,19 +1088,51 @@ export const SENTENCE_CLAIMS: ReadonlyArray<{
  * So the table has a completeness check as well as a correctness one. Any sentence the panel can
  * emit which contains one of these phrases must carry a claim about that control — which makes both
  * emptying the table and adding a control-naming sentence without a claim a failing test.
+ *
+ * AND THE CHECK RUNS BOTH WAYS, which is the half it was missing. Pinned only by cardinality, the
+ * phrases could be replaced with typos while the count held: review did exactly that, kept six
+ * entries and ten phrases, and the suite stayed green — a phrase that matches nothing is invisible
+ * to a one-directional check, and composing that with a sentence phrased outside the list defeated
+ * the whole property in two edits that were each green alone. So every phrase here must match at
+ * least one sentence the panel actually emits. A phrase that matches nothing is dead evidence and
+ * fails, whether it was never right or stopped being right when a sentence was reworded.
+ *
+ * WHAT A PHRASE LIST STILL CANNOT DO, said plainly rather than left to be rediscovered: it sees the
+ * wordings somebody thought of. A sentence that names a control in words nobody listed is still
+ * invisible, and no assertion inside this property can tell you the list is short — only reading
+ * the sentences can. The bidirectional check narrows that to "short", from "short or neutered".
  */
 export const CONTROL_PHRASES: ReadonlyArray<{ control: RevealControl; phrases: ReadonlyArray<string> }> =
   [
-    {
-      control: "upload-a-file",
-      phrases: ["upload the", "or upload", "the upload is", "none is asked for"],
-    },
-    { control: "remove-the-file", phrases: ["remove it", "Removing the file"] },
-    { control: "connect-a-wallet", phrases: ["Connect a wallet"] },
+    { control: "upload-a-file", phrases: ["upload the", "none is asked for"] },
+    { control: "remove-the-file", phrases: ["remove it"] },
+    // THE IMPERATIVE AND NOT A LABEL. "Connect a wallet" is this control's own wording and saw only
+    // itself; three sentences in the tree told a bidder to connect an address in states with no
+    // connect control, and the list could not see any of them. The capital is the whole phrase:
+    // every sentence that describes the wallet rather than instructing the bidder says "connected".
+    { control: "connect-a-wallet", phrases: ["Connect "] },
     { control: "switch-the-chain", phrases: ["Switch it before"] },
     { control: "sign-the-secret-again", phrases: ["by signing the same message"] },
     { control: "send-the-reveal", phrases: ["so the reveal is offered"] },
+    { control: "read-the-chain-again", phrases: ["Read the chain again"] },
   ];
+
+/**
+ * AND THE SAME, FOR THE ROWS A SENTENCE POINTS AT. The relation `SENTENCE_CLAIMS` declares against
+ * `shows` needs its own completeness check, for the reason the control one does: a declaration is
+ * only as strong as its contents, and nothing inside it can say it is short.
+ *
+ * Three of the four data have a phrasing in the tree; `the-commitment` has none, because no
+ * sentence points at the commitment row — they all name the commitment as the thing a candidate is
+ * checked against rather than as something on the panel. An empty entry would be a dead phrase, so
+ * there is no entry, and that is the limit named in `CONTROL_PHRASES` above rather than a hole
+ * being hidden.
+ */
+export const DATUM_PHRASES: ReadonlyArray<{ datum: RevealDatum; phrases: ReadonlyArray<string> }> = [
+  { datum: "the-transaction", phrases: ["hash is above"] },
+  { datum: "the-bid", phrases: ["address shown above", "address named above"] },
+  { datum: "the-candidate", phrases: ["the price and the delivery time"] },
+];
 
 /**
  * What each attempt phase says. Exhaustive: an added phase is a compiler error here, which is the
@@ -1020,23 +1157,32 @@ export function attemptSayings(
     !anyUnaccounted(ledger) || attempt.phase === "unaccounted"
       ? []
       : [{ tone: "warn", say: EARLIER_ATTEMPT_SAY }];
+  /**
+   * And the gas, which is the fact the activity cannot carry. Not in the two phases whose own
+   * sentence already accounts for the cost — a revert says the gas is spent and a landing says the
+   * bid is revealed — so this is what is left: every state the bidder reaches AFTER one of those.
+   */
+  const spent: RevealSaying[] =
+    !anyGasSpent(ledger) || attempt.phase === "reverted" || attempt.phase === "confirmed"
+      ? []
+      : [{ tone: "warn", say: GAS_ALREADY_SPENT_SAY }];
   switch (attempt.phase) {
     case "none":
     case "signing":
     case "sending":
-      return earlier;
+      return [...earlier, ...spent];
     case "refused":
       // "Nothing was revealed" is true only where NO transaction exists for this bid — not merely
       // where none is outstanding. A revert leaves one, and it leaves spent gas with it. And it is
       // only worth saying about a WALLET's refusal: a file that would not parse is not a statement
       // about a transaction, so pairing it with one was answering a question nobody asked.
       return anySent(ledger) || attempt.by === "file"
-        ? [...earlier, { tone: "warn", say: attempt.say }]
+        ? [...earlier, ...spent, { tone: "warn", say: attempt.say }]
         : [{ tone: "warn", say: NOTHING_REVEALED_SAY }, { tone: "warn", say: attempt.say }];
     case "unconfirmed":
-      return [{ tone: "warn", say: REVEAL_UNCONFIRMED_SAY }];
+      return [...spent, { tone: "warn", say: REVEAL_UNCONFIRMED_SAY }];
     case "unaccounted":
-      return [{ tone: "warn", say: EARLIER_ATTEMPT_SAY }];
+      return [...spent, { tone: "warn", say: EARLIER_ATTEMPT_SAY }];
     case "reverted":
       return [...earlier, { tone: "warn", say: REVEAL_REVERTED_SAY }];
     case "confirmed":
@@ -1103,7 +1249,7 @@ export function revealPanel(f: RevealFacts): RevealPanel {
   const says = [...attemptSayings(f.attempt, f.ledger)];
   const offers: RevealControl[] = [];
   const shows: RevealDatum[] = [];
-  const hasTx = latestHash(f.ledger) !== null;
+  const hasTx = revealHash(f.attempt, f.ledger) !== null;
 
   /**
    * The phases that answer on their own, and what they offer — decided by a switch that is
@@ -1130,10 +1276,10 @@ export function revealPanel(f: RevealFacts): RevealPanel {
    * a judgement: it ends "remove it", and review found it printing with no remove control in the
    * states where no wallet is connected. A sentence may name a control only where the control is.
    */
-  const escape = () => {
+  const escape = (into: RevealSaying[]) => {
     if (!f.fileLoaded) return;
     offers.push("remove-the-file");
-    if (f.subjectFrom === "file") says.unshift({ tone: "warn", say: FILE_NAMES_SUBJECT_SAY });
+    if (f.subjectFrom === "file") into.unshift({ tone: "warn", say: FILE_NAMES_SUBJECT_SAY });
   };
 
   if (f.connected === null) {
@@ -1145,7 +1291,7 @@ export function revealPanel(f: RevealFacts): RevealPanel {
     };
   }
   if (f.target === null) {
-    escape();
+    escape(says);
     says.push({ tone: "note", say: READING_COMMITMENT_SAY });
     return {
       hint: "reading the chain",
@@ -1167,10 +1313,10 @@ export function revealPanel(f: RevealFacts): RevealPanel {
     const superseded = f.target.say === ALREADY_REVEALED_SAY;
     const said = superseded ? [] : says;
     offers.push("read-the-chain-again");
-    if (f.fileLoaded) {
-      offers.push("remove-the-file");
-      if (f.subjectFrom === "file") said.unshift({ tone: "warn", say: FILE_NAMES_SUBJECT_SAY });
-    }
+    // The same escape as every other branch, and `escape` takes the array because THIS branch is
+    // the one that replaces it. The round that wrote the two lines out again here left a verbatim
+    // duplicate of a logic block, where a divergence in the sentence would have gone unnoticed.
+    escape(said);
     said.push({ tone: "warn", say: f.target.say });
     return {
       hint: "nothing to open",
@@ -1195,7 +1341,7 @@ export function revealPanel(f: RevealFacts): RevealPanel {
   if (f.wrongChain) {
     says.push({ tone: "warn", say: WRONG_CHAIN_SAY });
     offers.push("switch-the-chain");
-    escape();
+    escape(says);
     return { hint: "wrong network", says: onlyOnce(says), offers, shows };
   }
 
@@ -1215,7 +1361,7 @@ export function revealPanel(f: RevealFacts): RevealPanel {
       // where everything is in order says that it is, and what to check before sending.
       says.push({ tone: "note", say: READY_SAY });
       offers.push("send-the-reveal");
-      escape();
+      escape(says);
       return {
         hint: f.attempt.phase === "reverted" ? "reverted" : "ready",
         says: onlyOnce(says),
@@ -1227,7 +1373,7 @@ export function revealPanel(f: RevealFacts): RevealPanel {
     // missing eligibility verdict — and it is a refusal with the words for it rather than a state
     // that offers nothing and explains nothing.
     says.push({ tone: "warn", say: f.sender === null ? CONNECT_TO_REVEAL_SAY : f.sender.say });
-    escape();
+    escape(says);
     return { hint: "not the bidding account", says: onlyOnce(says), offers, shows };
   }
 
@@ -1244,6 +1390,6 @@ export function revealPanel(f: RevealFacts): RevealPanel {
   }
   says.push({ tone: "note", say: ASK_FOR_THE_FILE_SAY });
   offers.push("upload-a-file");
-  escape();
+  escape(says);
   return { hint: "no secret yet", says: onlyOnce(says), offers, shows };
 }
