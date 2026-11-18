@@ -1333,8 +1333,8 @@ def _():
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        "          commitHash: target.commitHash,\n",
-        "          commitHash: record?.commitHash ?? target.commitHash,\n",
+        "          commitHash: sealedCommitment,\n",
+        "          commitHash: record?.commitHash ?? sealedCommitment,\n",
     )
 
 
@@ -1379,7 +1379,13 @@ def _():
     "drops a re-derived secret when the bid being opened changes",
 )
 def _():
-    replace("components/workspace/RevealBid.tsx", "    setDerived(null);\n", "")
+    # Bounded by the dependency list, because `dropFile` clears the derivation too now and an
+    # unqualified anchor matches both. The harness refused the ambiguity rather than guessing.
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "    setDerived(null);\n  }, [subject, chainId, rfqId]);\n",
+        "  }, [subject, chainId, rfqId]);\n",
+    )
 
 
 # ---------------------------------------------------------------- the re-derivation composition
@@ -1534,6 +1540,169 @@ def _():
         "lib/v2/bidReveal.ts",
         "    secret.deliverySeconds % 86_400 === 0\n",
         "    true\n",
+    )
+
+
+
+# ================================================================ the reveal surface, fix round 2
+# Round 1 fixed finding 2 by holding the wallet's hash before the receipt wait, and then gated the
+# button on `sent === undefined` — which latched the button off while the chain still reported the
+# bid as sealed, and the round's own gate test asserted that mechanism and held the latch in place.
+# These mutations are pointed at the RULE instead: whether a reveal is still worth sending is a
+# question about the chain.
+
+
+@mutation(
+    "THE LATCH, BACK: the gate counts what this tab has sent instead of asking the chain",
+    "asks the chain whether the bid is still sealed, and not whether this tab has tried before",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "    sealedCommitment !== null &&\n    use !== null &&\n",
+        "    sealedCommitment !== null &&\n    sent === undefined &&\n    use !== null &&\n",
+    )
+
+
+@mutation(
+    "the gate stops asking the chain whether there is still a sealed commitment",
+    "asks the chain whether the bid is still sealed, and not whether this tab has tried before",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "    sealedCommitment !== null &&\n    use !== null &&\n",
+        "    use !== null &&\n",
+    )
+
+
+@mutation(
+    "the chain's `revealed` flag stops deciding whether there is anything to open",
+    "feeds revealPlan the chain's commitment and never a candidate's own",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "  const sealedCommitment = target !== null && target.reveal ? target.commitHash : null;\n",
+        "  const sealedCommitment = target !== null ? (target as { commitHash: Hex }).commitHash : null;\n",
+    )
+
+
+@mutation(
+    "a bidder whose earlier attempt is unaccounted for is not told so",
+    "asks the chain whether the bid is still sealed, and not whether this tab has tried before",
+)
+def _():
+    body = read("components/workspace/RevealBid.tsx")
+    i = body.index("              {sent !== undefined && (\n")
+    j = body.index("              {message && (\n", i)
+    replace("components/workspace/RevealBid.tsx", body[i:j], "")
+
+
+# ---------------------------------------------------------------- the three transaction outcomes
+@mutation(
+    "a receipt that REVERTED is reported as a receipt that could not be read",
+    "tells a reverted receipt apart from one it could not read, and from a success",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        '      setMessage(REVEAL_REVERTED_SAY);\n      setStage("failed");\n',
+        '      setMessage(REVEAL_UNCONFIRMED_SAY);\n      setStage("unconfirmed");\n',
+    )
+
+
+@mutation(
+    "the receipt's status is not read at all, so a revert is reported as a success",
+    "tells a reverted receipt apart from one it could not read, and from a success",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        '    if (status !== "success") {\n',
+        "    if (false) {\n",
+    )
+
+
+@mutation(
+    "the reverted sentence stops saying the bid is still sealed and the gas is spent",
+    "tells a reverted receipt apart from one it could not read, and from a success",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "  \"The reveal transaction was mined and reverted, so the bid is still sealed and the gas is spent.",
+        '  "The reveal transaction was mined and reverted.',
+    )
+
+
+@mutation(
+    "the success panel stops printing the sentence that says what landed",
+    "tells a reverted receipt apart from one it could not read, and from a success",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "          <b>{REVEAL_SENT_SAY}</b>\n",
+        "          <b>Revealed.</b>\n",
+    )
+
+
+# ---------------------------------------------------------------- the advice must be followable
+@mutation(
+    "the file goes back to being offered only while nothing has matched, so a revert has no next recovery",
+    "puts the file back on offer after an attempt fails, so the advice can be followed",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        '              {fileStillOffered({ matched: use !== null, failed: stage === "failed" }) && (\n',
+        "              {use === null && (\n",
+    )
+
+
+@mutation(
+    "fileStillOffered ignores a failed attempt",
+    "puts the file back on offer after an attempt fails, so the advice can be followed",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  return !attempt.matched || attempt.failed;\n",
+        "  return !attempt.matched;\n",
+    )
+
+
+@mutation(
+    "dropping the file leaves the record it loaded deciding the subject, which only a reload clears",
+    "keeps an uploaded file removable from every branch, including the ones that offer nothing",
+)
+def _():
+    replace("components/workspace/RevealBid.tsx", "    setRecord(null);\n", "")
+
+
+# ---------------------------------------------------------------- the comparison line
+@mutation(
+    "the price on the line whose purpose is comparison loses its decimals",
+    "states the price and the delivery time exactly",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    price = `${formatUnits(BigInt(secret.price), 6)} USDC`;\n",
+        "    price = `${formatUnits(BigInt(secret.price), 0)} USDC`;\n",
+    )
+
+
+@mutation(
+    "the surface stops saying what it is doing while it has nothing to offer yet",
+    "says what it is doing while it has nothing to offer yet",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        '            <div className="note">{READING_COMMITMENT_SAY}</div>\n',
+        '            <div className="note">Reading…</div>\n',
     )
 
 
