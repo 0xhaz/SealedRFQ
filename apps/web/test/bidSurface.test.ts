@@ -9,22 +9,36 @@ import {
   bidAuthority,
 } from "../lib/v2/bidAuthority";
 import {
+  BIDDER_UNDECIDED,
   COMMIT_STEPS,
   type CommitProgress,
   DELIVERY_REFUSALS,
   PRICE_REFUSALS,
+  REASONS_WITHOUT_BIDDER,
   SECRET_DISMISSED,
+  type TenderFacts,
   authorityBeforePrice,
-  biddingSeat,
+  bidderFactsFrom,
+  bidderPermits,
   bindingRecordable,
   commitFunctionFor,
   deriveSecretOrRefusal,
+  eligibilityForBidder,
+  eligibilityWithoutBidder,
   mayOfferTransaction,
   nextCommitStep,
   readDeliverySeconds,
   readPriceUnits,
   termsHashOf,
 } from "../lib/v2/bidCommit";
+import {
+  REFUSE_NOT_PARTICIPANT,
+  REFUSE_OWNER,
+  REFUSE_PROPOSAL_MISSING,
+  REFUSE_WALLET_UNCHECKED,
+  REFUSE_WALLET_UNLINKED,
+  WARN_SAFE_SECRET,
+} from "../lib/v2/bidEligibility";
 
 /**
  * The bid surface: the order a commitment is reached in, and the three source files that offer it.
@@ -321,44 +335,196 @@ describe("the authority a page can decide before a price is typed", () => {
   });
 });
 
-describe("which wallet the seat belongs to", () => {
-  const link = (over: Partial<Parameters<typeof biddingSeat>[0]["links"][number]> = {}) => ({
-    user_id: "u1",
-    address: BIDDER,
-    chain_namespace: "eip155",
-    chain_id: 5042002,
-    revoked_at: null,
+/**
+ * THE DECISION IS SPLIT ON "DOES THIS NEED THE BIDDER'S ADDRESS?", AND THIS IS THE PROOF OF THE
+ * SPLIT. Four of `bidEligibility`'s facts are about the address that will commit, hold the seat and
+ * pay the deposit — and that address is the one the bidder CONNECTS in the browser, not any
+ * `wallet_links` row belonging to whoever is signed in. The server decides the other eight; the
+ * server then answers questions ABOUT one named address; the client puts the two together.
+ */
+describe("the half of the decision a server can reach without a wallet", () => {
+  const facts = (over: Partial<TenderFacts> = {}): TenderFacts => ({
+    isOwner: false,
+    isParticipant: true,
+    phase: "Bidding",
+    bidMode: "sealed",
+    acknowledgedOrdinal: 1,
+    latestOrdinal: 1,
+    requiresProposal: false,
+    hasProposal: false,
     ...over,
   });
 
-  it("bids from this session's own live link", () => {
-    expect(biddingSeat({ links: [link()], userId: "u1", chainId: 5042002 })).toEqual({
-      seatHolder: "this-wallet",
-      bidder: BIDDER,
+  it("decides the owner, the participation, the phase, the pack and the proposal", () => {
+    expect(eligibilityWithoutBidder(facts({ isOwner: true }))).toEqual({
+      can: false,
+      because: "owner",
+      say: REFUSE_OWNER,
+    });
+    expect(eligibilityWithoutBidder(facts({ isParticipant: false }))).toEqual({
+      can: false,
+      because: "not-participant",
+      say: REFUSE_NOT_PARTICIPANT,
+    });
+    expect(eligibilityWithoutBidder(facts({ requiresProposal: true, hasProposal: false }))).toEqual(
+      {
+        can: false,
+        because: "proposal-missing",
+        say: REFUSE_PROPOSAL_MISSING,
+      },
+    );
+  });
+
+  /**
+   * The pack and the proposal are reached, which is why `BIDDER_UNDECIDED` is permissive rather than
+   * fail-closed. `bidEligibility` refuses `bidderWalletKind: "unknown"` BEFORE those two gates, so a
+   * fail-closed placeholder would make this page unable to show a supplier the two refusals they can
+   * actually act on.
+   */
+  it("reaches the pack gate, which sits after the wallet gates it is standing in for", () => {
+    expect(eligibilityWithoutBidder(facts({ acknowledgedOrdinal: null }))).toEqual({
+      can: false,
+      because: "pack-unacknowledged",
+      say: "You have not acknowledged the tender's latest documents. Read and acknowledge them, then bid.",
+    });
+    expect(BIDDER_UNDECIDED.bidderWalletKind).not.toBe("unknown");
+    expect(BIDDER_UNDECIDED.bidderWalletKind).not.toBe("unlinked");
+  });
+
+  it("never returns a refusal that is about the bidder's wallet", () => {
+    // Exhaustive over the bidder-independent facts: every refusal reachable without an address is
+    // one of the six, and none of the six is a wallet, a seat, a qualification or an authority.
+    const seen = new Set<string>();
+    for (const isOwner of [true, false]) {
+      for (const isParticipant of [true, false]) {
+        for (const phase of ["Bidding", "Reveal"] as const) {
+          for (const ack of [null, 1, 2, 3]) {
+            for (const latest of [null, 2]) {
+              for (const requiresProposal of [true, false]) {
+                for (const hasProposal of [true, false]) {
+                  const v = eligibilityWithoutBidder(
+                    facts({
+                      isOwner,
+                      isParticipant,
+                      phase,
+                      acknowledgedOrdinal: ack,
+                      latestOrdinal: latest,
+                      requiresProposal,
+                      hasProposal,
+                    }),
+                  );
+                  if (!v.can) seen.add(v.because);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    expect([...seen].sort()).toEqual([...REASONS_WITHOUT_BIDDER].sort());
+    for (const bidderReason of [
+      "not-qualified",
+      "seat-held-by-colleague",
+      "wallet-unlinked",
+      "wallet-unchecked",
+      "authority",
+    ]) {
+      expect([bidderReason, seen.has(bidderReason)]).toEqual([bidderReason, false]);
+    }
+  });
+
+  /**
+   * And the server half cannot authorise anything on its own, which is the fail-closed half of the
+   * split. `can: true` from `eligibilityWithoutBidder` means only that nothing an address could not
+   * lift stands in the way; until the wallet has been asked about there is no verdict, and no
+   * verdict is a refusal.
+   */
+  it("treats no verdict about the wallet as a refusal and not as a pass", () => {
+    expect(eligibilityWithoutBidder(facts())).toEqual({ can: true, warnings: [] });
+    expect(bidderPermits(null)).toBe(false);
+    expect(bidderPermits({ can: false, because: "wallet-unlinked", say: "x" })).toBe(false);
+    expect(bidderPermits({ can: true, warnings: [] })).toBe(true);
+  });
+});
+
+describe("what the server says about the wallet the bidder connected", () => {
+  const facts: TenderFacts = {
+    isOwner: false,
+    isParticipant: true,
+    phase: "Bidding",
+    bidMode: "sealed",
+    acknowledgedOrdinal: 1,
+    latestOrdinal: 1,
+    requiresProposal: false,
+    hasProposal: false,
+  };
+
+  /** The address the bidder connected is not one this company linked. Still refused. */
+  it("refuses a bidder address the acting organisation holds no live link for", () => {
+    const bidder = bidderFactsFrom({
+      kind: "unlinked",
+      qualified: true,
+      authority: { may: true },
+    });
+    expect(bidder.seatHolder).toBe("unclaimed");
+    expect(eligibilityForBidder(facts, bidder)).toEqual({
+      can: false,
+      because: "wallet-unlinked",
+      say: REFUSE_WALLET_UNLINKED,
+    });
+    expect(REFUSE_WALLET_UNLINKED).toBe(
+      "The wallet you are bidding from is not linked to your company. Link it in your company's wallet settings, then bid.",
+    );
+  });
+
+  it("says we could not check, rather than that the wallet is not linked, when the read failed", () => {
+    const bidder = bidderFactsFrom({ kind: "unknown", qualified: true, authority: { may: true } });
+    expect(eligibilityForBidder(facts, bidder)).toEqual({
+      can: false,
+      because: "wallet-unchecked",
+      say: REFUSE_WALLET_UNCHECKED,
     });
   });
 
-  it("names a colleague's wallet rather than inviting a second one to take the seat", () => {
-    expect(
-      biddingSeat({ links: [link({ user_id: "u2" })], userId: "u1", chainId: 5042002 }),
-    ).toEqual({ seatHolder: "colleague", bidder: null });
-  });
-
-  it("counts neither a revoked link nor one on another chain", () => {
-    expect(
-      biddingSeat({
-        links: [link({ revoked_at: "2026-01-01T00:00:00Z" }), link({ chain_id: 1 })],
-        userId: "u1",
-        chainId: 5042002,
-      }),
-    ).toEqual({ seatHolder: "unclaimed", bidder: null });
-  });
-
-  it("holds nothing for an organisation with no live link at all", () => {
-    expect(biddingSeat({ links: [], userId: "u1", chainId: 5042002 })).toEqual({
-      seatHolder: "unclaimed",
-      bidder: null,
+  /**
+   * THE CASE THAT USED TO BE IMPOSSIBLE ADVICE. The company's bidding wallet is a Safe a colleague
+   * linked. `app.org_live_wallet_kind` answers for a live link held by ANY member of the acting
+   * organisation, so it comes back `"contract"` — and the bid is accepted, with the Safe secret
+   * warning rather than a refusal. The surface this replaced picked the address from the acting
+   * user's own rows, so every colleague resolved to "unlinked" and was told to link a wallet 0011's
+   * global unique index forbids them to link.
+   */
+  it("accepts a company Safe a colleague linked, and warns rather than refusing", () => {
+    const bidder = bidderFactsFrom({
+      kind: "contract",
+      qualified: true,
+      authority: { may: true },
     });
+    expect(bidder.seatHolder).toBe("this-wallet");
+    expect(eligibilityForBidder(facts, bidder)).toEqual({
+      can: true,
+      warnings: [WARN_SAFE_SECRET],
+    });
+  });
+
+  it("accepts an ordinary linked wallet with nothing to warn about", () => {
+    const bidder = bidderFactsFrom({ kind: "eoa", qualified: true, authority: { may: true } });
+    expect(bidder.seatHolder).toBe("this-wallet");
+    expect(eligibilityForBidder(facts, bidder)).toEqual({ can: true, warnings: [] });
+  });
+
+  it("carries the qualification and the authority through untouched", () => {
+    expect(
+      eligibilityForBidder(
+        facts,
+        bidderFactsFrom({ kind: "eoa", qualified: false, authority: { may: true } }),
+      ).can,
+    ).toBe(false);
+    const refused = eligibilityForBidder(
+      facts,
+      bidderFactsFrom({ kind: "eoa", qualified: true, authority: { may: false, say: "nope" } }),
+    );
+    expect(refused).toEqual({ can: false, because: "authority", say: "nope" });
   });
 });
 
@@ -502,14 +668,19 @@ describe("which commit function the deposit goes through", () => {
 describe("the bid page asks the functions rather than restating them", () => {
   it("strips comments, so the checks below count code and not prose", () => {
     expect(read(PAGE)).toContain("bidEligibility");
-    expect(code(PAGE)).toContain("bidEligibility");
+    expect(code(PAGE)).toContain("eligibilityWithoutBidder");
     expect(code(COMMIT)).toContain("mayOfferTransaction");
+    // `bidderAccountType` is the one reader of `app.org_live_wallet_kind`, which answers about one
+    // named address and never enumerates an organisation's wallets.
+    expect(code(ACTIONS)).toContain("bidderAccountType(");
   });
 
   it("renders the eligibility sentence rather than building its own", () => {
     const src = code(PAGE);
-    expect(src).toContain("bidEligibility(");
+    expect(src).toContain("eligibilityWithoutBidder(");
     expect(src).toContain("{verdict.say}");
+    // And the client renders the other half's sentence, which is the same rule twice.
+    expect(code(COMMIT)).toContain("{bidderVerdict.say}");
     // Not one of eligibility's own sentences is written here. A page that reworded a refusal would
     // leave `bidEligibility`'s tests proving a sentence nobody is shown.
     for (const sentence of [
@@ -528,14 +699,47 @@ describe("the bid page asks the functions rather than restating them", () => {
     }
   });
 
+  /**
+   * The nomination rows are read by the action and not by the page, because the verdict they feed is
+   * about the CONNECTED address and the page has none. Review Focus 1 travels with them: whichever
+   * file reads `listSigners` is the file that must not pre-filter it.
+   */
   it("hands bidAuthority every nomination row and a clock it did not read itself", () => {
-    const src = code(PAGE);
+    const src = code(ACTIONS);
     expect(src).toContain("listSigners(");
     expect(src).toContain("authorityBeforePrice(");
-    // Review Focus 1: no pre-filter of the rows on the way in, in any of its spellings.
+    expect(src).toContain("nowMs: now.getTime()");
+    // No pre-filter of the rows on the way in, in any of its spellings.
     for (const prefilter of [/revokedAt === null/, /revoked_at === null/, /\.filter\(/]) {
       expect([String(prefilter), prefilter.test(src)]).toEqual([String(prefilter), false]);
     }
+    // And the page does not reach for them at all, nor for any wallet of the signed-in user: an
+    // address chosen on the server is the defect this split exists to remove.
+    for (const serverSideBidder of [
+      /listSigners/,
+      /listMemberWallets/,
+      /bidderAccountType/,
+      /bidderQualified/,
+      /wallet_links/,
+    ]) {
+      expect([String(serverSideBidder), serverSideBidder.test(code(PAGE))]).toEqual([
+        String(serverSideBidder),
+        false,
+      ]);
+    }
+  });
+
+  /**
+   * The address comes from the wallet and the server answers about it. Held as the shape of the
+   * call: `bidderFactsAction` takes an address as an argument, the client passes the connected one,
+   * and `orgLiveWalletKind` is asked about that one named address rather than enumerating any.
+   */
+  it("asks the server about the connected address rather than letting it choose one", () => {
+    expect(code(ACTIONS)).toContain("export async function bidderFactsAction(");
+    expect(code(ACTIONS)).toMatch(/requestId: string,\s+address: string,/);
+    expect(code(COMMIT)).toContain("askAboutWallet(address)");
+    expect(code(COMMIT)).toContain("bidder: address");
+    expect(code(PAGE)).toContain("bidderFactsAction.bind(null, request.id)");
   });
 
   it("binds the proposal action's tender id from the route and never from the form", () => {
@@ -549,6 +753,9 @@ describe("the commit surface keeps the order it cannot afford to lose", () => {
   it("does not offer the transaction except behind mayOfferTransaction", () => {
     const src = code(COMMIT);
     expect(src).toContain("mayOfferTransaction(");
+    // And behind a verdict about the connected wallet, where `null` is a refusal.
+    expect(src).toContain("bidderPermits(bidderVerdict)");
+    expect(src.indexOf("bidderPermits(bidderVerdict)")).toBeLessThan(src.indexOf("void send("));
     // The gate's own input. A component holding its own boolean would pass the line above and gate
     // on something `nextCommitStep` never saw.
     expect(src).toContain("fileDownloaded");

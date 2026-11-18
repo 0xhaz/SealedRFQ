@@ -1,11 +1,19 @@
 "use server";
 
-import { bindingRecordable } from "@/lib/v2/bidCommit";
-import { readBidTender } from "@/lib/v2/bidTender";
+import type { BidSigner } from "@/lib/v2/bidAuthority";
+import {
+  type BidderFacts,
+  authorityBeforePrice,
+  bidderFactsFrom,
+  bindingRecordable,
+} from "@/lib/v2/bidCommit";
+import { QUALIFICATION_UNREADABLE_SAY, bidderQualified, readBidTender } from "@/lib/v2/bidTender";
+import { bidderAccountType } from "@/lib/v2/bidderWallet";
 import { optionalTenant } from "@/lib/v2/tenant";
 import { recordBidBinding } from "@sealedrfq/db";
 import { putDocument } from "@sealedrfq/db/documents";
 import { packVersions } from "@sealedrfq/db/packs";
+import { listSigners } from "@sealedrfq/db/signers";
 import { getRequest } from "@sealedrfq/db/workspace";
 import type { Hex } from "viem";
 
@@ -177,4 +185,99 @@ export async function recordBidBindingAction(
     return { ok: false, say: e instanceof Error ? e.message : BINDING_NOT_STORED_SAY };
   }
   return { ok: true };
+}
+
+/**
+ * What the server can honestly say about the wallet the bidder has connected.
+ *
+ * THE ADDRESS IS THE CALLER'S AND THE ANSWER IS THE SERVER'S, which is the whole shape of this
+ * action. The address that commits is the one the browser connected — not any row belonging to
+ * whoever is signed in — so it has to arrive from the caller. Everything said about it is read here,
+ * under this session's own organisation: `orgLiveWalletKind` through `bidderAccountType` (0036's
+ * scalar, which answers about one NAMED address and so never enumerates a colleague's wallets), the
+ * qualifier the tender actually gates on, and the company's own nomination rows.
+ *
+ * AN ADDRESS IS NOT A CAPABILITY HERE. The three answers are a wallet kind, a boolean from a public
+ * view function, and a verdict over rows this session's policy already admits — so asking about an
+ * address nobody at this company has linked returns `"unlinked"`, which is what a stranger would
+ * learn by connecting that wallet themselves. Nothing is written and nothing is authorised: the
+ * chain authorises by address, and `recordBidBinding` checks its own inputs independently.
+ *
+ * `nominated` AND `nowMs` COME BACK WITH THE VERDICT because the band and the currency cannot be
+ * decided yet — there is no price until one is typed. The rows are `listSigners`'s own, filtered by
+ * nothing here: which of them count is `bidAuthority`'s decision, and a caller that pre-filters the
+ * lapsed ones turns "nominated but nothing in force" into "nobody ever opted in". They are already
+ * row-level-security filtered, so this hands the browser what its own session may read.
+ */
+export type BidderFactsRead =
+  | { ok: true; facts: BidderFacts; nominated: BidSigner[]; nowMs: number }
+  | { ok: false; say: string };
+
+export const FACTS_SIGNED_OUT_SAY =
+  "sign in before bidding; which company a bid is placed for is read from your session rather than from anything this page sends";
+export const FACTS_NO_ORGANISATION_SAY =
+  "choose the organisation you are bidding for before connecting a wallet to bid with";
+export const FACTS_SESSION_UNREADABLE_SAY =
+  "your session could not be read just now, so your wallet was not checked and no bid is offered; try again shortly";
+export const FACTS_BAD_REQUEST_ID_SAY =
+  "this page passed a tender id that is not a valid id, so your wallet was not checked; this is a fault in the page, not in your wallet";
+export const FACTS_BAD_ADDRESS_SAY =
+  "that is not an address a bid can be placed from (an EVM address is 0x followed by 40 hex characters)";
+export const FACTS_NO_TENDER_SAY =
+  "that tender is not one you can bid on, so your wallet was not checked against it";
+
+const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+
+export async function bidderFactsAction(
+  requestId: string,
+  address: string,
+): Promise<BidderFactsRead> {
+  const session = await optionalTenant();
+  if (!session.readable) return { ok: false, say: FACTS_SESSION_UNREADABLE_SAY };
+  if (!session.signedIn) return { ok: false, say: FACTS_SIGNED_OUT_SAY };
+  if (!session.tenant) return { ok: false, say: FACTS_NO_ORGANISATION_SAY };
+  const { tenant } = session;
+  if (!UUID.test(requestId)) return { ok: false, say: FACTS_BAD_REQUEST_ID_SAY };
+  if (typeof address !== "string" || !EVM_ADDRESS.test(address)) {
+    return { ok: false, say: FACTS_BAD_ADDRESS_SAY };
+  }
+  const bidder = address as Hex;
+
+  const request = await getRequest(tenant.userId, tenant.orgId, requestId);
+  if (!request) return { ok: false, say: FACTS_NO_TENDER_SAY };
+
+  const [tender, signers, kind] = await Promise.all([
+    readBidTender(tenant.userId, tenant.orgId, requestId, request),
+    listSigners(tenant.userId, tenant.orgId),
+    bidderAccountType(tenant, bidder),
+  ]);
+  if (!tender.ok) return { ok: false, say: tender.say };
+
+  const qualification = await bidderQualified(tender.tender, bidder);
+  if ("unreadable" in qualification) return { ok: false, say: QUALIFICATION_UNREADABLE_SAY };
+
+  const nominated: BidSigner[] = signers.map((s) => ({
+    scope: s.approval_scope,
+    minAmount: s.min_amount,
+    maxAmount: s.max_amount,
+    currency: s.currency,
+    address: s.address,
+    // The row's own liveness and not a filter: a nomination whose wallet link was revoked no longer
+    // works, so that date folds into the one `bidAuthority` reads.
+    revokedAt: s.revoked_at ?? s.link_revoked_at,
+    expiresAt: s.expires_at,
+  }));
+  const now = new Date();
+
+  return {
+    ok: true,
+    facts: bidderFactsFrom({
+      kind,
+      qualified: qualification.qualified,
+      authority: authorityBeforePrice({ nominated, bidder, currency: "USDC", now }),
+    }),
+    nominated,
+    // The server's clock, so the band check in the browser is not anchored on a device's.
+    nowMs: now.getTime(),
+  };
 }

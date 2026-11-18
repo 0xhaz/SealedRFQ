@@ -5,7 +5,14 @@ import {
   type BidSigner,
   bidAuthority,
 } from "@/lib/v2/bidAuthority";
+import {
+  type BidContext,
+  type BidEligibility,
+  type Reason,
+  bidEligibility,
+} from "@/lib/v2/bidEligibility";
 import { type DerivedSecret, type SecretRefusal, deriveSecret } from "@/lib/v2/bidSecret";
+import type { BidderAccountType } from "@/lib/v2/qualification";
 import { type Hex, keccak256, toHex } from "viem";
 
 /**
@@ -327,51 +334,118 @@ export function commitFunctionFor(input: { mode: BidMode; kind: "eoa" | "contrac
 }
 
 /**
- * One wallet link as `listMemberWallets` returns it, in the shape this decision needs.
+ * THE DECISION IS SPLIT, AND THE LINE IT IS SPLIT ON IS "DOES THIS NEED THE BIDDER'S ADDRESS?".
  *
- * Deliberately the database's own column names: the rows are passed through untouched so that the
- * decision below is made on what the table says and not on a caller's rewrite of it.
+ * `bidEligibility` is a pure function of twelve facts, and four of them are about an address the
+ * server does not have and was never going to have: the wallet kind, who holds the seat, whether
+ * that wallet is qualified, and whether it is nominated to commit. The address that will commit,
+ * hold the seat and pay the deposit is the one the bidder CONNECTS in the browser. It is not any
+ * row in `wallet_links` belonging to whoever happens to be signed in.
+ *
+ * This file used to pick the address server-side from the acting user's own links. That was wrong in
+ * a way worth recording, because the fix that suggests itself is worse than the bug: a member cannot
+ * read a colleague's `wallet_links` row, so a company whose bidding wallet is the Safe its finance
+ * director linked resolved to "unclaimed" for everybody else, and they were told to link a wallet
+ * that 0011's global unique index forbids them to link — advice nobody could follow. The obvious
+ * repair is an organisation-scoped reader that lists the addresses; `app.org_live_wallet_kind`
+ * (0036) exists precisely to avoid that, answering one bit about one NAMED address so a colleague's
+ * wallet list stays invisible. Enumerating would widen exactly the disclosure that function was
+ * built to prevent.
+ *
+ * So the address comes from the wallet, and the server answers ABOUT it:
+ *
+ *   page (server)   → `eligibilityWithoutBidder`, from facts no address is needed for
+ *   wallet (client) → the connected address
+ *   action (server) → `orgLiveWalletKind` and the qualifier, about that one address
+ *   client          → `eligibilityForBidder`, which is the whole decision
+ *
+ * THE SERVER HALF CANNOT AUTHORISE ANYTHING, and that is held by `bidderPermits` rather than by
+ * care: a `can: true` from `eligibilityWithoutBidder` means only that nothing an address could not
+ * lift stands in the way. Until the client half has answered, there is no verdict, and no verdict is
+ * a refusal.
  */
-export type SeatWalletLink = {
-  user_id: string;
-  address: string;
-  chain_namespace: string;
-  chain_id: number;
-  revoked_at: string | null;
-};
+export type TenderFacts = Omit<
+  BidContext,
+  "qualified" | "seatHolder" | "bidderWalletKind" | "authority"
+>;
+
+export type BidderFacts = Pick<
+  BidContext,
+  "qualified" | "seatHolder" | "bidderWalletKind" | "authority"
+>;
 
 /**
- * Which wallet this session would bid from, and who holds the organisation's one seat.
+ * The bidder-dependent facts as the server half must assume them: permissive, and therefore not an
+ * answer.
  *
- * THE SEAT IS ONE PER ORGANISATION PER TENDER, so "a colleague already holds it" is a refusal a
- * supplier has to be able to act on — bid from that wallet — and not a dead end. The three answers
- * `bidEligibility` takes are decided here, from the live links this session can read.
- *
- * WHAT THIS CANNOT SEE, said plainly rather than hidden. `wallet_links`'s permissive policies OR
- * together to `user_id = app.current_user_id()` for anybody who is not an administrator, so a
- * member cannot see a colleague's link at all and will be told the seat is unclaimed when a
- * colleague holds it. The consequence is a refusal that sends them to link a wallet rather than to
- * their colleague, and the cause is the same missing read `lib/v2/bidderWallet.ts` documents: 0036
- * answers about one NAMED address, so there is no way to ask "which address does this organisation
- * bid from" without a migration. The *kind* of the chosen wallet still goes through
- * `orgLiveWalletKind`, which is organisation-scoped, so that half of the defect is already closed.
- *
- * The chain pair is part of the question for the reason `bidderWallet.ts` gives: a Safe is a
- * per-chain deployment, so the same address on another chain is not the same account.
+ * Permissive and NOT fail-closed, which looks like the wrong choice and is not. The one value that
+ * means "not checked" is `bidderWalletKind: "unknown"`, and `bidEligibility` refuses it at a point
+ * BEFORE the pack and the proposal gates — so using it here would make the page unable to reach
+ * `pack-unacknowledged` or `proposal-missing`, the two refusals that are bidder-independent, that a
+ * supplier can act on, and that this page exists to show them. The fail-closed half is therefore
+ * `bidderPermits` and not these values: nothing offers a transaction on the strength of a verdict
+ * reached with them.
  */
-export function biddingSeat(input: {
-  links: ReadonlyArray<SeatWalletLink>;
-  userId: string;
-  chainId: number;
-}): { seatHolder: "this-wallet" | "colleague" | "unclaimed"; bidder: Hex | null } {
-  let colleague = false;
-  for (const l of input.links) {
-    if (l.revoked_at !== null) continue;
-    if (l.chain_namespace !== "eip155" || l.chain_id !== input.chainId) continue;
-    if (l.user_id === input.userId) {
-      return { seatHolder: "this-wallet", bidder: l.address as Hex };
-    }
-    colleague = true;
-  }
-  return { seatHolder: colleague ? "colleague" : "unclaimed", bidder: null };
+export const BIDDER_UNDECIDED: BidderFacts = {
+  qualified: true,
+  seatHolder: "unclaimed",
+  bidderWalletKind: "eoa",
+  authority: { may: true },
+};
+
+/** The reasons the server half can return. Every one of them is about the tender or the company. */
+export const REASONS_WITHOUT_BIDDER: ReadonlyArray<Reason> = [
+  "owner",
+  "not-participant",
+  "phase",
+  "pack-unacknowledged",
+  "pack-unreadable",
+  "proposal-missing",
+];
+
+/** Everything decidable before a wallet is connected. Never an authorisation; see `bidderPermits`. */
+export function eligibilityWithoutBidder(facts: TenderFacts): BidEligibility {
+  return bidEligibility({ ...facts, ...BIDDER_UNDECIDED });
+}
+
+/** The whole decision, once the connected address has been asked about. */
+export function eligibilityForBidder(facts: TenderFacts, bidder: BidderFacts): BidEligibility {
+  return bidEligibility({ ...facts, ...bidder });
+}
+
+/**
+ * Whether the bidder half has actually answered yes.
+ *
+ * `null` is "no wallet has been asked about yet" and it is a refusal, not a pass. This is the one
+ * line that stops the server half's permissive assumptions reaching a transaction, so it is a
+ * function with a test rather than an optional chain buried in a boolean expression.
+ */
+export function bidderPermits(verdict: BidEligibility | null): boolean {
+  return verdict?.can === true;
+}
+
+/**
+ * The four bidder-dependent facts, assembled from what the server can honestly say about ONE
+ * connected address.
+ *
+ * `seatHolder` IS DERIVED FROM THE WALLET LINK, and the `"colleague"` state is not reachable from
+ * here. Saying which colleague holds a seat needs a list of the organisation's addresses, and 0036
+ * answers about one named address so that list does not exist. What is lost is a better sentence;
+ * what is kept is the disclosure property. In its place a bidder who connects a wallet their company
+ * has not linked gets `REFUSE_WALLET_UNLINKED`, which is advice they can follow — and the case that
+ * used to be impossible advice, a colleague's company Safe, now answers `"this-wallet"` because
+ * `orgLiveWalletKind` reports a live link held by ANY member of the acting organisation.
+ */
+export function bidderFactsFrom(input: {
+  kind: BidderAccountType;
+  qualified: boolean;
+  authority: BidAuthority;
+}): BidderFacts {
+  const linked = input.kind === "eoa" || input.kind === "contract";
+  return {
+    qualified: input.qualified,
+    seatHolder: linked ? "this-wallet" : "unclaimed",
+    bidderWalletKind: input.kind,
+    authority: input.authority,
+  };
 }
