@@ -12,12 +12,20 @@ import {
   NO_COMMITMENT_SAY,
   RECORD_REJECTED_SAY,
   REVEAL_UNREADABLE_SAY,
-  ALREADY_REVEALED_SAY as ALREADY_REVEALED,
+  ASK_FOR_THE_FILE_SAY,
+  CONNECT_TO_LOOK_SAY,
+  CONNECT_TO_REVEAL_SAY,
   DERIVER_NOT_CONNECTED_SAY,
   DROP_FILE_SAY,
   EARLIER_ATTEMPT_SAY,
+  FILE_NOT_JSON_SAY,
   NOTHING_REVEALED_SAY,
+  NO_FILE_CHOSEN_SAY,
+  READING_COMMITMENT_SAY,
   READY_SAY,
+  REVEAL_SURFACE_SAY,
+  SIGN_AGAIN_SAY,
+  WRONG_CHAIN_SAY,
   NOT_THE_BIDDER_SAY,
   REVEAL_REVERTED_SAY,
   REVEAL_SENT_SAY,
@@ -25,14 +33,32 @@ import {
   REVERT_NOT_A_FILE_PROBLEM_SAY,
   type DeriveOffer,
   type RevealAttempt,
+  CONTROL_PHRASES,
+  SENTENCE_CLAIMS,
   type RevealFacts,
+  type RevealLedger,
+  type RevealPanel,
   type RevealPlan,
+  type RevealControl,
   type RevealSecret,
   type RevealSubject,
   type RevealTarget,
   type SenderVerdict,
+  anyGasSpent,
+  anySent,
+  anyUnaccounted,
+  attemptForSubject,
+  attemptOwnsThePanel,
+  attemptSayings,
+  emptyLedger,
+  latestHash,
+  ledgerFor,
   mayRederive,
   mayRevealFrom,
+  noteConfirmed,
+  noteReverted,
+  noteSent,
+  noteUnaccounted,
   readRevealFile,
   recordForSubject,
   rederive,
@@ -230,7 +256,7 @@ describe("the secret a reveal is built from", () => {
     expect(nearly.use).toBe(null);
     expect(sources(nearly)).toEqual(["record", "signature"]);
     expect(nearly.rejected[1]?.say).toBe(
-      "The secret re-derived from that signature does not open the commitment the chain holds. Signing the same message is only repeatable while the wallet signs the same way, which is not something the standard guarantees, so the signature is not used. Upload the reveal file you downloaded when you sealed the bid.",
+      "The secret re-derived from that signature does not open the commitment the chain holds. Signing the same message is only repeatable while the wallet signs the same way, which is not something the standard guarantees, so the signature is not used.",
     );
   });
 
@@ -242,7 +268,7 @@ describe("the secret a reveal is built from", () => {
     // Both earlier sources are named, in the order they were tried, each with its own sentence.
     expect(sources(after)).toEqual(["record", "signature"]);
     expect(after.rejected[0]?.say).toBe(
-      "This browser's own record of the bid does not open the commitment the chain holds: its recomputed commitment is a different hash. The record is not used, because a reveal computed from it would revert and could not be sent again. Another recovery is offered below.",
+      "This browser's own record of the bid does not open the commitment the chain holds: its recomputed commitment is a different hash. The record is not used, because a reveal computed from it would revert and could not be sent again.",
     );
     // And with no file uploaded yet, the file is what is asked for next rather than a dead end.
     const waiting = plan({ record: stale, derived: { ...stale, salt: NEARLY_SALT } });
@@ -351,7 +377,7 @@ describe("the secret a reveal is built from", () => {
     expect(doomed.rejected).toEqual([
       {
         source: "file",
-        say: "That reveal file does not open the commitment the chain holds for this bid: recomputing the commitment from the file's own figures gives a different hash. It is refused rather than sent, because a reveal against the wrong commitment reverts, costs the gas and leaves the deposit forfeit. Check that the file is this tender's file and this wallet's bid.",
+        say: "That reveal file does not open the commitment the chain holds for this bid: recomputing the commitment from the file's own figures gives a different hash. It is refused rather than sent, because a reveal against the wrong commitment reverts, costs the gas and leaves the deposit forfeit. A file that opens this bid is this tender's file for this bidding address, unedited.",
       },
     ]);
     // Another file may still be tried: the refusal is about this file and not about the bid.
@@ -668,7 +694,7 @@ describe("the address whose commitment is read", () => {
         sender: null,
         deriver: { may: false, because: "no-signature-recovery" },
         attempt: { phase: "none" },
-        unaccountedTx: null,
+        ledger: null,
         fileLoaded: true,
         subjectFrom: "file",
       }).says.map((x) => x.say),
@@ -1005,7 +1031,7 @@ describe("the reveal standing in for the commit surface", () => {
  * product below walks every combination of the eight attempt phases, five chain answers (including
  * not-yet-read), four plans, three sender verdicts, three deriver verdicts, an uploaded file or
  * none, all four subject provenances, both networks, a connected wallet or none, and an outstanding
- * hash or none — 92,160 states — and asserts the properties that must hold in all of them. The
+ * ledger of six — 276,480 states — and asserts the properties that must hold in all of them. The
  * count is asserted below rather than stated here, because a comment with a number in it is the
  * kind of claim that goes stale and gets repeated.
  *
@@ -1022,11 +1048,20 @@ describe("the reveal surface's state space", () => {
   const TX = `0x${"ef".repeat(32)}` as const;
   const WALLET_SAID = "You rejected the request in your wallet.";
 
+  /**
+   * A refusal carries words from one of two places, and the model has to be able to express BOTH or
+   * it cannot catch a regression that mixes them up. Review found the chain's own refusal arriving
+   * here and printing twice; the cross product modelled this field as wallet words only, which is
+   * why the duplicate passed every invariant. One entry below is deliberately a CHAIN sentence, so
+   * the duplicate-sentence invariant can see that shape of mistake.
+   */
   const ATTEMPTS: ReadonlyArray<RevealAttempt> = [
     { phase: "none" },
     { phase: "signing" },
     { phase: "sending" },
-    { phase: "refused", say: WALLET_SAID },
+    { phase: "refused", by: "wallet", say: WALLET_SAID },
+    { phase: "refused", by: "file", say: FILE_NOT_JSON_SAY },
+    { phase: "refused", by: "wallet", say: REVEAL_UNREADABLE_SAY },
     { phase: "unconfirmed", tx: TX },
     { phase: "unaccounted", tx: TX },
     { phase: "reverted", tx: TX },
@@ -1064,6 +1099,20 @@ describe("the reveal surface's state space", () => {
 
   const FROMS: ReadonlyArray<RevealSubject["from"]> = ["record", "file", "connected", "nobody"];
 
+  /**
+   * The ledgers: one per distinct combination of the facts the sentences read off it — nothing at
+   * all, a hash sent, a hash unaccounted for, a hash that reverted (gas spent), and one that
+   * landed. `null` is "no subject, so no facts about one".
+   */
+  const LEDGERS: ReadonlyArray<RevealLedger | null> = [
+    null,
+    emptyLedger(BIDDER),
+    noteSent(emptyLedger(BIDDER), TX),
+    noteUnaccounted(emptyLedger(BIDDER), TX),
+    noteReverted(emptyLedger(BIDDER), TX),
+    noteConfirmed(emptyLedger(BIDDER), TX),
+  ];
+
   /** Every state, as the component can actually assemble one. */
   function* everyState(): Generator<RevealFacts> {
     for (const attempt of ATTEMPTS)
@@ -1075,7 +1124,7 @@ describe("the reveal surface's state space", () => {
                 for (const subjectFrom of FROMS)
                   for (const wrongChain of [false, true])
                     for (const connected of [null, BIDDER] as const)
-                      for (const unaccountedTx of [null, TX] as const)
+                      for (const ledger of LEDGERS)
                         yield {
                           connected,
                           wrongChain,
@@ -1084,13 +1133,22 @@ describe("the reveal surface's state space", () => {
                           sender,
                           deriver,
                           attempt,
-                          unaccountedTx,
+                          ledger,
                           fileLoaded,
                           subjectFrom,
                         };
   }
 
   const states = [...everyState()];
+  /**
+   * The panels, computed ONCE. Nine invariants over 276,480 states is 2.5 million calls if each
+   * test recomputes, and `expect` per state is slower still — so the panels are memoised and each
+   * invariant collects its violations and asserts once. A failing invariant then names every state
+   * that breaks it rather than the first, which is more useful as well as faster.
+   */
+  const panels = states.map((f) => revealPanel(f));
+  const where = (f: RevealFacts) =>
+    `${f.attempt.phase}/${f.target === null ? "unread" : f.target.reveal}/${f.connected === null ? "no-wallet" : "connected"}/use=${f.plan?.use !== undefined && f.plan?.use !== null}/file=${f.fileLoaded}/from=${f.subjectFrom}/ledger=${f.ledger === null ? "none" : f.ledger.sent.length}`;
 
   it("covers a state space worth calling one, and answers for every state in it", () => {
     // The exact size, so shrinking the space is a failing test rather than a quiet loss of cover.
@@ -1104,19 +1162,24 @@ describe("the reveal surface's state space", () => {
         2 * // an uploaded file, or none
         2 * // the right network, or the wrong one
         2 * // a connected wallet, or none
-        2, // an outstanding hash, or none
+        LEDGERS.length,
     );
-    expect(states.length).toBe(92_160);
-    for (const f of states) {
-      const panel = revealPanel(f);
-      // EVERY STATE SAYS SOMETHING. A state that shows controls and no words is the shape of defect
-      // that made "try the next recovery below" appear with no recovery below it.
-      expect([f.attempt.phase, panel.says.length > 0]).toEqual([f.attempt.phase, true]);
+    expect(states.length).toBe(345_600);
+    // EVERY STATE SAYS SOMETHING. A state that shows controls and no words is the shape of defect
+    // that made "try the next recovery below" appear with no recovery below it.
+    const silent: string[] = [];
+    const malformed: string[] = [];
+    for (let i = 0; i < states.length; i++) {
+      const panel = panels[i] as RevealPanel;
+      if (panel.says.length === 0) silent.push(where(states[i] as RevealFacts));
       for (const saying of panel.says) {
-        expect(saying.say.length).toBeGreaterThan(20);
-        expect(["note", "warn"]).toContain(saying.tone);
+        if (saying.say.length <= 20 || (saying.tone !== "note" && saying.tone !== "warn")) {
+          malformed.push(`${where(states[i] as RevealFacts)}: ${saying.say.slice(0, 30)}`);
+        }
       }
     }
+    expect(silent).toEqual([]);
+    expect(malformed).toEqual([]);
   });
 
   /**
@@ -1126,35 +1189,174 @@ describe("the reveal surface's state space", () => {
    * work is worse than an absent one, because the bidder spends the reveal window on it.
    */
   it("never offers a control that cannot work in the state that offers it", () => {
-    for (const f of states) {
-      const { offers } = revealPanel(f);
-      const where = `${f.attempt.phase}/${f.target === null ? "unread" : f.target.reveal}`;
+    const bad: string[] = [];
+    const fail = (f: RevealFacts, why: string) => bad.push(`${where(f)}: ${why}`);
+    for (let i = 0; i < states.length; i++) {
+      const f = states[i] as RevealFacts;
+      const { offers } = panels[i] as RevealPanel;
+      const sealedNow = f.target !== null && f.target.reveal;
+      const use = f.plan?.use ?? null;
       if (offers.includes("send-the-reveal")) {
         // Only for a commitment the chain still calls sealed, a candidate that opened it, and an
         // account the registry will accept.
-        expect([where, f.target !== null && f.target.reveal]).toEqual([where, true]);
-        expect([where, f.plan?.use ?? null]).not.toEqual([where, null]);
-        expect([where, f.sender?.may]).toEqual([where, true]);
-        expect([where, f.wrongChain]).toEqual([where, false]);
+        if (!sealedNow) fail(f, "send-the-reveal with no sealed commitment");
+        if (use === null) fail(f, "send-the-reveal with no matched candidate");
+        if (f.sender?.may !== true) fail(f, "send-the-reveal with no permitted sender");
+        if (f.wrongChain) fail(f, "send-the-reveal on the wrong network");
       }
       if (offers.includes("upload-a-file")) {
         // Only where nothing has opened the commitment: with a candidate already matching, another
         // file cannot become the one used, because the plan returns on the earlier source.
-        expect([where, f.plan?.use ?? null]).toEqual([where, null]);
-        expect([where, f.target !== null && f.target.reveal]).toEqual([where, true]);
+        if (use !== null) fail(f, "upload-a-file beside a matched candidate");
+        if (!sealedNow) fail(f, "upload-a-file with no sealed commitment");
       }
       if (offers.includes("sign-the-secret-again")) {
-        expect([where, f.deriver.may]).toEqual([where, true]);
-        expect([where, f.plan?.next]).toEqual([where, "signature"]);
+        if (!f.deriver.may) fail(f, "sign-the-secret-again where the deriver may not");
+        if (f.plan?.next !== "signature") fail(f, "sign-the-secret-again off the signature path");
       }
-      if (offers.includes("remove-the-file")) expect([where, f.fileLoaded]).toEqual([where, true]);
-      if (offers.includes("connect-a-wallet")) expect([where, f.connected]).toEqual([where, null]);
-      if (offers.includes("switch-the-chain")) expect([where, f.wrongChain]).toEqual([where, true]);
+      if (offers.includes("remove-the-file") && !f.fileLoaded) fail(f, "remove-the-file with none");
+      if (offers.includes("connect-a-wallet") && f.connected !== null) {
+        fail(f, "connect-a-wallet with one connected");
+      }
+      if (offers.includes("switch-the-chain") && !f.wrongChain) fail(f, "switch on the right chain");
       // And nothing at all is offered to a wallet that is not connected except connecting one.
-      if (f.connected === null && f.attempt.phase !== "confirmed" && f.attempt.phase !== "unconfirmed") {
-        expect([where, [...offers]]).toEqual([where, ["connect-a-wallet"]]);
+      if (f.connected === null && offers.some((o: RevealControl) => o !== "connect-a-wallet")) {
+        fail(f, `offered ${offers.join(",")} with no wallet`);
       }
     }
+    expect(bad).toEqual([]);
+  });
+
+  /**
+   * NO SENTENCE DENIES A CONTROL THE SAME STATE OFFERS, AND NONE NAMES ONE THAT IS ABSENT.
+   *
+   * THE PROPERTY THE 92,160-STATE VERSION DID NOT HAVE, and the one the brief is right that no
+   * amount of cell-fixing would have produced. Round 1 told a bidder to try the next recovery while
+   * disabling the control that would: it instructed an action it forbade. Review then found the
+   * mirror image — the panel asked for the reveal file and, beneath the upload, explained that the
+   * upload was not offered. That state passed every invariant here, because none of them related a
+   * sentence that mentions a control to whether the control is present.
+   *
+   * `SENTENCE_CLAIMS` declares the relation and this asserts it in every state. Three more
+   * instances review found by hand are covered by the same assertion rather than by three fixes.
+   */
+  it("never says a thing about a control the state does not match", () => {
+    const bad: string[] = [];
+    for (let i = 0; i < states.length; i++) {
+      const panel = panels[i] as RevealPanel;
+      const said = new Set(panel.says.map((x) => x.say));
+      const offered = new Set(panel.offers);
+      for (const claim of SENTENCE_CLAIMS) {
+        if (!said.has(claim.say)) continue;
+        const at = `${where(states[i] as RevealFacts)} :: "${claim.say.slice(0, 44)}…"`;
+        // The sentence tells the bidder to use it, so the state has to have it.
+        for (const control of claim.requires ?? []) {
+          if (!offered.has(control)) bad.push(`${at} names ${control}, which is not offered`);
+        }
+        // The sentence explains why it is absent, so it had better be absent.
+        for (const control of claim.denies ?? []) {
+          if (offered.has(control)) bad.push(`${at} denies ${control}, which IS offered`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  /**
+   * AND THE TABLE IS NOT EMPTY, WHICH IS THE INVARIANT'S OWN VACUITY PROBLEM.
+   *
+   * Review emptied `SENTENCE_CLAIMS` and every one of the states still passed the invariant that
+   * exists for it: a declaration that can be deleted without consequence is a green mutation one
+   * level up. So the table is checked two ways — its contents written out, and completeness against
+   * the phrases by which a sentence names a control, over the sentences the panel actually emits.
+   * Adding a sentence that says "upload the…" without a claim is then a failing test.
+   */
+  it("relates every sentence that names a control to that control", () => {
+    // The table, by the constant each entry is about and what it claims. Identified by constant
+    // rather than by a text slice: two of them begin with the same words, and the literals are all
+    // written out in their own test anyway.
+    expect(
+      SENTENCE_CLAIMS.map((c) => [
+        [
+          ["CONNECT_TO_LOOK_SAY", CONNECT_TO_LOOK_SAY],
+          ["WRONG_CHAIN_SAY", WRONG_CHAIN_SAY],
+          ["SIGN_AGAIN_SAY", SIGN_AGAIN_SAY],
+          ["ASK_FOR_THE_FILE_SAY", ASK_FOR_THE_FILE_SAY],
+          ["DERIVER_NOT_CONNECTED_SAY", DERIVER_NOT_CONNECTED_SAY],
+          ["FILE_NAMES_SUBJECT_SAY", FILE_NAMES_SUBJECT_SAY],
+          ["READY_SAY", READY_SAY],
+          ["REVERT_NOT_A_FILE_PROBLEM_SAY", REVERT_NOT_A_FILE_PROBLEM_SAY],
+        ].find(([, text]) => text === c.say)?.[0] ?? "a sentence this test does not know",
+        c.requires ?? null,
+        c.denies ?? null,
+      ]),
+    ).toEqual([
+      ["CONNECT_TO_LOOK_SAY", ["connect-a-wallet"], null],
+      ["WRONG_CHAIN_SAY", ["switch-the-chain"], null],
+      ["SIGN_AGAIN_SAY", ["sign-the-secret-again"], null],
+      ["ASK_FOR_THE_FILE_SAY", ["upload-a-file"], null],
+      ["DERIVER_NOT_CONNECTED_SAY", ["upload-a-file"], null],
+      ["FILE_NAMES_SUBJECT_SAY", ["remove-the-file"], null],
+      ["READY_SAY", ["send-the-reveal"], null],
+      ["REVERT_NOT_A_FILE_PROBLEM_SAY", null, ["upload-a-file"]],
+    ]);
+
+    // COMPLETENESS. Every sentence the panel can emit which names a control must carry a claim
+    // about it — collected from the panels themselves rather than from a list of constants, so it
+    // is the sentences that really reach a screen that are checked.
+    const emitted = new Set<string>();
+    for (const panel of panels) {
+      for (const saying of (panel as RevealPanel).says) emitted.add(saying.say);
+    }
+    const claimed = new Map(SENTENCE_CLAIMS.map((c) => [c.say, c]));
+    const undeclared: string[] = [];
+    for (const say of emitted) {
+      for (const { control, phrases } of CONTROL_PHRASES) {
+        if (!phrases.some((phrase: string) => say.includes(phrase))) continue;
+        const claim = claimed.get(say);
+        const names = [...(claim?.requires ?? []), ...(claim?.denies ?? [])];
+        if (!names.includes(control)) {
+          undeclared.push(`"${say.slice(0, 44)}…" names ${control} and declares nothing about it`);
+        }
+      }
+    }
+    expect(undeclared).toEqual([]);
+    // And the phrases themselves are not an empty list either.
+    expect(CONTROL_PHRASES.length).toBe(6);
+    expect(CONTROL_PHRASES.flatMap((c) => c.phrases).length).toBeGreaterThanOrEqual(10);
+  });
+
+  /**
+   * AND THE SENTENCES THAT NAME A CONTROL ARE EMITTED WHERE THE CONTROL IS DECIDED.
+   *
+   * `attemptSayings` cannot see the offers — it is handed a phase and a ledger — so a sentence of
+   * its that named a control would be a claim made by a function with no way to keep it. That is
+   * exactly how the mirror-image defect arrived: `REVERT_NOT_A_FILE_PROBLEM_SAY` was appended to
+   * every `reverted` state from there, including the ones that go on to offer the upload.
+   */
+  it("never lets a sentence about a control come from the function that cannot see them", () => {
+    const named = new Set(SENTENCE_CLAIMS.map((c) => c.say));
+    for (const attempt of ATTEMPTS) {
+      for (const ledger of LEDGERS) {
+        for (const saying of attemptSayings(attempt, ledger)) {
+          expect([attempt.phase, saying.say.slice(0, 40), named.has(saying.say)]).toEqual([
+            attempt.phase,
+            saying.say.slice(0, 40),
+            false,
+          ]);
+        }
+      }
+    }
+  });
+
+  /** A sentence printed twice is a bug, and one of them had a duplicate React key to prove it. */
+  it("never says the same sentence twice in one state", () => {
+    const bad: string[] = [];
+    for (let i = 0; i < states.length; i++) {
+      const said = (panels[i] as RevealPanel).says.map((x) => x.say);
+      if (said.length !== new Set(said).size) bad.push(where(states[i] as RevealFacts));
+    }
+    expect(bad).toEqual([]);
   });
 
   /**
@@ -1164,31 +1366,27 @@ describe("the reveal surface's state space", () => {
    * The two exceptions are the states about a transaction this page itself sent.
    */
   it("keeps an uploaded file removable from every state that could be about the wrong bid", () => {
-    for (const f of states) {
-      const { offers } = revealPanel(f);
+    const bad: string[] = [];
+    for (let i = 0; i < states.length; i++) {
+      const f = states[i] as RevealFacts;
       const settled = f.attempt.phase === "confirmed" || f.attempt.phase === "unconfirmed";
       const expected = f.fileLoaded && !settled && f.connected !== null;
-      expect([f.attempt.phase, f.fileLoaded, offers.includes("remove-the-file")]).toEqual([
-        f.attempt.phase,
-        f.fileLoaded,
-        expected,
-      ]);
+      if ((panels[i] as RevealPanel).offers.includes("remove-the-file") !== expected) {
+        bad.push(`${where(f)}: expected remove-the-file ${expected}`);
+      }
     }
+    expect(bad).toEqual([]);
   });
 
   /** And a bidder is never left with the chain's last word and no way to ask for a newer one. */
   it("offers a way to ask the chain again in every state where its answer is what decides", () => {
-    for (const f of states) {
-      if (f.connected === null) continue;
-      const { offers } = revealPanel(f);
-      const terminal = f.attempt.phase === "confirmed";
-      const reading = f.target === null;
-      if (terminal || reading) continue;
-      expect([f.attempt.phase, offers.includes("read-the-chain-again")]).toEqual([
-        f.attempt.phase,
-        true,
-      ]);
+    const bad: string[] = [];
+    for (let i = 0; i < states.length; i++) {
+      const f = states[i] as RevealFacts;
+      if (f.connected === null || f.attempt.phase === "confirmed" || f.target === null) continue;
+      if (!(panels[i] as RevealPanel).offers.includes("read-the-chain-again")) bad.push(where(f));
     }
+    expect(bad).toEqual([]);
   });
 
   /**
@@ -1199,48 +1397,58 @@ describe("the reveal surface's state space", () => {
    * revert whose fate was perfectly well known.
    */
   it("says nothing was revealed only where no transaction exists at all", () => {
-    for (const f of states) {
-      const said = revealPanel(f).says.map((x) => x.say);
-      if (said.includes(NOTHING_REVEALED_SAY)) {
-        expect([f.attempt.phase, f.unaccountedTx]).toEqual([f.attempt.phase, null]);
-        expect(f.attempt.phase).toBe("refused");
+    const bad: string[] = [];
+    for (let i = 0; i < states.length; i++) {
+      const f = states[i] as RevealFacts;
+      if (!(panels[i] as RevealPanel).says.some((x) => x.say === NOTHING_REVEALED_SAY)) continue;
+      // Not merely "none outstanding" — NONE AT ALL. A revert leaves a transaction and spent gas,
+      // and reading a field a revert never set is what printed this over both.
+      if (anySent(f.ledger)) bad.push(`${where(f)}: said over a transaction that exists`);
+      if (anyGasSpent(f.ledger)) bad.push(`${where(f)}: said over spent gas`);
+      // And only of a WALLET's refusal: a reveal file that would not parse is not a statement
+      // about a transaction at all, so pairing it with one answers a question nobody asked.
+      if (f.attempt.phase !== "refused") {
+        bad.push(`${where(f)}: said outside a refusal`);
+      } else if (f.attempt.by !== "wallet") {
+        bad.push(`${where(f)}: said about a ${f.attempt.by} refusal, not a wallet's`);
       }
     }
+    expect(bad).toEqual([]);
   });
 
   it("warns about an attempt of unknown fate only where one is actually outstanding", () => {
-    for (const f of states) {
-      const said = revealPanel(f).says.map((x) => x.say);
-      if (said.includes(EARLIER_ATTEMPT_SAY)) {
-        const outstanding = f.unaccountedTx !== null || f.attempt.phase === "unaccounted";
-        expect([f.attempt.phase, outstanding]).toEqual([f.attempt.phase, true]);
-        // And never beside the sentence that says the fate IS known.
-        if (f.attempt.phase === "reverted") {
-          expect(f.unaccountedTx).not.toBe(null);
-        }
+    const bad: string[] = [];
+    for (let i = 0; i < states.length; i++) {
+      const f = states[i] as RevealFacts;
+      if (!(panels[i] as RevealPanel).says.some((x) => x.say === EARLIER_ATTEMPT_SAY)) continue;
+      // Only where a hash's fate really is unestablished — including beside a later revert, where
+      // both facts hold at once and a surface that says only one is wrong about the other.
+      if (!anyUnaccounted(f.ledger) && f.attempt.phase !== "unaccounted") {
+        bad.push(`${where(f)}: warned with nothing outstanding`);
       }
     }
+    expect(bad).toEqual([]);
   });
 
   it("never prints two sentences that contradict each other about the same transaction", () => {
-    for (const f of states) {
-      const said = revealPanel(f).says.map((x) => x.say);
-      // "still sealed, gas spent" and "already revealed" cannot both be true.
-      expect([f.attempt.phase, said.includes(REVEAL_REVERTED_SAY) && said.includes(ALREADY_REVEALED_SAY)]).toEqual([
-        f.attempt.phase,
-        false,
-      ]);
-      // nor "nothing was revealed" and anything about an outstanding hash.
-      expect([
-        f.attempt.phase,
-        said.includes(NOTHING_REVEALED_SAY) && said.includes(EARLIER_ATTEMPT_SAY),
-      ]).toEqual([f.attempt.phase, false]);
-      // nor "revealed" and "still sealed".
-      expect([
-        f.attempt.phase,
-        said.includes(REVEAL_SENT_SAY) && said.includes(REVEAL_REVERTED_SAY),
-      ]).toEqual([f.attempt.phase, false]);
+    const incompatible: ReadonlyArray<readonly [string, string, string]> = [
+      [REVEAL_REVERTED_SAY, ALREADY_REVEALED_SAY, "still sealed / already revealed"],
+      [NOTHING_REVEALED_SAY, EARLIER_ATTEMPT_SAY, "no transaction / one outstanding"],
+      [REVEAL_SENT_SAY, REVEAL_REVERTED_SAY, "revealed / still sealed"],
+      [NOTHING_REVEALED_SAY, REVEAL_UNCONFIRMED_SAY, "no transaction / one submitted"],
+      [REVEAL_SENT_SAY, EARLIER_ATTEMPT_SAY, "revealed / fate unknown"],
+      [REVEAL_SENT_SAY, ASK_FOR_THE_FILE_SAY, "revealed / still needs a secret"],
+      [ALREADY_REVEALED_SAY, EARLIER_ATTEMPT_SAY, "already revealed / fate unknown"],
+      [ALREADY_REVEALED_SAY, READY_SAY, "already revealed / ready to reveal"],
+    ];
+    const bad: string[] = [];
+    for (let i = 0; i < states.length; i++) {
+      const said = new Set((panels[i] as RevealPanel).says.map((x) => x.say));
+      for (const [a, b, label] of incompatible) {
+        if (said.has(a) && said.has(b)) bad.push(`${where(states[i] as RevealFacts)}: ${label}`);
+      }
     }
+    expect(bad).toEqual([]);
   });
 
   /** The chain's word is the last word, so what this page believed about its own attempt yields. */
@@ -1255,7 +1463,7 @@ describe("the reveal surface's state space", () => {
         sender: null,
         deriver: { may: false, because: "no-signature-recovery" },
         attempt,
-        unaccountedTx: TX,
+        ledger: noteUnaccounted(emptyLedger(BIDDER), TX),
         fileLoaded: false,
         subjectFrom: "record",
       }).says.map((x) => x.say);
@@ -1272,8 +1480,8 @@ describe("the reveal surface's state space", () => {
       plan: null,
       sender: null,
       deriver: { may: false, because: "no-signature-recovery" },
-      attempt: { phase: "refused", say: WALLET_SAID },
-      unaccountedTx: null,
+      attempt: { phase: "refused", by: "wallet", say: WALLET_SAID },
+      ledger: null,
       fileLoaded: false,
       subjectFrom: "record",
     }).says.map((x) => x.say);
@@ -1295,7 +1503,7 @@ describe("the four states that cost three rounds of review", () => {
     sender: { may: true, bidder: BIDDER },
     deriver: { may: false, because: "no-signature-recovery" },
     attempt: { phase: "none" },
-    unaccountedTx: null,
+    ledger: null,
     fileLoaded: false,
     subjectFrom: "record",
     ...over,
@@ -1303,12 +1511,15 @@ describe("the four states that cost three rounds of review", () => {
 
   /** ROUND 1'S DEFECT. A reveal that was sent reported that nothing was revealed. */
   it("never says nothing was revealed over a transaction that exists", () => {
-    const unconfirmed = revealPanel(base({ attempt: { phase: "unconfirmed", tx: TX }, unaccountedTx: TX }));
+    const unconfirmed = revealPanel(base({ attempt: { phase: "unconfirmed", tx: TX }, ledger: noteUnaccounted(emptyLedger(BIDDER), TX) }));
     expect(unconfirmed.says.map((x) => x.say)).toEqual([REVEAL_UNCONFIRMED_SAY]);
     // Including the state the round-2 review found: a retry whose wallet refuses, with an earlier
     // hash still outstanding. The refusal is shown; the false sentence is not.
     const retryRefused = revealPanel(
-      base({ attempt: { phase: "refused", say: "You rejected the request." }, unaccountedTx: TX }),
+      base({
+        attempt: { phase: "refused", by: "wallet", say: "You rejected the request." },
+        ledger: noteUnaccounted(emptyLedger(BIDDER), TX),
+      }),
     );
     expect(retryRefused.says.map((x) => x.say)).toEqual([
       EARLIER_ATTEMPT_SAY,
@@ -1321,11 +1532,11 @@ describe("the four states that cost three rounds of review", () => {
   /** ROUND 2'S DEFECT. The button latched off while the chain still reported the bid sealed. */
   it("offers the reveal again after a failed attempt, because the chain still says sealed", () => {
     for (const attempt of [
-      { phase: "refused", say: "You rejected the request." },
+      { phase: "refused", by: "wallet", say: "You rejected the request." },
       { phase: "unaccounted", tx: TX },
       { phase: "reverted", tx: TX },
     ] as RevealAttempt[]) {
-      const panel = revealPanel(base({ attempt, unaccountedTx: attempt.phase === "refused" ? null : TX }));
+      const panel = revealPanel(base({ attempt, ledger: attempt.phase === "refused" ? null : noteUnaccounted(emptyLedger(BIDDER), TX) }));
       expect([attempt.phase, panel.offers.includes("send-the-reveal")]).toEqual([
         attempt.phase,
         true,
@@ -1358,7 +1569,7 @@ describe("the four states that cost three rounds of review", () => {
     expect(panel.offers).not.toContain("upload-a-file");
     expect(said).toContain(REVERT_NOT_A_FILE_PROBLEM_SAY);
     expect(REVERT_NOT_A_FILE_PROBLEM_SAY).toBe(
-      "Another reveal file will not help here, so none is asked for: the secret that was sent already matched this tender's commitment, and every other file either matches the same commitment or is refused by the same check. This is why the upload is not offered in this state.",
+      "Another reveal file will not help while this one still opens the commitment, so none is asked for: the secret that was sent already matched this tender's commitment, and every other file either matches that same commitment or is refused by the same check.",
     );
   });
 
@@ -1418,7 +1629,7 @@ describe("what asking the chain again settles", () => {
   it("leaves every other phase alone, because there is nothing outstanding to settle", () => {
     for (const attempt of [
       { phase: "none" },
-      { phase: "refused", say: "no" },
+      { phase: "refused", by: "wallet", say: "no" },
       { phase: "reverted", tx: TX },
       { phase: "confirmed", tx: TX },
     ] as RevealAttempt[]) {
@@ -1433,7 +1644,7 @@ describe("what asking the chain again settles", () => {
     expect(walletBusy({ phase: "sending" })).toBe(true);
     for (const attempt of [
       { phase: "none" },
-      { phase: "refused", say: "no" },
+      { phase: "refused", by: "wallet", say: "no" },
       { phase: "unconfirmed", tx: TX },
       { phase: "unaccounted", tx: TX },
       { phase: "reverted", tx: TX },
@@ -1571,6 +1782,24 @@ describe("the reveal surface renders the enumeration rather than restating it", 
     expect(drop).not.toContain("setNamedRecord");
   });
 
+  it("keys the transaction facts and the activity to the bid being opened", () => {
+    const src = code(REVEAL);
+    // The behavioural test proves `ledgerFor` and `attemptForSubject` key correctly; only the text
+    // can say the component asks them. Review's mutation of this wiring was measured green.
+    expect(src).toContain("const bidLedger = ledgerFor(ledger, subject);");
+    expect(src).toContain("const attempt = attemptForSubject(heldAttempt, ledger, subject);");
+    // And nothing below reads the unkeyed state directly: `heldAttempt` and `ledger` exist only to
+    // be keyed, so a use of either anywhere else is a fact about one bid shown on another's panel.
+    const keyed = "const attempt = attemptForSubject(heldAttempt, ledger, subject);";
+    const after = src.slice(src.indexOf(keyed) + keyed.length);
+    expect(after).not.toMatch(/\bheldAttempt\b/);
+    expect(after).toContain("ledger: bidLedger,");
+    expect(after).toContain("attempt,");
+    // The only bare `ledger` after the keying is that field's name in the facts object: everything
+    // else reads `bidLedger`, which is the keyed one.
+    expect((after.match(/(?<![A-Za-z])ledger(?![A-Za-z])/g) ?? []).length).toBe(1);
+  });
+
   it("re-asserts the sender, and re-asks the chain, inside the call that sends the reveal", () => {
     const src = code(REVEAL);
     const body = revealBody(src);
@@ -1607,20 +1836,76 @@ describe("the reveal surface renders the enumeration rather than restating it", 
     const src = code(REVEAL);
     const body = revealBody(src);
     // `refused` is set from the write's own catch, before any receipt is waited for.
-    expect(body.indexOf('setAttempt({ phase: "refused", say: describeTxError(e) })')).toBeGreaterThan(
-      body.indexOf("writeContractAsync({"),
-    );
-    expect(body.indexOf('setAttempt({ phase: "refused", say: describeTxError(e) })')).toBeLessThan(
-      body.indexOf("waitForTransactionReceipt("),
-    );
-    // And the hash is recorded as outstanding from the receipt's own catch, as two separate facts.
-    expect(body).toContain("setUnaccountedTx(txHash)");
+    // THE CHAIN'S ANSWER REACHES THE PANEL THROUGH `target` AND ONLY THROUGH IT. A failed
+    // pre-flight read was recorded as a wallet refusal carrying the chain's own sentence, which
+    // printed it twice. `onlyOnce` now makes the duplicate impossible, so what is left to assert is
+    // the attribution: these are the wallet's words, and `fresh.say` is not the wallet's.
+    expect(body).toContain("const fresh = revealTarget(");
+    expect(body).not.toContain("say: fresh.say");
+    expect(body).toMatch(/if \(!fresh\.reveal\) \{[\s\S]{0,400}setAttempt\(\{ phase: "none" \}\)/);
+    const walletRefused = 'setAttempt({ phase: "refused", by: "wallet", say: describeTxError(e) })';
+    expect(body.indexOf(walletRefused)).toBeGreaterThan(body.indexOf("writeContractAsync({"));
+    expect(body.indexOf(walletRefused)).toBeLessThan(body.indexOf("waitForTransactionReceipt("));
+    // THE G7 GUARANTEE: the hash is held the moment the wallet returns it, BEFORE the receipt is
+    // waited for. Round 1 established it, round 3's rewrite dropped it with its comment and its
+    // mutation, and during the wait no hash was on screen. It is the ledger's first write now.
+    expect(body).toContain("noteSent(");
+    expect(body.indexOf("noteSent(")).toBeGreaterThan(body.indexOf("writeContractAsync({"));
+    expect(body.indexOf("noteSent(")).toBeLessThan(body.indexOf("waitForTransactionReceipt("));
+    // And each outcome records its own durable fact, after the wait, as facts separate from the
+    // activity that produced them.
     expect(body).toContain('setAttempt({ phase: "unconfirmed", tx: txHash })');
-    expect(body.indexOf("setUnaccountedTx(txHash)")).toBeGreaterThan(
-      body.indexOf("waitForTransactionReceipt("),
-    );
-    // The receipt's status decides reverted against confirmed, separately from either catch.
-    expect(body).toContain('status === "success" ? { phase: "confirmed", tx: txHash } : { phase: "reverted", tx: txHash }');
+    expect(body).toContain("noteUnaccounted(sentLedger, txHash)");
+    expect(body).toContain("noteConfirmed(sentLedger, txHash)");
+    expect(body).toContain("noteReverted(sentLedger, txHash)");
+    for (const note of ["noteUnaccounted(", "noteConfirmed(", "noteReverted("]) {
+      expect([note, body.indexOf(note) > body.indexOf("waitForTransactionReceipt(")]).toEqual([
+        note,
+        true,
+      ]);
+    }
+  });
+
+  /**
+   * THE THREE DECISIONS THAT HAD NO EVIDENCE. `recheck()` is the ONLY thing that settles an
+   * unaccounted hash; `dropFile`'s reset is the only thing closing the shortest on-screen path to
+   * the sentence/control defect; and nothing asserted that any control is disabled while a wallet
+   * prompt is open, because `!busy` used to sit inside the mutated gate and the rewrite moved it
+   * out of one.
+   */
+  it("wires the chain re-read to the transition that settles an unaccounted hash", () => {
+    const src = code(REVEAL);
+    const body = src.slice(src.indexOf("async function recheck()"), src.indexOf("async function reveal()"));
+    expect(body.length).toBeGreaterThan(0);
+    expect(body).toContain("setAttempt(settleAttempt(attempt, await look()))");
+    // And the control the panel offers is the one wired to it.
+    expect(src).toContain("void recheck()");
+  });
+
+  it("clears the activity when an uploaded file is removed, so its words go with it", () => {
+    const src = code(REVEAL);
+    const drop = src.slice(src.indexOf("function dropFile()"), src.indexOf("const tx ="));
+    expect(drop).toContain("setFile(null)");
+    expect(drop).toContain('setAttempt({ phase: "none" })');
+    // The ledger is NOT cleared: a transaction that was sent for this bid was still sent, whatever
+    // the panel is about now, and `ledgerFor` is what keys it to a subject.
+    expect(drop).not.toContain("setLedger");
+  });
+
+  it("disables every control it offers while a wallet prompt is open", () => {
+    const src = code(REVEAL);
+    expect(src).toContain("const busy = walletBusy(attempt)");
+    // Counted, not sought, so a control added later inherits the rule — the same shape as the
+    // pinned-account check, for the same reason.
+    const controls = [...src.matchAll(/<(button|input)\b([\s\S]*?)>/g)].map((m) => ({
+      tag: m[1],
+      attrs: m[2] ?? "",
+    }));
+    expect(controls.length).toBeGreaterThanOrEqual(7);
+    const undisabled = controls
+      .filter((c) => !c.attrs.includes("disabled={busy}"))
+      .map((c) => `${c.tag}: ${c.attrs.replace(/\s+/g, " ").slice(0, 60)}`);
+    expect(undisabled).toEqual([]);
   });
 
   it("treats a chain read that failed as an answer of its own, not as an empty commitment", () => {
@@ -1643,5 +1928,266 @@ describe("the reveal surface renders the enumeration rather than restating it", 
     ]) {
       expect([sentence, src.includes(sentence)]).toEqual([sentence, false]);
     }
+  });
+});
+
+/**
+ * EVERY SENTENCE THIS SURFACE CAN SHOW, WRITTEN OUT.
+ *
+ * This is the project's oldest standing rule — a refusal is asserted as the literal, because an
+ * imported constant only ever proves that the module agrees with itself — and the state-space
+ * rewrite traded it for identity comparison without saying so. Review found eleven of twenty-six
+ * sentences with no literal anywhere, five of which HAD one before the rewrite and two of those
+ * reworded in the same diff. The consequence it named: `REVEAL_UNCONFIRMED_SAY` could be reworded
+ * back to "Do not send it again" — the sentence round 2 removed as actively harmful — with all 132
+ * mutations green.
+ *
+ * Identity is right for the invariants above: they ask whether THIS sentence appeared in THIS
+ * state, and spelling is not that question. It is not a substitute for the literal, and the two
+ * answer different things. Every constant is here, and the harness has one reword mutation each.
+ */
+describe("every sentence this surface can show", () => {
+  it("writes out every sentence this surface can show", () => {
+    const sentences: ReadonlyArray<readonly [string, string]> = [
+    [REVEAL_UNREADABLE_SAY, "The commitment this tender holds for your bid could not be read from the chain just now, so no reveal is offered. The commitment is the only thing that can tell you whether a secret is the right one, and a reveal sent without it would be a transaction nobody could check. Try again in a moment."],
+    [NO_COMMITMENT_SAY, "This tender holds no sealed bid from this address, so there is nothing here to reveal. If the bid was committed from a different wallet, connect that wallet: the commitment belongs to the address that sent it."],
+    [ALREADY_REVEALED_SAY, "This bid has already been revealed, and the registry has its price and delivery time. Nothing further is needed and nothing is offered: a second reveal would only revert, and the deposit is settled with the award rather than with the reveal."],
+    [RECORD_REJECTED_SAY, "This browser's own record of the bid does not open the commitment the chain holds: its recomputed commitment is a different hash. The record is not used, because a reveal computed from it would revert and could not be sent again."],
+    [DERIVED_REJECTED_SAY, "The secret re-derived from that signature does not open the commitment the chain holds. Signing the same message is only repeatable while the wallet signs the same way, which is not something the standard guarantees, so the signature is not used."],
+    [FILE_REJECTED_SAY, "That reveal file does not open the commitment the chain holds for this bid: recomputing the commitment from the file's own figures gives a different hash. It is refused rather than sent, because a reveal against the wrong commitment reverts, costs the gas and leaves the deposit forfeit. A file that opens this bid is this tender's file for this bidding address, unedited."],
+    [DERIVER_NOT_CONNECTED_SAY, "The secret for this bid was derived from the signature of the address shown above, and only that address can produce it again. The wallet connected now would sign the same message into a different secret, which would not open the commitment, so no signature is offered. Connect that address, or upload the reveal file."],
+    [CONNECT_TO_REVEAL_SAY, "Connect the wallet that committed this bid. The registry recomputes the commitment over the account that sends the reveal, so the reveal can only come from the address that sealed it."],
+    [NOT_THE_BIDDER_SAY, "The wallet connected now is not the address this bid was committed from, so the reveal is not offered. The registry recomputes the commitment over whichever account sends it, so a reveal sent from here would revert with a commitment mismatch, cost the gas and leave the bid unrevealed. Connect the bidding address shown above — for a bid placed by a company Safe, that is the Safe itself and not an owner's own wallet."],
+    [FILE_NAMES_SUBJECT_SAY, "The bid being read is the one named inside the reveal file you uploaded, and not the wallet connected now — this browser holds no record of a bid from that wallet. If the file is not this company's bid for this tender, remove it: everything on this panel is about the address the file names."],
+    [DROP_FILE_SAY, "Removing the file puts this panel back to the bid your own browser and your connected wallet point at. It sends nothing, keeps this browser's own record of your bid, and deletes nothing from your disk."],
+    [NO_FILE_CHOSEN_SAY, "No file was read, so nothing was checked. Choose the JSON file this application downloaded when the bid was sealed."],
+    [FILE_NOT_JSON_SAY, "That file is not the reveal file: its contents are not JSON at all. The reveal file is the one this application downloaded when the bid was sealed, named sealedrfq-bid-<tender>-<address>.json."],
+    [CONNECT_TO_LOOK_SAY, "Connect a wallet to open a sealed bid. Which bid there is to open, and which account may open it, are both facts about an address rather than about your sign-in."],
+    [READING_COMMITMENT_SAY, "Reading the commitment this tender holds for your bid, which is what every candidate secret is checked against."],
+    [WRONG_CHAIN_SAY, "Your wallet is on a different network from the tender. Switch it before revealing: a reveal sent on another network reaches no registry at all, and this one's reveal window keeps running."],
+    [SIGN_AGAIN_SAY, "The secret for this bid was derived from a wallet signature, so it can be produced again by signing the same message from the address named above. The signature is checked against the commitment before anything is offered."],
+    [REVEAL_SENT_SAY, "Revealed. The registry now holds your price and your delivery time, and they are compared against the other revealed bids at award. Keep the reveal file until the tender is awarded and your deposit is settled."],
+    [REVEAL_UNCONFIRMED_SAY, "Your wallet submitted the reveal and returned its hash, so that transaction exists — what failed is this page reading its receipt. Until the chain is asked again this page cannot say what became of it: if it landed, this bid is already revealed and nothing further is needed, and if it did not, the bid is still sealed and can still be revealed. The hash is above."],
+    [EARLIER_ATTEMPT_SAY, "A reveal was submitted from this page earlier and this page never established what became of it; its hash is above. If it landed, this bid is already revealed and nothing further is needed. If it did not, the bid is still sealed: a second reveal that arrives after a first one reverts and costs only its gas, which is cheaper than a reveal window that closes."],
+    [REVEAL_SURFACE_SAY, "A sealed bid is opened by re-supplying the exact secret it was sealed with. Every candidate secret is checked by recomputing the commitment and comparing it against the one this tender holds on chain, so nothing is sent on the strength of where it came from."],
+    [READY_SAY, "The secret below opens the commitment this tender holds, and the wallet connected is the address the commitment names, so the reveal is offered. Check the price and the delivery time against what you sealed before you send it: the reveal opens the bid at those figures and they cannot be changed afterwards."],
+    [ASK_FOR_THE_FILE_SAY, "Nothing this browser holds opens the commitment this tender holds, so the reveal file is what is needed: upload the JSON file this application made you download when you sealed the bid. It is read in this browser, its commitment is recomputed here, and it never leaves the page."],
+    [NOTHING_REVEALED_SAY, "Nothing was revealed: no reveal transaction has been submitted from this page for this bid, so the bid is exactly as it was and nothing has been spent on it."],
+    [REVEAL_REVERTED_SAY, "The reveal transaction was mined and reverted, so the bid is still sealed and the gas is spent. The secret was not the problem: the figures sent recomputed to exactly the commitment this tender holds, which is the only reason they were offered at all. What the registry refuses over now is the account that sent it, the reveal window having closed, or this bid having already been revealed — by an earlier attempt from this page, most likely. Read the chain again to see which, before the window closes."],
+    [REVERT_NOT_A_FILE_PROBLEM_SAY, "Another reveal file will not help while this one still opens the commitment, so none is asked for: the secret that was sent already matched this tender's commitment, and every other file either matches that same commitment or is refused by the same check."],
+    ];
+    for (const [actual, written] of sentences) {
+      expect(actual).toBe(written);
+    }
+    // And the list is the whole list: a sentence added to the module without a literal here is a
+    // sentence nothing holds, which is how five of them lost theirs.
+    const declared = readFileSync(join(process.cwd(), "lib/v2/bidReveal.ts"), "utf8");
+    const exported = [...declared.matchAll(/^export const ([A-Z_]+_SAY) =$/gm)].map((m) => m[1]);
+    expect(exported.length).toBe(sentences.length);
+  });
+});
+
+/**
+ * ============================================================================================
+ * THE TRANSITIONS — and why they are a ledger rather than a table
+ * ============================================================================================
+ *
+ * `revealPanel` is exhaustive over states and blind to how a state was reached, which is where the
+ * remaining false sentences lived. The mechanism each time was that the current activity was
+ * replaced WHOLESALE and a fact established by the activity it replaced went with it: "nothing was
+ * spent" printed over a revert's gas, and the hash the wallet had returned left the screen while
+ * its receipt was being waited for.
+ *
+ * I did not build a transition table. A table of (state, event) → state would not have caught
+ * either, because neither transition went anywhere unexpected — both FORGOT. What the sentences
+ * read are four durable facts, and the property that makes them safe is MONOTONICITY: nothing that
+ * became true may stop being true. That is one assertion over every write, and it does not grow as
+ * the square of the phases.
+ */
+describe("the facts a change of state may not drop", () => {
+  const TX = `0x${"ef".repeat(32)}` as const;
+  const TX2 = `0x${"ab".repeat(32)}` as const;
+
+  const LEDGERS: ReadonlyArray<RevealLedger> = [
+    emptyLedger(BIDDER),
+    noteSent(emptyLedger(BIDDER), TX),
+    noteUnaccounted(emptyLedger(BIDDER), TX),
+    noteReverted(emptyLedger(BIDDER), TX),
+    noteConfirmed(emptyLedger(BIDDER), TX),
+    noteReverted(noteUnaccounted(emptyLedger(BIDDER), TX), TX2),
+  ];
+  const WRITES: ReadonlyArray<[string, (l: RevealLedger, tx: `0x${string}`) => RevealLedger]> = [
+    ["noteSent", noteSent],
+    ["noteUnaccounted", noteUnaccounted],
+    ["noteReverted", noteReverted],
+    ["noteConfirmed", noteConfirmed],
+  ];
+
+  /**
+   * THE WHOLE PROPERTY, IN ONE TEST. Every write, against every ledger, with a new hash and with
+   * one already there: nothing that was true stops being true, and a hash never leaves `sent`.
+   */
+  it("never drops a fact: every write appends and none removes", () => {
+    for (const [name, write] of WRITES) {
+      for (const before of LEDGERS) {
+        for (const tx of [TX, TX2] as const) {
+          const after = write(before, tx);
+          const where = `${name} over ${JSON.stringify(before)} with ${tx.slice(0, 6)}`;
+          // Every hash that was sent is still sent, and the new one is too.
+          for (const h of before.sent) {
+            expect([where, h, after.sent.includes(h)]).toEqual([where, h, true]);
+          }
+          expect([where, after.sent.includes(tx)]).toEqual([where, true]);
+          // Every revert is still a revert: gas that was spent stays spent.
+          for (const h of before.reverted) {
+            expect([where, h, after.reverted.includes(h)]).toEqual([where, h, true]);
+          }
+          // AND THE WRITE RECORDS ITS OWN FACT. Monotonicity alone passes a write that preserves
+          // everything and adds nothing, which is a `noteReverted` that forgets the revert.
+          if (name === "noteReverted") {
+            expect([where, after.reverted.includes(tx)]).toEqual([where, true]);
+          }
+          if (name === "noteUnaccounted") {
+            expect([where, after.unaccounted.includes(tx)]).toEqual([where, true]);
+          }
+          if (name === "noteConfirmed") {
+            expect([where, after.confirmed]).toEqual([where, before.confirmed ?? tx]);
+          }
+          // A landed reveal is never unlanded.
+          if (before.confirmed !== null) {
+            expect([where, after.confirmed]).toEqual([where, before.confirmed]);
+          }
+          // The subject never changes under a write: facts are about one bid.
+          expect([where, after.subject]).toEqual([where, before.subject]);
+          // And the derived answers only ever go from false to true.
+          for (const [label, fn] of [
+            ["anySent", anySent],
+            ["anyGasSpent", anyGasSpent],
+          ] as const) {
+            if (fn(before)) expect([where, label, fn(after)]).toEqual([where, label, true]);
+          }
+        }
+      }
+    }
+  });
+
+  /**
+   * THE ONE EXCEPTION, AND IT IS NOT A DROP. A landed reveal answers "what became of it" for every
+   * outstanding hash, so `noteConfirmed` settles them — the hashes stay in `sent`, because they
+   * were sent. Nothing else clears `unaccounted`, which is what makes the warning survive the
+   * refusal that used to erase it.
+   */
+  it("settles outstanding hashes only when one has landed, and keeps them in the record", () => {
+    const outstanding = noteUnaccounted(emptyLedger(BIDDER), TX);
+    expect(anyUnaccounted(outstanding)).toBe(true);
+    const landed = noteConfirmed(outstanding, TX2);
+    expect(anyUnaccounted(landed)).toBe(false);
+    expect(landed.sent).toContain(TX);
+    expect(landed.sent).toContain(TX2);
+    // Every other write leaves it outstanding.
+    for (const write of [noteSent, noteReverted]) {
+      expect([write.name, anyUnaccounted(write(outstanding, TX2))]).toEqual([write.name, true]);
+    }
+  });
+
+  /** A hash is recorded once, however many times the same outcome is noted. */
+  it("records a hash once, so a retried note does not double it", () => {
+    const once = noteSent(emptyLedger(BIDDER), TX);
+    expect(noteSent(once, TX).sent).toEqual([TX]);
+    expect(noteSent(once, TX.toUpperCase() as `0x${string}`).sent).toEqual([TX]);
+  });
+
+  /**
+   * THE DEFECT, EXACTLY. A revert, then declining the retry in the wallet. The old version read a
+   * nullable hash that a revert never set, so `refused` printed "nothing was revealed and nothing
+   * was spent" over spent gas and dropped the reverted hash from the panel.
+   */
+  it("does not say nothing was spent after a revert", () => {
+    const afterRevert = noteReverted(emptyLedger(BIDDER), TX);
+    expect(anyGasSpent(afterRevert)).toBe(true);
+    const said = attemptSayings({ phase: "refused", by: "wallet", say: "You rejected the request." }, afterRevert)
+      .map((x) => x.say);
+    expect(said).not.toContain(NOTHING_REVEALED_SAY);
+    expect(said).toEqual(["You rejected the request."]);
+    // And the hash is still on the panel, because the hash still exists.
+    expect(latestHash(afterRevert)).toBe(TX);
+    const panel = revealPanel({
+      connected: BIDDER,
+      wrongChain: false,
+      target: revealTarget({ ok: true, commitHash: COMMITTED, revealed: false }),
+      plan: { use: { source: "record", secret: sealed() }, rejected: [], next: null },
+      sender: { may: true, bidder: BIDDER },
+      deriver: { may: false, because: "no-signature-recovery" },
+      attempt: { phase: "refused", by: "wallet", say: "You rejected the request." },
+      ledger: afterRevert,
+      fileLoaded: false,
+      subjectFrom: "record",
+    });
+    expect(panel.shows).toContain("the-transaction");
+    expect(panel.says.map((x) => x.say)).not.toContain(NOTHING_REVEALED_SAY);
+  });
+
+  /** And where no transaction exists at all, it is still said — the sentence is not merely gone. */
+  it("still says nothing was revealed where no transaction exists", () => {
+    const said = attemptSayings(
+      { phase: "refused", by: "wallet", say: "You rejected the request." },
+      emptyLedger(BIDDER),
+    ).map((x) => x.say);
+    expect(said).toEqual([NOTHING_REVEALED_SAY, "You rejected the request."]);
+    expect(attemptSayings({ phase: "refused", by: "wallet", say: "no" }, null).map((x) => x.say)).toContain(
+      NOTHING_REVEALED_SAY,
+    );
+  });
+
+  /**
+   * AND THE FACTS ARE ABOUT ONE BID. A pending reveal of a Safe's commitment is not a fact about an
+   * owner's, and carrying it across a change of subject is the same class of mistake in the other
+   * direction.
+   */
+  it("does not carry one bid's transaction facts onto another's panel", () => {
+    const held = noteReverted(emptyLedger(BIDDER), TX);
+    expect(ledgerFor(held, BIDDER)).toBe(held);
+    expect(ledgerFor(held, BIDDER.toUpperCase() as `0x${string}`)).toBe(held);
+    expect(ledgerFor(held, ANOTHER)).toEqual(emptyLedger(ANOTHER));
+    expect(ledgerFor(held, null)).toBe(null);
+    // The activity goes with it: a prompt open for one bid is not an open prompt for another.
+    expect(attemptForSubject({ phase: "sending" }, held, BIDDER)).toEqual({ phase: "sending" });
+    expect(attemptForSubject({ phase: "sending" }, held, ANOTHER)).toEqual({ phase: "none" });
+    expect(attemptForSubject({ phase: "sending" }, held, null)).toEqual({ phase: "none" });
+    expect(attemptForSubject({ phase: "sending" }, null, BIDDER)).toEqual({ phase: "none" });
+  });
+
+  /**
+   * THE SECOND `never`, on the half it was missing. `attemptSayings` forced a new phase to declare
+   * what it SAYS; nothing forced it to declare what it OFFERS, so a ninth phase compiled with no
+   * controls at all. Both halves are exhaustive now.
+   */
+  it("forces a new phase to declare its controls and not only its words", () => {
+    const owned: ReadonlyArray<[RevealAttempt["phase"], ReadonlyArray<string> | null]> = [
+      ["confirmed", []],
+      ["unconfirmed", ["read-the-chain-again"]],
+      ["none", null],
+      ["signing", null],
+      ["sending", null],
+      ["refused", null],
+      ["unaccounted", null],
+      ["reverted", null],
+    ];
+    for (const [phase, expected] of owned) {
+      const attempt = (
+        phase === "refused"
+          ? { phase, by: "wallet" as const, say: "no" }
+          : phase === "none" || phase === "signing" || phase === "sending"
+            ? { phase }
+            : { phase, tx: TX }
+      ) as RevealAttempt;
+      expect([phase, attemptOwnsThePanel(attempt, BIDDER)]).toEqual([phase, expected]);
+    }
+    // Every phase in the union is in that list, so a ninth one has to be added here as well.
+    expect(owned.length).toBe(8);
+    // With no wallet, the chain cannot be asked about anybody, so connecting one comes first.
+    expect(attemptOwnsThePanel({ phase: "unconfirmed", tx: TX }, null)).toEqual([
+      "connect-a-wallet",
+    ]);
   });
 });

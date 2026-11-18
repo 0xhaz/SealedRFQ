@@ -8,8 +8,17 @@ import {
   DROP_FILE_SAY,
   REVEAL_SURFACE_SAY,
   type RevealAttempt,
+  type RevealLedger,
   type RevealSecret,
+  attemptForSubject,
+  emptyLedger,
+  latestHash,
+  ledgerFor,
   mayRederive,
+  noteConfirmed,
+  noteReverted,
+  noteSent,
+  noteUnaccounted,
   mayRevealFrom,
   readRevealFile,
   recordForSubject,
@@ -100,18 +109,28 @@ export function RevealBid({
   const [file, setFile] = useState<RevealSecret | null>(null);
   /** What `getBid` answered, or `{ ok: false }` when it would not answer at all. */
   const [chainBid, setChainBid] = useState<CommitmentRead | null>(null);
-  /** How far a reveal transaction has got. One value, so no two booleans can disagree. */
-  const [attempt, setAttempt] = useState<RevealAttempt>({ phase: "none" });
+  /** The current activity. One value, so no two booleans can disagree. */
+  const [heldAttempt, setAttempt] = useState<RevealAttempt>({ phase: "none" });
   /**
-   * A hash whose fate this page never established. A DIFFERENT FACT from `attempt`: conflating the
-   * two printed "this page does not know what became of it" above "was mined and reverted".
+   * The durable facts about reveal transactions for this bid: every hash the wallet returned, which
+   * of them went unaccounted for, which reverted, and which landed. Append-only and keyed to the
+   * subject, because `attempt` is replaced wholesale and a fact established by the activity it
+   * replaces must not go with it.
    */
-  const [unaccountedTx, setUnaccountedTx] = useState<Hex | null>(null);
+  const [ledger, setLedger] = useState<RevealLedger | null>(null);
 
   const subjectOf = revealSubject({ ownRecord, file }, address ?? null);
   const subject = subjectOf.subject;
   /** The candidate record for the bid being opened: the wallet's own, else the one a file named. */
   const record = ownRecord ?? namedRecord;
+
+  /**
+   * The ledger and the activity, for THIS bid. A pending reveal of the Safe's commitment is not a
+   * fact about an owner's, so both are keyed to the subject rather than carried across a change of
+   * it — which is the same class of mistake as dropping a fact across a change of activity.
+   */
+  const bidLedger = ledgerFor(ledger, subject);
+  const attempt = attemptForSubject(heldAttempt, ledger, subject);
 
   // Keyed on the connected address and on the file, never on the subject those two produce. The
   // derivation is dropped with either, because it belongs to the record that was current then.
@@ -185,7 +204,7 @@ export function RevealBid({
     sender,
     deriver,
     attempt,
-    unaccountedTx,
+    ledger: bidLedger,
     fileLoaded: file !== null,
     subjectFrom: subjectOf.from,
   });
@@ -206,7 +225,7 @@ export function RevealBid({
     // whose `msg.sender` the registry hashes, and the only one that can return the deposit.
     const sending = mayRevealFrom(chosen.secret, address ?? null);
     if (!sending.may) {
-      setAttempt({ phase: "refused", say: sending.say });
+      setAttempt({ phase: "refused", by: "wallet", say: sending.say });
       return;
     }
     setAttempt({ phase: "sending" });
@@ -215,7 +234,11 @@ export function RevealBid({
     // not answer, is not a bid to send a reveal for.
     const fresh = revealTarget((await look()) ?? { ok: false });
     if (!fresh.reveal) {
-      setAttempt({ phase: "refused", say: fresh.say });
+      // NOT a `refused` with the chain's sentence in it. `look()` has already updated `chainBid`,
+      // so the panel renders that refusal from `target` — claiming it here as well printed one
+      // sentence twice, with a duplicate React key. `refused.say` is the wallet's words and only
+      // the wallet's, which is what the cross product models it as.
+      setAttempt({ phase: "none" });
       return;
     }
     let txHash: Hex;
@@ -238,9 +261,16 @@ export function RevealBid({
     } catch (e) {
       // Nothing left the wallet. `refused` is the one phase where no transaction of this attempt
       // exists, and `attemptSayings` is what decides whether "nothing was revealed" is true of it.
-      setAttempt({ phase: "refused", say: describeTxError(e) });
+      setAttempt({ phase: "refused", by: "wallet", say: describeTxError(e) });
       return;
     }
+    // THE G7 GUARANTEE, BACK. The hash is held the moment the wallet returns it and BEFORE the
+    // receipt is waited for: from here on a transaction exists whatever this client learns next.
+    // Round 1 established this, round 3's rewrite dropped it with its comment and its mutation, and
+    // during the wait no hash was on screen at all. The ledger is append-only, so it cannot be
+    // dropped by the next activity either.
+    const sentLedger = noteSent(bidLedger ?? emptyLedger(sending.bidder), txHash);
+    setLedger(sentLedger);
     let status: "success" | "reverted";
     try {
       status = (await waitForTransactionReceipt(config, { hash: txHash, chainId: chainId as never }))
@@ -249,14 +279,20 @@ export function RevealBid({
       // A hash exists and its fate is not known. Both facts are recorded, separately, because they
       // are two facts: the second is the one the warning is about.
       console.error("the reveal's receipt could not be read", e);
-      setUnaccountedTx(txHash);
+      setLedger(noteUnaccounted(sentLedger, txHash));
       setAttempt({ phase: "unconfirmed", tx: txHash });
       return;
     }
-    setAttempt(
-      status === "success" ? { phase: "confirmed", tx: txHash } : { phase: "reverted", tx: txHash },
-    );
-    if (status === "success") void look();
+    if (status === "success") {
+      setLedger(noteConfirmed(sentLedger, txHash));
+      setAttempt({ phase: "confirmed", tx: txHash });
+      void look();
+      return;
+    }
+    // A revert spends gas and leaves the bid sealed. Both are recorded, so the next activity cannot
+    // print "nothing was spent" over them.
+    setLedger(noteReverted(sentLedger, txHash));
+    setAttempt({ phase: "reverted", tx: txHash });
   }
 
   /**
@@ -274,7 +310,7 @@ export function RevealBid({
       sign: (m) => signMessageAsync({ message: m, account: deriver.derivedBy }),
     });
     if (!again.ok) {
-      setAttempt({ phase: "refused", say: again.say });
+      setAttempt({ phase: "refused", by: "wallet", say: again.say });
       return;
     }
     // A signature produces no transaction, so the attempt goes back to whatever it was rather than
@@ -292,7 +328,7 @@ export function RevealBid({
     const parsed = readRevealFile(chosen ? await chosen.text() : null);
     if (!parsed.ok) {
       setFile(null);
-      setAttempt({ phase: "refused", say: parsed.say });
+      setAttempt({ phase: "refused", by: "file", say: parsed.say });
       return;
     }
     setAttempt({ phase: "none" });
@@ -310,7 +346,7 @@ export function RevealBid({
     setAttempt({ phase: "none" });
   }
 
-  const tx = "tx" in attempt ? attempt.tx : null;
+  const tx = latestHash(bidLedger);
 
   return (
     <div className="panel">
@@ -390,6 +426,7 @@ export function RevealBid({
                 className="btn-primary"
                 type="button"
                 key={c.uid}
+                disabled={busy}
                 onClick={() => connect({ connector: c })}
               >
                 Connect {c.name}
