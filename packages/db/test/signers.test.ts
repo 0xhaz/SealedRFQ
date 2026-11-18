@@ -129,6 +129,17 @@ withDb("signer nominations and the admin gate", () => {
     expect(row.limits_json).toEqual({ min_amount: "0", max_amount: "1000", currency: "USDC" });
   });
 
+  it("round-trips a nomination in the bid scope", async () => {
+    const id = await nominateSigner(U_ADMIN, ORG_A, {
+      ...BAND,
+      scope: "bid",
+      walletLinkId: L_MEMBER,
+    });
+    const [row] = await signerRows();
+    expect(row.id).toBe(id);
+    expect(row.approval_scope).toBe("bid");
+  });
+
   it("refuses a plain member's nomination and writes nothing", async () => {
     await expect(
       nominateSigner(U_MEMBER, ORG_A, { ...BAND, walletLinkId: L_MEMBER }),

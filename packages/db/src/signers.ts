@@ -14,7 +14,7 @@ import { withTenant, withUser } from "./index.js";
 
 export class SignerError extends Error {}
 
-export const SIGNER_SCOPES = ["award", "payment"] as const;
+export const SIGNER_SCOPES = ["award", "payment", "bid"] as const;
 export type SignerScope = (typeof SIGNER_SCOPES)[number];
 
 /** Same shape the CHECK in migration 0016 accepts; refused here first only for a readable message. */
