@@ -2808,6 +2808,19 @@ for _commit_say, _commit_test in COMMIT_SAYS:
         reword(_name, "components/workspace/CommitBid.tsx")
 
 
+@mutation(
+    "R17: a seventh sentence is exported with no literal anywhere, which is how four of them arrived",
+    "holds a written-out literal for every sentence this surface exports",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "export const SAME_FILE_AGAIN_SAY =\n",
+        'export const UNWATCHED_SAY =\n  "A sentence added to this component that no test anywhere writes out.";\n'
+        "export const SAME_FILE_AGAIN_SAY =\n",
+    )
+
+
 def restore():
     for rel in FILES:
         shutil.copyfile(os.path.join(PRISTINE, rel), os.path.join(WEB, rel))

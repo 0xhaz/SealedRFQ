@@ -1509,7 +1509,30 @@ const declaredSay = (src: string, name: string): string => {
   return body.slice(open + 1, close);
 };
 
+/** Every sentence this component exports, each of which has its own literal below. */
+const COMMIT_SAYS = [
+  "ALLOWANCE_FIRST_SAY",
+  "CHECKING_WALLET_SAY",
+  "CONNECT_TO_BID_SAY",
+  "NO_PACK_TO_RECORD_SAY",
+  "SAFE_CANNOT_SIGN_SAY",
+  "SAME_FILE_AGAIN_SAY",
+];
+
 describe("the sentences the commit surface writes down and shows", () => {
+  /**
+   * AND THE LIST IS THE WHOLE LIST, which is the part that keeps this closed. Four of this file's
+   * sentences reached a bidder's screen with no test anywhere, and the answer to that is not six
+   * more assertions — six assertions do not notice a seventh sentence. `test/bidReveal.test.ts`
+   * added the same count for the same reason, after five of its own lost theirs.
+   */
+  it("holds a written-out literal for every sentence this surface exports", () => {
+    const declared = [...read(COMMIT).matchAll(/^export const ([A-Z0-9_]+_SAY) =$/gm)].map(
+      (m) => m[1],
+    );
+    expect([...declared].sort()).toEqual([...COMMIT_SAYS].sort());
+  });
+
   it("says, in its own sentence, that there is no published pack to record the bid against", () => {
     const src = code(COMMIT);
     expect(declaredSay(src, "NO_PACK_TO_RECORD_SAY")).toBe(
