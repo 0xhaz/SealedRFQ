@@ -1160,6 +1160,29 @@ describe("the commit surface keeps the order it cannot afford to lose", () => {
     expect(send).toContain("mayOfferTransaction(mode, progress)");
   });
 
+  /**
+   * G1 (Critical). `writeContractAsync` with no `account` submits from the connector's ACTIVE
+   * account at submit time, not from the address the bid was sealed for. Switching the wallet's
+   * account while the confirmation dialog is open therefore sends the commitment under a different
+   * `msg.sender` — F1's exact loss, in the one window `send()`'s guards and `ask()`'s clearing
+   * cannot reach.
+   *
+   * Counted, not sought. A `toContain("account: address")` is satisfied by the first of four calls
+   * and says nothing about the other three, so what is forbidden here is A WRITE WITH NO PINNED
+   * ACCOUNT — which a fifth write added later inherits.
+   */
+  it("pins every chain write to the address the bid was sealed for", () => {
+    const src = code(COMMIT);
+    const calls = src.split("writeContractAsync({").slice(1);
+    // Four today: placeOpenBid, commitBid, commitBidWithPermit and the approval.
+    expect(calls.length).toBeGreaterThanOrEqual(4);
+    const unpinned = calls
+      .map((c) => c.slice(0, c.indexOf("});")))
+      .filter((c) => !c.includes("account: address"))
+      .map((c) => /functionName: "([^"]+)"/.exec(c)?.[1] ?? "a write with no functionName");
+    expect(unpinned).toEqual([]);
+  });
+
   /** F1's third part: a seal belonging to another account is not left on screen as if it were live. */
   it("drops the seal and the download when the connected account changes", () => {
     const src = code(COMMIT);

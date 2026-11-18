@@ -467,6 +467,7 @@ export function CommitBid({
           functionName: "placeOpenBid",
           args: [BigInt(rfqId), priceUnits, deliverySeconds, proposalHash],
           chainId: chainId as never,
+          account: address,
         });
       } else if (commitment === null) {
         return;
@@ -479,6 +480,7 @@ export function CommitBid({
           functionName: "commitBid",
           args: [BigInt(rfqId), commitment],
           chainId: chainId as never,
+          account: address,
         });
       } else {
         setStage("permit");
@@ -495,6 +497,7 @@ export function CommitBid({
           functionName: "commitBidWithPermit",
           args: [BigInt(rfqId), commitment, permit.deadline, permit.v, permit.r, permit.s],
           chainId: chainId as never,
+          account: address,
         });
       }
 
@@ -535,6 +538,7 @@ export function CommitBid({
       functionName: "approve",
       args: [registry, depositUnits],
       chainId: chainId as never,
+      account: address,
     });
     await waitForTransactionReceipt(config, { hash: approval, chainId: chainId as never });
   }
