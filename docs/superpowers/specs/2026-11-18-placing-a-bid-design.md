@@ -134,6 +134,25 @@ and the same reasoning applies. A warning is something to click past.
 So the two recoveries cover each other's gap: the signature survives a lost laptop, the file
 survives staff turnover. Both are gone only if the company loses its people *and* its file.
 
+### Amended 2026-11-18, during implementation: a Safe gets the file alone
+
+The two-recovery table above does not survive contact with the browser, and the reason is worth
+recording rather than quietly dropping. **The bidder is the connected wallet** — that is the address
+which commits, holds the seat and pays the deposit — and a wallet connection has one active account.
+So a Safe bidder cannot also sign the salt message with a separate ordinary wallet in the same flow:
+doing so would require connecting an EOA, signing, then reconnecting as the Safe, and a
+multi-connection ceremony in front of a money-moving transaction is its own hazard.
+
+**So a Safe takes a random secret and the downloaded file is its only copy.** What makes that
+survivable is the gate rather than the derivation: the commit transaction is not offered until the
+file has actually been downloaded, so the single recovery is guaranteed to exist before the bid
+does. The warning says plainly that the file is the only copy and that losing it loses the deposit —
+it no longer promises a regeneration nobody can perform.
+
+The separate-signer design is not wrong and is not deleted; it is unreachable from a surface where
+the Safe is the connected wallet. A future surface that asks for a derivation signature *before* the
+Safe connects could restore the second recovery, and an EOA bidder keeps both today.
+
 **Rejected: a server-derived salt.** Deriving it like the nullifier — HMAC over a server secret and
 the tender — would make the salt recoverable for everyone and is the obvious idea. It is refused
 because the salt is the only thing hiding the price: a server that can compute the salt can
