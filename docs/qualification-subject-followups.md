@@ -114,3 +114,18 @@ through; the loss cannot be undone.
   `subjectKind: "credential"` unless `QUALIFICATION_ALLOW_CREDENTIAL_SUBJECT` is set, which closes
   the unused namespace at the HTTP boundary — but the boundary is a single shared secret, which is
   an architectural question rather than a bug.
+
+## 9. `getPlatformFeeBps` is now dead exported code (2026-11-18)
+
+Task 5's fix round moved the platform-fee read inside `readBidTender`'s own try, so a failed read
+yields `TENDER_UNREADABLE_SAY` instead of a silent `0` — because this task made that figure part of
+the terms a bidder accepts and part of `bid_bindings.terms_hash`, where a wrong number is a wrong
+agreement rather than a wrong label.
+
+The fix brief told the implementer to leave `getPlatformFeeBps` itself alone, on the stated grounds
+that other callers depended on its shape. **That premise was false** — `readBidTender` was its only
+caller. The function is therefore dead exported code in `apps/web/lib/rfq.ts:171-183`, and it still
+carries the error-swallowing default that made the finding.
+
+Delete it rather than repair it. Repairing a function nobody calls preserves the swallow for the
+next caller to find.

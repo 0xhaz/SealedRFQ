@@ -1,0 +1,1009 @@
+#!/usr/bin/env python3
+"""Mutation harness for the bid surface (task 5), extended through fix round 2.
+
+For every rule: apply a count-checked textual mutation, PROVE IT LANDED by diffing the file
+against a pristine copy taken before anything was touched, and only then run the suite and read
+which tests failed. Restore afterwards and diff again to prove the tree is back.
+
+The nine ways this evidence can lie are addressed as follows:
+  - silent sed no-op .......... every replacement asserts an exact occurrence count
+  - anchor-absence on a move .. moves are verified by line position, not by absence
+  - partially applied swap .... the count assertion covers each half separately
+  - numstat blind to untracked  git is not used; the pristine copy is
+  - numstat reports my rewrite  the diff is computed per mutation against the pristine copy
+  - original in a comment ..... the diff is printed, so a comment-only change is visible
+  - anchor as a declaration ... the printed diff shows what line changed
+  - anchor moved by formatter . nothing reformats between the copy and the diff; biome cannot
+                                reach these files at all, because `web/**` in biome.json's
+                                files.ignore matches `apps/web/**`
+  - baseline already red ...... the baseline run is first and must be fully green
+
+AND A TENTH, WHICH FIX ROUND 1 ADDED. `npx vitest run` in `apps/web` can pass against stale
+compiled output, because all three workspace packages ship only from gitignored `dist`
+directories. So the three are BUILT here before the baseline, in the harness rather than beside
+it, and a build that fails stops the run. Without that, 23 red runs were evidence despite the
+project's own rule rather than under it.
+
+AND AN ELEVENTH, WHICH MOVING THIS FILE INTO THE REPOSITORY ADDED. A harness that lives in a
+session scratchpad and names two absolute paths is evidence nobody else can re-run: the claim
+"48/48" was unverifiable the moment that session ended. Every path is now derived from this file's
+own location, and the pristine copy goes to a temporary directory rather than next to the suite.
+
+Run it from anywhere:  python3 -I apps/web/test/mutation/mutate.py
+"""
+
+import difflib
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+# Derived from this file's own location (apps/web/test/mutation/mutate.py), so the harness works
+# from any checkout and from any working directory. It was previously two absolute paths in a
+# session scratchpad, which is why two rounds of evidence could not be reproduced by anyone else.
+HERE = os.path.dirname(os.path.abspath(__file__))
+WEB = os.path.dirname(os.path.dirname(HERE))
+REPO = os.path.dirname(os.path.dirname(WEB))
+
+# A temporary directory and not a path inside the repository: the pristine copy is scaffolding, and
+# a copy of eleven source files sitting in `test/` is a thing someone would eventually edit.
+PRISTINE = tempfile.mkdtemp(prefix="sealedrfq-mutation-pristine-")
+
+FILES = [
+    "lib/bidStore.ts",
+    "lib/v2/bidCommit.ts",
+    "lib/v2/bidEligibility.ts",
+    "lib/v2/bidTender.ts",
+    "app/app/[org]/requests/[id]/bid/page.tsx",
+    "app/app/[org]/requests/[id]/bid/actions.ts",
+    "app/app/[org]/requests/[id]/page.tsx",
+    "components/workspace/CommitBid.tsx",
+    "components/workspace/AttachProposal.tsx",
+    "test/bidSurface.test.ts",
+    "test/bidEligibility.test.ts",
+]
+
+# Two files, one vitest run. `--root` from the repository root is what produces false failures
+# here, not naming two suites in one invocation.
+SUITE = ["npx", "vitest", "run", "test/bidSurface.test.ts", "test/bidEligibility.test.ts"]
+
+# apps/web imports three workspace packages that exist only as gitignored `dist` output, so a bare
+# `vitest run` can pass against whatever was compiled last. Built here, before the baseline.
+BUILDS = [
+    ["pnpm", "--filter", "@sealedrfq/shared", "build"],
+    ["pnpm", "--filter", "@sealedrfq/concordium", "build"],
+    ["pnpm", "--filter", "@sealedrfq/db", "build"],
+]
+
+
+def build_packages():
+    for cmd in BUILDS:
+        p = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+        print(f"  {' '.join(cmd)} -> exit {p.returncode}")
+        if p.returncode != 0:
+            print((p.stdout + p.stderr)[-2000:])
+            print("  !! A WORKSPACE PACKAGE DID NOT BUILD. Every run below would test stale dist.")
+            sys.exit(1)
+
+
+def save_pristine():
+    for rel in FILES:
+        dst = os.path.join(PRISTINE, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(os.path.join(WEB, rel), dst)
+
+
+def read(rel, root=WEB):
+    return io.open(os.path.join(root, rel), encoding="utf8").read()
+
+
+def write(rel, text):
+    io.open(os.path.join(WEB, rel), "w", encoding="utf8").write(text)
+
+
+def diff(rel):
+    a = read(rel, PRISTINE).splitlines(keepends=True)
+    b = read(rel).splitlines(keepends=True)
+    return "".join(difflib.unified_diff(a, b, fromfile=f"pristine/{rel}", tofile=rel, n=0))
+
+
+def run_suite():
+    p = subprocess.run(SUITE, cwd=WEB, capture_output=True, text=True)
+    out = p.stdout + p.stderr
+    failed = sorted(set(re.findall(r"×\s+(.+?)(?:\s+\d+ms)?\s*$", out, re.M)))
+    summary = re.findall(r"^\s+Tests .*$", out, re.M)
+    collapsed = "Failed Suites" in out or "Failed to load url" in out
+    return failed, (summary[-1].strip() if summary else "NO SUMMARY"), collapsed
+
+
+def replace(rel, old, new, count=1):
+    s = read(rel)
+    got = s.count(old)
+    if got != count:
+        print(f"  !! ANCHOR MISMATCH in {rel}: expected {count} occurrences, found {got}")
+        print(f"     anchor: {old[:120]!r}")
+        sys.exit(2)
+    write(rel, s.replace(old, new, count))
+
+
+def move_block(rel, start, end, after):
+    """Move the block from `start` up to (not including) `end` to just after the line `after`."""
+    s = read(rel)
+    for anchor in (start, end, after):
+        if s.count(anchor) != 1:
+            print(f"  !! MOVE ANCHOR MISMATCH in {rel}: {anchor[:80]!r} x{s.count(anchor)}")
+            sys.exit(2)
+    i = s.index(start)
+    j = s.index(end)
+    if not i < j:
+        print("  !! MOVE anchors out of order")
+        sys.exit(2)
+    block = s[i:j]
+    rest = s[:i] + s[j:]
+    k = rest.index(after) + len(after)
+    return write(rel, rest[:k] + "\n\n" + block.rstrip("\n") + "\n" + rest[k:])
+
+
+MUTATIONS = []
+
+
+def mutation(name, expect):
+    def deco(fn):
+        MUTATIONS.append((name, expect, fn))
+        return fn
+
+    return deco
+
+
+# ---------------------------------------------------------------- the gate itself
+@mutation(
+    "THE GATE: nextCommitStep no longer requires the download",
+    "does not offer the commit transaction until the reveal file has been downloaded",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        '  if (!p.fileDownloaded) return "download-the-file";\n',
+        "",
+    )
+
+
+@mutation(
+    "THE GATE, second half: CommitBid offers the transaction without asking the gate",
+    "does not offer the transaction except behind mayOfferTransaction",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "    mayOfferTransaction(mode, progress) &&\n",
+        "    true &&\n",
+    )
+
+
+@mutation(
+    "the terms are no longer the first step",
+    "offers nothing before the terms are accepted, however much else is done",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        '  if (!p.termsAccepted) return "accept-the-terms";\n',
+        "",
+    )
+
+
+@mutation(
+    "an open bid is walked down the sealed path",
+    "asks an open bid for the terms and nothing else, because it has no secret to lose",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        '  if (mode === "open") return "send-the-transaction";\n',
+        "",
+    )
+
+
+# ---------------------------------------------------------------- review focus 1
+@mutation(
+    "REVIEW FOCUS 1: lapsed nomination rows are filtered out before bidAuthority sees them",
+    "refuses a company whose only nomination has lapsed, and says which",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "    nominated: input.nominated,\n",
+        "    nominated: input.nominated.filter((s) => !s.revokedAt && !s.expiresAt),\n",
+    )
+
+
+@mutation(
+    "REVIEW FOCUS 1b: every authority refusal is deferred to the commit",
+    "refuses a wallet nobody nominated, which needs no price",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "  const deferred = DEFERRED_TO_COMMIT.has(verdict.say);\n",
+        "  const deferred = true;\n",
+    )
+
+
+@mutation(
+    "REVIEW FOCUS 1c: the action pre-filters the rows on the way in",
+    "hands bidAuthority every nomination row and a clock it did not read itself",
+)
+def _():
+    replace(
+        "app/app/[org]/requests/[id]/bid/actions.ts",
+        "  const nominated: BidSigner[] = bidSignersFrom(signers);",
+        "  const nominated: BidSigner[] = bidSignersFrom(signers).filter((s) => !s.revokedAt);",
+    )
+
+
+# ---------------------------------------------------------------- review focus 2 scale
+@mutation(
+    "REVIEW FOCUS 3: the price is read in whole units instead of millionths",
+    "reads a price into millionths, the scale bidAuthority's bands use",
+)
+def _():
+    replace("lib/v2/bidCommit.ts", "const SCALE = 6;", "const SCALE = 0;")
+
+
+# ---------------------------------------------------------------- review focus 4
+@mutation(
+    "REVIEW FOCUS 4: a dismissed wallet prompt is not caught",
+    "reports a dismissed prompt as a refusal rather than throwing",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "  try {\n    return await deriveSecret(args);\n  } catch (e) {",
+        "  if (false) {\n    return await deriveSecret(args);\n  }\n  return await deriveSecret(args);\n  {\n    const e = new Error();",
+    )
+
+
+# ---------------------------------------------------------------- the permit choice
+@mutation(
+    "a Safe is asked for a permit signature it cannot give",
+    "does not ask a Safe for a permit signature, because it cannot give one",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        '  if (input.kind === "contract") return { functionName: "commitBid", permit: false };\n',
+        "",
+    )
+
+
+# ---------------------------------------------------------------- the binding record
+@mutation(
+    "a root no version published is recorded anyway",
+    "refuses a root no version of this tender ever published",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "  if (!input.publishedRoots.some((r) => r.toLowerCase() === root)) {",
+        "  if (false) {",
+    )
+
+
+@mutation(
+    "terms nobody wrote are recorded as accepted",
+    "refuses terms that are not the terms this tender states",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "  if (input.presentedTermsHash.toLowerCase() !== input.expectedTermsHash.toLowerCase()) {",
+        "  if (false) {",
+    )
+
+
+# ---------------------------------------------------------------- the split
+@mutation(
+    "THE SPLIT: a bidder address the organisation holds no live link for is treated as linked",
+    "refuses a bidder address the acting organisation holds no live link for",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        '  const linked = input.kind === "eoa" || input.kind === "contract";\n',
+        "  const linked = true;\n",
+    )
+    replace(
+        "lib/v2/bidCommit.ts",
+        "    bidderWalletKind: input.kind,\n",
+        '    bidderWalletKind: "eoa",\n',
+    )
+
+
+@mutation(
+    "THE SPLIT: a colleague's company Safe reads as unlinked, as the old surface had it",
+    "accepts a company Safe a colleague linked, and warns rather than refusing",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "    bidderWalletKind: input.kind,\n",
+        '    bidderWalletKind: input.kind === "contract" ? "unlinked" : input.kind,\n',
+    )
+
+
+@mutation(
+    "THE SPLIT: no verdict about the wallet counts as a pass",
+    "treats no verdict about the wallet as a refusal and not as a pass",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "  return verdict?.can === true;\n",
+        "  return verdict === null || verdict.can;\n",
+    )
+
+
+@mutation(
+    "THE SPLIT: the server half is allowed to decide a wallet refusal too",
+    "never returns a refusal that is about the bidder's wallet",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        '  bidderWalletKind: "eoa",\n  authority: { may: true },\n};',
+        '  bidderWalletKind: "unlinked",\n  authority: { may: true },\n};',
+    )
+
+
+@mutation(
+    "THE SPLIT: the client stops asking whether the wallet permits the bid",
+    "does not offer the transaction except behind mayOfferTransaction",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "    bidderPermits(bidderVerdict) &&\n",
+        "",
+    )
+
+
+@mutation(
+    "THE SPLIT: the page reaches for the signed-in user's own wallets again",
+    "hands bidAuthority every nomination row and a clock it did not read itself",
+)
+def _():
+    replace(
+        "app/app/[org]/requests/[id]/bid/page.tsx",
+        "    relatedToRequest(userId, orgId, id),\n",
+        "    relatedToRequest(userId, orgId, id),\n    listMemberWallets(userId, orgId),\n",
+    )
+
+
+# ---------------------------------------------------------------- the page's sentences
+@mutation(
+    "the page writes its own refusal instead of rendering eligibility's",
+    "renders the eligibility sentence rather than building its own",
+)
+def _():
+    replace(
+        "app/app/[org]/requests/[id]/bid/page.tsx",
+        "            {verdict.say}\n",
+        "            This is your own company's tender, and a buyer cannot bid on its own tender.\n",
+    )
+
+
+@mutation(
+    "REVIEW FOCUS 5: the proposal action is handed down unbound",
+    "binds the proposal action's tender id from the route and never from the form",
+)
+def _():
+    replace(
+        "app/app/[org]/requests/[id]/bid/page.tsx",
+        "attachProposalAction.bind(null, request.id)",
+        "attachProposalAction.bind(null, String(request.title))",
+    )
+
+
+# ---------------------------------------------------------------- order, by moving code
+@mutation(
+    "MOVE: the download is offered after the transaction is built",
+    "saves the bid and offers the file before the transaction exists",
+)
+def _():
+    # Moved to after `record()` and not to after the first render branch, because inserting a
+    # block comment directly after a line ending in `{` makes the suite's own comment stripper
+    # over-reach past it — which would hide the mutation rather than catch it.
+    move_block(
+        "components/workspace/CommitBid.tsx",
+        "  /**\n   * The second recovery of the salt, and the gate the transaction is behind.",
+        "  async function send() {",
+        '    setMessage(undefined);\n    setStage("done");\n  }',
+    )
+
+
+@mutation(
+    "MOVE: the binding is recorded before the receipt is waited for",
+    "records what the bid answered after the transaction, and retries only the record",
+)
+def _():
+    move_block(
+        "components/workspace/CommitBid.tsx",
+        "  /**\n   * Step six, after the chain.",
+        "  if (stage === \"done\" && committed) {",
+        "  async function send() {",
+    )
+
+
+# ---------------------------------------------------------------- the request page link
+@mutation(
+    "the request page offers the bid link to the owner instead",
+    "offers the link on the request page to a participant and not to the owner",
+)
+def _():
+    replace(
+        "app/app/[org]/requests/[id]/page.tsx",
+        "          {!isOwner && chainLinks.length > 0 && (",
+        "          {isOwner && chainLinks.length > 0 && (",
+    )
+
+
+# ================================================================ FIX ROUND 1
+# Every finding in the round that changed behaviour, and the three the plan names specifically:
+# F1's preimage invariant, F6's revoked-link fold, F7's routing AT THE SHIPPED CALL SITE.
+
+
+# ---------------------------------------------------------------- F1 (critical): the preimage
+@mutation(
+    "F1 (CRITICAL): the commitment stops being pinned to the address it was sealed for",
+    "refuses a commitment sealed by one account and committed from another",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "  if (saved.bidder.toLowerCase() !== now.bidder.toLowerCase()) return false;\n",
+        "",
+    )
+
+
+@mutation(
+    "F1: the commitment stops being pinned to the price it was sealed at",
+    "refuses a commitment sealed at a price the bidder has since retyped",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "  if (saved.price !== now.priceUnits.toString()) return false;\n",
+        "",
+    )
+
+
+@mutation(
+    "F1: a null saved bid counts as a match, so a sealed bid with no commitment transacts",
+    "treats no saved bid as no match at all",
+)
+def _():
+    replace("lib/v2/bidCommit.ts", "  if (saved === null) return false;\n", "  if (saved === null) return true;\n")
+
+
+@mutation(
+    "F1 AT THE SHIPPED CALL SITE: the gate stops asking whether the seal is for this bid",
+    "pins the commitment to its preimage in the gate and again in send",
+)
+def _():
+    replace("components/workspace/CommitBid.tsx", "    sealIsForThisBid &&\n", "")
+
+
+@mutation(
+    "F1: send() trusts the disabled button instead of re-asserting the invariant itself",
+    "pins the commitment to its preimage in the gate and again in send",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        """    if (
+      sealed &&
+      !sealMatches(saved, {
+        registry,
+        chainId,
+        rfqId,
+        bidder: address,
+        priceUnits,
+        deliverySeconds,
+        proposalHash,
+      })
+    ) {
+      setMessage(SEAL_MISMATCH_SAY);
+      setStage("failed");
+      return;
+    }
+""",
+        "",
+    )
+
+
+@mutation(
+    "THE MINOR THAT IS THE GATE: send() no longer re-asserts mayOfferTransaction",
+    "pins the commitment to its preimage in the gate and again in send",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "    if (!mayOfferTransaction(mode, progress)) return;\n",
+        "",
+    )
+
+
+@mutation(
+    "F1: an account switch leaves the previous account's seal and open gate on screen",
+    "drops the seal and the download when the connected account changes",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "    setSaved(null);\n    setFileDownloaded(false);\n    if (!address) return;\n",
+        "    if (!address) return;\n",
+    )
+
+
+@mutation(
+    "the minor beside F1: two fast account switches may resolve out of order",
+    "drops the seal and the download when the connected account changes",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "    if (token !== askToken.current) return;\n",
+        "",
+    )
+
+
+# ---------------------------------------------------------------- F2: the inputs behind a seal
+@mutation(
+    "F2: the price stays editable behind a commitment that hides a different figure",
+    "freezes the price and the delivery once a commitment exists, and shows what was sealed",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        '                    placeholder="12.500000"\n                    disabled={saved !== null}\n',
+        '                    placeholder="12.500000"\n',
+    )
+
+
+# ---------------------------------------------------------------- F3: the panel after the deposit
+@mutation(
+    "F3: the recording's rejection lands in the catch that says nothing was committed",
+    "records what the bid answered outside the catch that reports nothing was committed",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "      setCommitted({ txHash });\n    } catch (e) {",
+        "      setCommitted({ txHash });\n      await record(txHash);\n    } catch (e) {",
+    )
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "    await record(txHash);\n  }\n\n  /** An allowance for the deposit",
+        "  }\n\n  /** An allowance for the deposit",
+    )
+
+
+# ---------------------------------------------------------------- F4: whose words reach the bidder
+@mutation(
+    "F4: raw driver text goes back on the bidder's screen",
+    "shows the layer's own sentence unless the database said something it meant for a reader",
+)
+def _():
+    replace(
+        "app/app/[org]/requests/[id]/bid/actions.ts",
+        "e instanceof BidBindingError ? e.message",
+        "e instanceof Error ? e.message",
+    )
+
+
+# ---------------------------------------------------------------- F5: the fee inside the terms
+@mutation(
+    "F5: a platform fee that could not be read is called zero again, inside the accepted terms",
+    "refuses the tender when the platform fee cannot be read, rather than calling it zero",
+)
+def _():
+    replace(
+        "lib/v2/bidTender.ts",
+        """      publicClient.readContract({
+        address: contracts.AgenticCommerce,
+        abi: AgenticCommerceAbi,
+        functionName: "platformFeeBP",
+      }),
+""",
+        "      getPlatformFeeBps(),\n",
+    )
+
+
+# ---------------------------------------------------------------- F6: the revoked-link fold
+@mutation(
+    "F6: a nomination whose WALLET LINK was revoked counts as live again",
+    "ends a nomination whose wallet link was revoked, even though the nomination was not",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "    const ended = r.revoked_at ?? r.link_revoked_at;\n",
+        "    const ended = r.revoked_at;\n",
+    )
+
+
+@mutation(
+    "F6: a nomination attached to another chain's link authorises a bid here",
+    "does not let a nomination on another chain's link authorise a bid here",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "      revokedAt: onThisChain ? ended : (ended ?? r.created_at),\n",
+        "      revokedAt: ended,\n",
+    )
+
+
+@mutation(
+    "F6: the off-chain nomination is DROPPED rather than ended, which reopens the company",
+    "keeps every row, so a lapsed sole nomination never reads as nobody opted in",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "  return rows.map((r) => {\n",
+        '  return rows\n    .filter((r) => r.chain_namespace === "eip155" && r.chain_id === CHAIN_ID)\n    .map((r) => {\n',
+    )
+
+
+# ---------------------------------------------------------------- F7: the routing that ships
+@mutation(
+    "F7 AT THE SHIPPED CALL SITE: a Safe is routed to the permit signature it cannot produce",
+    "routes the deposit through commitFunctionFor rather than branching on the wallet again",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        '      } else if (route.functionName === "commitBid") {',
+        "      } else if (false) {",
+    )
+
+
+@mutation(
+    "F7: the component decides the routing inline again instead of asking commitFunctionFor",
+    "routes the deposit through commitFunctionFor rather than branching on the wallet again",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "  const route = commitFunctionFor({ mode, kind });\n",
+        '  const route = { functionName: sealed ? "commitBidWithPermit" : "placeOpenBid", permit: sealed };\n',
+    )
+
+
+# ---------------------------------------------------------------- F8: which instant the clock starts
+@mutation(
+    "F8: the clock is started at mount again, before the server's answer existed",
+    "starts the clock when the wallet answer landed and not when the page was opened",
+)
+def _():
+    replace("components/workspace/CommitBid.tsx", "    setAnsweredAt(Date.now());\n", "")
+
+
+@mutation(
+    "F8: the device's clock set backwards winds the server's instant back with it",
+    "never runs backwards when the device's clock is set back mid-bid",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "  return new Date(answer.nowMs + Math.max(0, clientNow - answer.answeredAt));\n",
+        "  return new Date(answer.nowMs + (clientNow - answer.answeredAt));\n",
+    )
+
+
+# ---------------------------------------------------------------- F9: the download under the gate
+@mutation(
+    "F9: the anchor is clicked while still detached from the document",
+    "puts the anchor in the document before clicking it",
+)
+def _():
+    replace(
+        "lib/bidStore.ts",
+        '  a.style.display = "none";\n  document.body.appendChild(a);\n',
+        "",
+    )
+
+
+@mutation(
+    "F9: the object url is revoked on the line after the click again",
+    "does not revoke the object url on the line after the click",
+)
+def _():
+    replace(
+        "lib/bidStore.ts",
+        "    setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);\n",
+        "    URL.revokeObjectURL(url);\n",
+    )
+
+
+@mutation(
+    "F9: downloadBid swallows a failed click and reports nothing",
+    "throws rather than reporting a download that did not happen",
+)
+def _():
+    replace(
+        "lib/bidStore.ts",
+        "  try {\n    a.click();\n  } finally {",
+        "  try {\n    a.click();\n  } catch {\n    // swallowed\n  } finally {",
+    )
+
+
+@mutation(
+    "F9 AT THE GATE: a download that threw opens the gate anyway",
+    "keeps the gate shut when the download throws",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        """    try {
+      downloadBid(saved);
+    } catch (e) {
+      console.error("the reveal file was not downloaded", e);
+      setMessage(DOWNLOAD_FAILED_SAY);
+      setFileDownloaded(false);
+      return;
+    }
+""",
+        "    downloadBid(saved);\n",
+    )
+
+
+# ---------------------------------------------------------------- F10: the record already held
+@mutation(
+    "F10: nothing reads the bid this browser already holds before offering to seal another",
+    "reads the bid this browser already holds before offering to seal another",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "    setExisting(loadBid(chainId, rfqId, address));\n",
+        "    setExisting(null);\n",
+    )
+
+
+# ---------------------------------------------------------------- the minor that was a false claim
+@mutation(
+    "the Safe warning claims the downloaded file is the only copy of the secret anywhere again",
+    "WARNS that a Safe's secret cannot be regenerated, and does not refuse",
+)
+def _():
+    replace(
+        "lib/v2/bidEligibility.ts",
+        "so the only copies of it are this browser's own record and the file you download — and the browser's copy dies with the browser, so the file is the only copy that outlives this device.",
+        "so the file you download is the only copy of it anywhere.",
+    )
+
+
+# ================================================================ FIX ROUND 2
+# G1 (the window between the click and the confirm), G2 (the lock the fix introduced), and the
+# tripwires G3 and G4 named, each re-run against the mutation it is supposed to catch.
+
+
+# ---------------------------------------------------------------- G1: the write's own account
+@mutation(
+    "G1 (CRITICAL): the sealed bid's commitment is sent from whichever account is active at confirm",
+    "pins every chain write to the address the bid was sealed for",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        """          args: [BigInt(rfqId), commitment, permit.deadline, permit.v, permit.r, permit.s],
+          chainId: chainId as never,
+          account: address,
+""",
+        """          args: [BigInt(rfqId), commitment, permit.deadline, permit.v, permit.r, permit.s],
+          chainId: chainId as never,
+""",
+    )
+
+
+@mutation(
+    "G1: the approval floats to the active account, which blocks the bid rather than losing it",
+    "pins every chain write to the address the bid was sealed for",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        """      args: [registry, depositUnits],
+      chainId: chainId as never,
+      account: address,
+""",
+        """      args: [registry, depositUnits],
+      chainId: chainId as never,
+""",
+    )
+
+
+# ---------------------------------------------------------------- G2: the way out, and its close
+@mutation(
+    "G2: discarding a seal is possible after the commitment was sent, which destroys a recovery",
+    "offers a way out of a seal at the wrong price, and takes it away once the bid is on chain",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "  function discardSeal() {\n    if (committed) return;\n",
+        "  function discardSeal() {\n",
+    )
+
+
+@mutation(
+    "G2: the control is still drawn after the commitment was sent",
+    "offers a way out of a seal at the wrong price, and takes it away once the bid is on chain",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "                  {committed === undefined ? (",
+        "                  {true ? (",
+    )
+
+
+@mutation(
+    "G2: discarding the seal leaves the download gate open on a bid that no longer exists",
+    "offers a way out of a seal at the wrong price, and takes it away once the bid is on chain",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "    if (committed) return;\n    setSaved(null);\n    setFileDownloaded(false);\n",
+        "    if (committed) return;\n    setSaved(null);\n",
+    )
+
+
+# ---------------------------------------------------------------- G3: the tripwires that could not fail
+@mutation(
+    "G3: the panel stops rendering EXISTING_SEAL_SAY and writes its own sentence instead",
+    "reads the bid this browser already holds before offering to seal another",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "{EXISTING_SEAL_SAY}",
+        "This browser already holds a bid for this tender.",
+    )
+
+
+@mutation(
+    "G3: an unreachable recording reports a transaction error instead of its own sentence",
+    "records what the bid answered outside the catch that reports nothing was committed",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "      setMessage(RECORD_UNREACHABLE_SAY);\n",
+        "      setMessage(describeTxError(e));\n",
+    )
+
+
+# ---------------------------------------------------------------- G4: the action must CALL the mapping
+@mutation(
+    "G4: the row mapping is re-inlined in the action, so neither fold happens on the shipped path",
+    "is what the server action maps its rows with, rather than a second copy of the folds",
+)
+def _():
+    replace(
+        "app/app/[org]/requests/[id]/bid/actions.ts",
+        "  const nominated: BidSigner[] = bidSignersFrom(signers);\n",
+        """  const nominated: BidSigner[] = signers.map((s) => ({
+    scope: s.approval_scope,
+    minAmount: s.min_amount,
+    maxAmount: s.max_amount,
+    currency: s.currency,
+    address: s.address,
+    revokedAt: s.revoked_at,
+    expiresAt: s.expires_at,
+  }));
+""",
+    )
+
+
+# ---------------------------------------------------------------- G5: the other three preimage fields
+@mutation(
+    "G5: the commitment is no longer pinned to the chain it was sealed on",
+    "refuses a commitment sealed on another chain or for another tender",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "  if (saved.chainId !== now.chainId) return false;\n",
+        "",
+    )
+
+
+@mutation(
+    "G5: the registry is not compared, because the preimage is not recomputed",
+    "refuses a commitment sealed against another registry",
+)
+def _():
+    replace(
+        "lib/v2/bidCommit.ts",
+        "    return recomputed.toLowerCase() === saved.commitHash.toLowerCase();\n",
+        "    return recomputed.length > 0;\n",
+    )
+
+
+@mutation(
+    "G5: a record no preimage can be computed from throws out of the gate instead of failing it",
+    "refuses a record with a salt no preimage could be computed from, rather than throwing",
+)
+def _():
+    body = io.open(os.path.join(WEB, "lib/v2/bidCommit.ts"), encoding="utf8").read()
+    i = body.index("  } catch {\n")
+    j = body.index("    return false;\n  }\n", i) + len("    return false;\n  }\n")
+    replace("lib/v2/bidCommit.ts", body[i:j], "  } catch (e) {\n    throw e;\n  }\n")
+
+
+def restore():
+    for rel in FILES:
+        shutil.copyfile(os.path.join(PRISTINE, rel), os.path.join(WEB, rel))
+
+
+def main():
+    print("=" * 100)
+    print("BUILDING THE WORKSPACE PACKAGES, so no run below reads a stale dist")
+    build_packages()
+    save_pristine()
+    print("=" * 100)
+    print("BASELINE (must be fully green before anything is mutated)")
+    failed, summary, collapsed = run_suite()
+    print(f"  {summary}")
+    print(f"  failing tests: {failed or 'none'}")
+    if failed or collapsed:
+        print("  !! BASELINE IS NOT GREEN — stopping. Every red run below would be meaningless.")
+        sys.exit(1)
+
+    results = []
+    for name, expect, fn in MUTATIONS:
+        print("=" * 100)
+        print(f"MUTATION: {name}")
+        restore()
+        fn()
+        changed = [rel for rel in FILES if diff(rel)]
+        if not changed:
+            print("  !! NOTHING CHANGED — the mutation was a no-op. Stopping.")
+            sys.exit(2)
+        for rel in changed:
+            d = diff(rel)
+            n = len([l for l in d.splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")])
+            print(f"  LANDED in {rel}: {n} changed line(s)")
+            print("".join(f"    {l}\n" for l in d.splitlines()[2:]))
+        failed, summary, collapsed = run_suite()
+        hit = expect in [f.split(" > ")[-1] for f in failed] or any(expect in f for f in failed)
+        print(f"  {summary}")
+        print(f"  failing: {failed or 'none'}")
+        print(f"  EXPECTED RED: {expect!r} -> {'YES' if hit else 'NO'}")
+        results.append((name, expect, hit, failed))
+        restore()
+        still = [rel for rel in FILES if diff(rel)]
+        if still:
+            print(f"  !! RESTORE FAILED for {still}")
+            sys.exit(3)
+        print("  restored; every file byte-identical to the pristine copy")
+
+    print("=" * 100)
+    print("SUMMARY")
+    for name, expect, hit, failed in results:
+        print(f"  [{'OK ' if hit else 'MISS'}] {name}")
+        if not hit:
+            print(f"        expected {expect!r}, got {failed}")
+    bad = [r for r in results if not r[2]]
+    print(f"\n{len(results) - len(bad)}/{len(results)} mutations produced the expected red run")
+    sys.exit(0 if not bad else 4)
+
+
+main()
