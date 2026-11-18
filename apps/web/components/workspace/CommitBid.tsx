@@ -179,6 +179,17 @@ export function CommitBid({
   const [stage, setStage] = useState<Stage>("idle");
   const [message, setMessage] = useState<string>();
   const [committed, setCommitted] = useState<{ txHash: Hex }>();
+  /**
+   * The hash, from the moment the wallet returns it — BEFORE the receipt is waited for.
+   *
+   * `committed` means a receipt came back successful. That is a later and strictly stronger fact,
+   * and keying the discard control off it left a window: a transaction that is mined while the
+   * receipt wait throws (an RPC timeout, a dropped connection) leaves `committed` undefined, the
+   * panel saying "Nothing was committed." over a live commitment, and the discard button drawn
+   * above it. `sent` is the fact the control actually cares about, and it is what the constants
+   * beside it have said all along.
+   */
+  const [sent, setSent] = useState<Hex>();
   /** The DEVICE's clock when the server's answer landed, which is what its `nowMs` is offset from. */
   const [answeredAt, setAnsweredAt] = useState<number | null>(null);
   /** A bid this browser already holds for this tender and this wallet; see the panel below. */
@@ -437,7 +448,7 @@ export function CommitBid({
    * is the same reasoning `send()` applies to its own guards.
    */
   function discardSeal() {
-    if (committed) return;
+    if (committed || sent) return;
     setSaved(null);
     setFileDownloaded(false);
     setMessage(undefined);
@@ -535,6 +546,9 @@ export function CommitBid({
           account: address,
         });
       }
+
+      // Before the wait, because from here on a commitment exists whatever this client learns next.
+      setSent(txHash);
 
       const receipt = await waitForTransactionReceipt(config, {
         hash: txHash,
@@ -922,7 +936,7 @@ export function CommitBid({
                       ? "Downloaded. The transaction is offered below."
                       : "The transaction is not offered until this file has been downloaded. A sealed bid can only be revealed with its exact secret, and a bid that is never revealed forfeits its deposit."}
                   </span>
-                  {committed === undefined ? (
+                  {committed === undefined && sent === undefined ? (
                     <>
                       <button className="btn" type="button" disabled={busy} onClick={discardSeal}>
                         Discard this seal and change the price

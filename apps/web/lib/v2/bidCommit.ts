@@ -217,13 +217,17 @@ export const SEAL_MISMATCH_SAY =
  * sealing again re-sealed the same frozen figures, and the only state that cleared `saved` was an
  * account switch. So there is a control, and it says what it discards.
  *
- * AND IT CLOSES ONCE THE COMMITMENT HAS BEEN SENT. After the transaction, the record in the browser
- * is one of the two things that can reveal the bid, and discarding it is precisely the harm F10
- * exists to prevent. The surface withdraws the control and says why rather than leaving a button
- * that would quietly cost a deposit.
+ * AND IT CLOSES ONCE THE COMMITMENT HAS BEEN SENT — sent, not confirmed. After the transaction the
+ * record in the browser is one of the two things that can reveal the bid, and discarding it is
+ * precisely the harm F10 exists to prevent. The surface withdraws the control and says why rather
+ * than leaving a button that would quietly cost a deposit.
+ *
+ * Sent rather than confirmed because a receipt is a later fact than a transaction: a commitment
+ * mined while the receipt wait fails is live whatever this client believes, so the control closes
+ * when the wallet returns the hash and not when the chain confirms it.
  */
 export const DISCARD_SEAL_SAY =
-  "Discarding this seal clears the record of it in this browser and closes the download gate, so the price and the delivery can be typed again and sealed again. It sends nothing and spends nothing. It cannot withdraw a bid from the chain: if this commitment has been committed, do not discard it, because the record is one of that bid's two recoveries.";
+  "Discarding this seal lets the price and the delivery be typed and sealed again, and closes the download gate until the new file has been taken. It sends nothing, spends nothing and does not reach the chain: a commitment already sent cannot be withdrawn. It does not delete this browser's stored copy of the old secret either — sealing again is what replaces that — so if a commitment was sent, keep its reveal file and do not seal again.";
 
 export const SEAL_COMMITTED_SAY =
   "This commitment has been sent, so the seal can no longer be discarded. The record of it in this browser and the reveal file you downloaded are the only two things that can reveal this bid, and a sealed bid that is never revealed forfeits its deposit.";

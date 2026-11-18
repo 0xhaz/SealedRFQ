@@ -1361,13 +1361,23 @@ describe("the commit surface keeps the order it cannot afford to lose", () => {
     // of its two recoveries, and clearing it is the harm F10 exists to prevent. Guarded in the
     // function and not only in the render, for the reason F1's invariant is: a button that is not
     // drawn is a rendering decision.
-    expect(discard).toContain("if (committed) return;");
-    expect(src).toMatch(/committed === undefined[\s\S]{0,600}DISCARD_SEAL_SAY/);
+    // NOR ONCE IT HAS BEEN SENT, which is a weaker and earlier fact than committed. `committed` is
+    // set from a successful receipt, so a commitment mined while the receipt wait throws left the
+    // panel saying "Nothing was committed." over a live bid with the discard button drawn above it.
+    // Discard then, re-seal, and `saveBid` overwrites this browser's copy of the live commitment's
+    // secret, leaving the downloaded file as its only recovery.
+    expect(discard).toContain("if (committed || sent) return;");
+    expect(src).toMatch(/committed === undefined && sent === undefined[\s\S]{0,600}DISCARD_SEAL_SAY/);
     expect(src).toContain("{SEAL_COMMITTED_SAY}");
+    // And the hash is held before the receipt is waited for, because that is what makes `sent` true
+    // in the window the guard exists for.
+    const body = sendBody(src);
+    expect(body.indexOf("setSent(txHash)")).toBeGreaterThan(-1);
+    expect(body.indexOf("setSent(txHash)")).toBeLessThan(body.indexOf("waitForTransactionReceipt"));
     // And the hint names the control rather than the seal buttons, which could not do it.
     expect(src).not.toContain("seal again to bid a different price");
     expect(DISCARD_SEAL_SAY).toBe(
-      "Discarding this seal clears the record of it in this browser and closes the download gate, so the price and the delivery can be typed again and sealed again. It sends nothing and spends nothing. It cannot withdraw a bid from the chain: if this commitment has been committed, do not discard it, because the record is one of that bid's two recoveries.",
+      "Discarding this seal lets the price and the delivery be typed and sealed again, and closes the download gate until the new file has been taken. It sends nothing, spends nothing and does not reach the chain: a commitment already sent cannot be withdrawn. It does not delete this browser's stored copy of the old secret either — sealing again is what replaces that — so if a commitment was sent, keep its reveal file and do not seal again.",
     );
     expect(SEAL_COMMITTED_SAY).toBe(
       "This commitment has been sent, so the seal can no longer be discarded. The record of it in this browser and the reveal file you downloaded are the only two things that can reveal this bid, and a sealed bid that is never revealed forfeits its deposit.",

@@ -836,7 +836,7 @@ def _():
 def _():
     replace(
         "components/workspace/CommitBid.tsx",
-        "  function discardSeal() {\n    if (committed) return;\n",
+        "  function discardSeal() {\n    if (committed || sent) return;\n",
         "  function discardSeal() {\n",
     )
 
@@ -848,7 +848,7 @@ def _():
 def _():
     replace(
         "components/workspace/CommitBid.tsx",
-        "                  {committed === undefined ? (",
+        "                  {committed === undefined && sent === undefined ? (",
         "                  {true ? (",
     )
 
@@ -860,7 +860,7 @@ def _():
 def _():
     replace(
         "components/workspace/CommitBid.tsx",
-        "    if (committed) return;\n    setSaved(null);\n    setFileDownloaded(false);\n",
+        "    if (committed || sent) return;\n    setSaved(null);\n    setFileDownloaded(false);\n",
         "    if (committed) return;\n    setSaved(null);\n",
     )
 
@@ -947,6 +947,24 @@ def _():
     j = body.index("    return false;\n  }\n", i) + len("    return false;\n  }\n")
     replace("lib/v2/bidCommit.ts", body[i:j], "  } catch (e) {\n    throw e;\n  }\n")
 
+
+# -------------------------------------------- G7: `sent` is the fact the G2 guards actually need
+# The two G2 mutations above hold the GUARDS. Neither can see whether `sent` is true when the guard
+# runs: both pass with `setSent` deleted, because `committed` alone still refuses them in the only
+# state their tests construct. This one holds the fact itself.
+@mutation(
+    "G7: the hash is held only after the receipt, so `sent` is false in the window it exists for",
+    "offers a way out of a seal at the wrong price, and takes it away once the bid is on chain",
+)
+def _():
+    # Deleting the pre-receipt `setSent` leaves `sent` undefined for exactly as long as the receipt
+    # wait runs, which is the whole window the guard above was added for.
+    body = io.open(
+        os.path.join(WEB, "components/workspace/CommitBid.tsx"), encoding="utf8"
+    ).read()
+    i = body.index("      // Before the wait, because from here on a commitment exists")
+    j = body.index("      const receipt = await waitForTransactionReceipt(", i)
+    replace("components/workspace/CommitBid.tsx", body[i:j], "")
 
 def restore():
     for rel in FILES:
