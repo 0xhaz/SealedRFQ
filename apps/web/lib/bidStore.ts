@@ -1,4 +1,4 @@
-import { keccak256, encodeAbiParameters, parseAbiParameters } from "viem";
+import { encodeAbiParameters, keccak256, parseAbiParameters } from "viem";
 
 /**
  * A sealed bid can only be revealed by re-supplying its exact salt. Lose the salt and the bid
@@ -15,6 +15,16 @@ export type SavedBid = {
   /** sha256 of the proposal document in RFP mode; zero hash for a price-only RFQ. */
   proposalHash: `0x${string}`;
   salt: `0x${string}`;
+  /**
+   * The address whose signature the salt was derived from, or null when the salt is random.
+   * Public and secret to nobody, but it is the answer to "which colleague signed this?" months
+   * later, so the reveal surface can say "sign with 0xabc…, or use the file". It lives in the
+   * bidder's own local record and file only; `lib/v2/bidSecret.ts` keeps it out of anything sent
+   * to the server.
+   */
+  derivedBy: `0x${string}` | null;
+  /** "random" means nothing can re-derive this salt: only this record and the file hold it. */
+  saltSource: "signature" | "random";
   commitHash: `0x${string}`;
   savedAt: number;
 };
@@ -105,7 +115,15 @@ export function saveBid(bid: SavedBid) {
 export function loadBid(chainId: number, rfqId: number, bidder: string): SavedBid | null {
   try {
     const raw = localStorage.getItem(key(chainId, rfqId, bidder));
-    return raw ? (JSON.parse(raw) as SavedBid) : null;
+    if (!raw) return null;
+    const bid = JSON.parse(raw) as Partial<SavedBid>;
+    // A record saved before these fields existed: its source is unknown, so it is treated as
+    // random, which never offers to re-derive a salt nobody can vouch for.
+    return {
+      ...bid,
+      derivedBy: bid.derivedBy ?? null,
+      saltSource: bid.saltSource ?? "random",
+    } as SavedBid;
   } catch {
     return null;
   }
