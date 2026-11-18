@@ -1,11 +1,11 @@
-import { CHAIN_ID } from "@/lib/chain";
-import { PHASES, type Phase, getPlatformFeeBps, publicClient } from "@/lib/rfq";
+import { CHAIN_ID, contracts } from "@/lib/chain";
+import { PHASES, type Phase, publicClient } from "@/lib/rfq";
 import { generateTerms } from "@/lib/terms";
 import { v2Contracts } from "@/lib/v2/arcEvidence";
 import { termsHashOf } from "@/lib/v2/bidCommit";
 import { CONCORDIUM_GATE_ABI } from "@/lib/v2/publishParams";
 import { chainTendersForRequest } from "@sealedrfq/db/chainTenders";
-import { RFQRegistryAbi } from "@sealedrfq/shared";
+import { AgenticCommerceAbi, RFQRegistryAbi } from "@sealedrfq/shared";
 import { type Hex, formatUnits } from "viem";
 
 /**
@@ -108,7 +108,16 @@ export async function readBidTender(
         functionName: "milestoneBps",
         args: [link.rfqId],
       }),
-      getPlatformFeeBps(),
+      // READ HERE AND NOT THROUGH `getPlatformFeeBps`, which answers 0 on a failed read. That is
+      // the right answer for a board that only displays the figure, and the wrong one here: this
+      // task made the platform fee part of the terms the bidder ACCEPTS and part of
+      // `bid_bindings.terms_hash`, so a fee that could not be read is a tender whose terms are not
+      // known. Inside this try, a failed read is `TENDER_UNREADABLE_SAY` — a refusal, not a zero.
+      publicClient.readContract({
+        address: contracts.AgenticCommerce,
+        abi: AgenticCommerceAbi,
+        functionName: "platformFeeBP",
+      }),
     ]);
 
     // A V1 registry has no `requiresConcordium` at all, and a call to a function it does not have
@@ -137,7 +146,7 @@ export async function readBidTender(
       milestones: [...milestones].map((bps) => (Number(bps) / 100).toString()).join(","),
       deliverySec: Number(rfq.deliveryWindow),
       acceptSec: Number(rfq.acceptanceWindow),
-      platformFeeBps,
+      platformFeeBps: Number(platformFeeBps),
       // Line items live in the document pack and not in the tender, so the clause omits the count
       // rather than claiming one. `generateTerms` drops the phrase entirely at zero.
       lineItemCount: 0,

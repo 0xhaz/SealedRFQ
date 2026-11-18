@@ -1,3 +1,4 @@
+import { CHAIN_ID } from "@/lib/chain";
 import {
   BID_BAND_MISS,
   BID_CURRENCY_MISS,
@@ -129,6 +130,63 @@ export function nextCommitStep(mode: BidMode, p: CommitProgress): CommitStep {
 export function mayOfferTransaction(mode: BidMode, p: CommitProgress): boolean {
   return nextCommitStep(mode, p) === "send-the-transaction";
 }
+
+/**
+ * The columns of a `listSigners` row this mapping reads, structurally, so a test can build one
+ * without a database and without widening what this module imports.
+ */
+export type SignerRowFacts = {
+  approval_scope: string;
+  min_amount: string;
+  max_amount: string;
+  currency: string;
+  address: string;
+  chain_namespace: string;
+  chain_id: number;
+  created_at: string;
+  expires_at?: string | null;
+  revoked_at: string | null;
+  link_revoked_at: string | null;
+};
+
+/**
+ * `listSigners`'s rows as `bidAuthority` reads them, with the two facts the rows carry and its
+ * input does not folded into the one field it has for them.
+ *
+ * TWO DATES END A NOMINATION AND `bidAuthority` READS ONE. An administrator revokes the nomination
+ * (`organization_signers.revoked_at`); the wallet's owner revokes the LINK the nomination hangs off
+ * (`wallet_links.revoked_at`, selected as `link_revoked_at`), and `app.wallet_nominable` only
+ * enforces liveness at the moment of nomination. Either one ends it, so either one has to arrive as
+ * `revokedAt`. That fold was a bare `??` in a server action with no test on it at all: v1's mutation
+ * covered it and the revision retired that mutation, so this is the fold's own home now.
+ *
+ * A LINK NAMES A CHAIN, AND A NOMINATION ON ANOTHER CHAIN'S LINK HAS NEVER BEEN IN FORCE HERE.
+ * It is folded in as ended rather than dropped, which is the whole of Review Focus 1 applied to a
+ * second field: a sole nomination that vanishes arrives as an empty list, reads as "nobody ever
+ * opted in", and reopens a company that deliberately restricted who may commit. So it ends from the
+ * instant it was created — which is true of it, and refuses rather than reopens. The chain compared
+ * against is this build's, which is also the tender's: `readBidTender` refuses a tender recorded on
+ * any other network before a caller can reach this.
+ *
+ * NOTHING IS FILTERED. Which rows count — the scope, the liveness, the band — is `bidAuthority`'s
+ * decision, stated once where it is tested. This only translates columns into fields.
+ */
+export function bidSignersFrom(rows: ReadonlyArray<SignerRowFacts>): BidSigner[] {
+  return rows.map((r) => {
+    const ended = r.revoked_at ?? r.link_revoked_at;
+    const onThisChain = r.chain_namespace === "eip155" && r.chain_id === CHAIN_ID;
+    return {
+      scope: r.approval_scope,
+      minAmount: r.min_amount,
+      maxAmount: r.max_amount,
+      currency: r.currency,
+      address: r.address,
+      revokedAt: onThisChain ? ended : (ended ?? r.created_at),
+      expiresAt: r.expires_at ?? null,
+    };
+  });
+}
+
 
 /** Millionths, the scale `bidAuthority` scales its bands to, and the scale USDC itself uses. */
 const SCALE = 6;

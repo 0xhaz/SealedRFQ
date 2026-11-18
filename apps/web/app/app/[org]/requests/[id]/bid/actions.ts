@@ -4,13 +4,14 @@ import type { BidSigner } from "@/lib/v2/bidAuthority";
 import {
   type BidderFacts,
   authorityBeforePrice,
+  bidSignersFrom,
   bidderFactsFrom,
   bindingRecordable,
 } from "@/lib/v2/bidCommit";
 import { QUALIFICATION_UNREADABLE_SAY, bidderQualified, readBidTender } from "@/lib/v2/bidTender";
 import { bidderAccountType } from "@/lib/v2/bidderWallet";
 import { optionalTenant } from "@/lib/v2/tenant";
-import { recordBidBinding } from "@sealedrfq/db";
+import { BidBindingError, recordBidBinding } from "@sealedrfq/db";
 import { putDocument } from "@sealedrfq/db/documents";
 import { packVersions } from "@sealedrfq/db/packs";
 import { listSigners } from "@sealedrfq/db/signers";
@@ -180,9 +181,12 @@ export async function recordBidBindingAction(
     });
   } catch (e) {
     // `recordBidBinding`'s own sentences are better than anything this layer could write: they name
-    // the already-recorded case, the refused case and the deployment fault separately.
+    // the already-recorded case, the refused case and the deployment fault separately. But ONLY
+    // those sentences: `asBidBindingError` deliberately rethrows what it does not recognise — a
+    // dropped connection, a statement timeout — so passing `e.message` through put raw driver text
+    // on a bidder's screen and made the sentence below unreachable.
     console.error("a bid binding could not be recorded", e);
-    return { ok: false, say: e instanceof Error ? e.message : BINDING_NOT_STORED_SAY };
+    return { ok: false, say: e instanceof BidBindingError ? e.message : BINDING_NOT_STORED_SAY };
   }
   return { ok: true };
 }
@@ -256,17 +260,11 @@ export async function bidderFactsAction(
   const qualification = await bidderQualified(tender.tender, bidder);
   if ("unreadable" in qualification) return { ok: false, say: QUALIFICATION_UNREADABLE_SAY };
 
-  const nominated: BidSigner[] = signers.map((s) => ({
-    scope: s.approval_scope,
-    minAmount: s.min_amount,
-    maxAmount: s.max_amount,
-    currency: s.currency,
-    address: s.address,
-    // The row's own liveness and not a filter: a nomination whose wallet link was revoked no longer
-    // works, so that date folds into the one `bidAuthority` reads.
-    revokedAt: s.revoked_at ?? s.link_revoked_at,
-    expiresAt: s.expires_at,
-  }));
+  // `bidSignersFrom` and not a mapping written here: the two folds it does — a revoked wallet link
+  // ending a nomination that was never itself revoked, and a nomination on another chain's link
+  // never having been in force for a bid on this one — are the only things stopping a dead
+  // nomination counting as live, and they belong where a test can hold them.
+  const nominated: BidSigner[] = bidSignersFrom(signers);
   const now = new Date();
 
   return {

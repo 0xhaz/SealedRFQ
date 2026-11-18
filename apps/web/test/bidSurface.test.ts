@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { CHAIN_ID } from "../lib/chain";
 import {
   BID_AUTHORITY_LAPSED,
   BID_BAND_MISS,
@@ -17,7 +18,9 @@ import {
   REASONS_WITHOUT_BIDDER,
   SECRET_DISMISSED,
   type TenderFacts,
+  type SignerRowFacts,
   authorityBeforePrice,
+  bidSignersFrom,
   bidderFactsFrom,
   bidderPermits,
   bindingRecordable,
@@ -191,6 +194,99 @@ describe("the order a sealed commitment is reached in", () => {
     expect(nextCommitStep("open", accepted)).toBe("send-the-transaction");
     expect(mayOfferTransaction("open", accepted)).toBe(true);
     expect(mayOfferTransaction("open", progress())).toBe(false);
+  });
+});
+
+/**
+ * THE NOMINATION ROWS, AS THE SERVER HANDS THEM TO THE BROWSER.
+ *
+ * `bidAuthority` reads one liveness field, and two different facts in the database can end a
+ * nomination: the nomination's own revocation and the revocation of the wallet link it hangs off.
+ * Folding the second into the first is the only thing stopping a nomination whose wallet was
+ * un-linked from counting as live, and it is a one-line `??` that no test held after the surface
+ * was revised.
+ */
+describe("the nomination rows the server hands the browser", () => {
+  const row = (over: Partial<SignerRowFacts> = {}): SignerRowFacts => ({
+    approval_scope: "bid",
+    min_amount: "10",
+    max_amount: "1000",
+    currency: "USDC",
+    address: BIDDER,
+    chain_namespace: "eip155",
+    chain_id: CHAIN_ID,
+    created_at: "2026-01-01T00:00:00Z",
+    revoked_at: null,
+    link_revoked_at: null,
+    ...over,
+  });
+
+  const verdict = (rows: SignerRowFacts[]) =>
+    bidAuthority({
+      nominated: bidSignersFrom(rows),
+      bidder: BIDDER,
+      priceUnits: 100_000_000n,
+      currency: "USDC",
+      now: NOW,
+    });
+
+  it("carries a live nomination's band, currency, scope and address through unchanged", () => {
+    expect(bidSignersFrom([row()])).toEqual([
+      {
+        scope: "bid",
+        minAmount: "10",
+        maxAmount: "1000",
+        currency: "USDC",
+        address: BIDDER,
+        revokedAt: null,
+        expiresAt: null,
+      },
+    ]);
+    expect(verdict([row()])).toEqual({ may: true });
+  });
+
+  /** The fold. The nomination was never revoked; the wallet it hangs off was. */
+  it("ends a nomination whose wallet link was revoked, even though the nomination was not", () => {
+    const unlinked = row({ revoked_at: null, link_revoked_at: "2026-02-01T00:00:00Z" });
+    expect(bidSignersFrom([unlinked])[0]?.revokedAt).toBe("2026-02-01T00:00:00Z");
+    expect(verdict([unlinked])).toEqual({ may: false, say: BID_AUTHORITY_LAPSED });
+  });
+
+  it("keeps the nomination's own revocation when both dates are set", () => {
+    const both = row({
+      revoked_at: "2026-01-15T00:00:00Z",
+      link_revoked_at: "2026-02-01T00:00:00Z",
+    });
+    expect(bidSignersFrom([both])[0]?.revokedAt).toBe("2026-01-15T00:00:00Z");
+  });
+
+  it("carries the expiry through, so liveness stays bidAuthority's to decide", () => {
+    expect(bidSignersFrom([row({ expires_at: "2026-03-01T00:00:00Z" })])[0]?.expiresAt).toBe(
+      "2026-03-01T00:00:00Z",
+    );
+  });
+
+  /**
+   * A nomination hangs off ONE wallet link, and a wallet link names a chain. A nomination attached
+   * to a link on another chain has never been in force for a bid on this one — and it must not
+   * simply vanish either, because a sole nomination that vanishes reads as "nobody ever opted in"
+   * and reopens a company that deliberately restricted who may commit. So it folds in as ended.
+   */
+  it("does not let a nomination on another chain's link authorise a bid here", () => {
+    const elsewhere = row({ chain_id: CHAIN_ID + 1 });
+    expect(bidSignersFrom([elsewhere])[0]?.revokedAt).not.toBe(null);
+    expect(verdict([elsewhere])).toEqual({ may: false, say: BID_AUTHORITY_LAPSED });
+    const otherNamespace = row({ chain_namespace: "concordium" });
+    expect(verdict([otherNamespace])).toEqual({ may: false, say: BID_AUTHORITY_LAPSED });
+  });
+
+  it("keeps every row, so a lapsed sole nomination never reads as nobody opted in", () => {
+    expect(
+      bidSignersFrom([
+        row({ link_revoked_at: "2026-02-01T00:00:00Z" }),
+        row({ chain_id: CHAIN_ID + 1 }),
+      ]),
+    ).toHaveLength(2);
   });
 });
 
@@ -791,6 +887,35 @@ describe("the commit surface keeps the order it cannot afford to lose", () => {
   it("catches a dismissed wallet prompt instead of letting it reject", () => {
     expect(code(COMMIT)).toContain("deriveSecretOrRefusal(");
   });
+});
+
+describe("the server's own refusals, where a driver's words are not the bidder's", () => {
+  /**
+   * F4. `asBidBindingError` deliberately rethrows what it does not recognise — a dropped
+   * connection, a statement timeout — so `e.message` put raw driver text on a bidder's screen and
+   * made this layer's own sentence unreachable.
+   */
+  it("shows the layer's own sentence unless the database said something it meant for a reader", () => {
+    const src = code(ACTIONS);
+    expect(src).toContain("e instanceof BidBindingError");
+    expect(src).toContain("BINDING_NOT_STORED_SAY");
+    expect(src).not.toMatch(/say: e instanceof Error \? e\.message/);
+  });
+
+  /**
+   * F5. The platform fee is part of the terms the bidder accepts and part of `terms_hash`, and
+   * `getPlatformFeeBps` answers 0 on a failed read. A tender whose fee could not be read is a
+   * tender whose terms are not known, which is a refusal and not a zero.
+   */
+  it("refuses the tender when the platform fee cannot be read, rather than calling it zero", () => {
+    const src = code("lib/v2/bidTender.ts");
+    expect(src).not.toContain("getPlatformFeeBps(");
+    // Inside `readBidTender`'s own try, between it and the refusal that try answers with.
+    const body = src.slice(src.indexOf("export async function readBidTender"));
+    const guarded = body.slice(body.indexOf("try {"), body.indexOf("TENDER_UNREADABLE_SAY"));
+    expect(guarded).toContain('functionName: "platformFeeBP"');
+  });
+
 });
 
 describe("the request page offers the bid", () => {
