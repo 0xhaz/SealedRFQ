@@ -106,6 +106,34 @@ describe("attachProposalAction", () => {
     expect(r).toEqual({ ok: false, say: "choose the proposal file to attach to this bid" });
   });
 
+  it("refuses a text field posted under the file's name, as no file", async () => {
+    const f = new FormData();
+    f.set("proposal", "not a file, just text");
+    const r = await attachProposalAction(REQUEST, f);
+    expect(r).toEqual({ ok: false, say: "choose the proposal file to attach to this bid" });
+    expect(putDocument).not.toHaveBeenCalled();
+  });
+
+  it("refuses a request id that is not an id, before reading the file", async () => {
+    for (const bad of ["", "not-a-uuid", "33333333-3333-4333-8333-33333333333"]) {
+      const r = await attachProposalAction(bad, form(unreadable(10)));
+      expect(r).toEqual({
+        ok: false,
+        say: "this page passed a tender id that is not a valid id, so the proposal was not attached; this is a fault in the page, not in your file",
+      });
+    }
+    expect(putDocument).not.toHaveBeenCalled();
+  });
+
+  it("answers a file whose bytes cannot be read with the store-failure sentence, not a throw", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await attachProposalAction(REQUEST, form(unreadable(10)));
+    expect(r).toEqual({
+      ok: false,
+      say: "the proposal could not be stored, so nothing was attached; try again",
+    });
+  });
+
   it("refuses an empty file rather than hashing zero bytes", async () => {
     const r = await attachProposalAction(REQUEST, form(new File([], "p.pdf")));
     expect(r).toEqual({

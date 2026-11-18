@@ -4,6 +4,8 @@ import { optionalTenant } from "@/lib/v2/tenant";
 import { putDocument } from "@sealedrfq/db/documents";
 import type { Hex } from "viem";
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export type ProposalResult = { ok: true; proposalHash: Hex } | { ok: false; say: string };
 
 /**
@@ -15,6 +17,8 @@ export const NO_ORGANISATION_SAY =
   "choose the organisation you are bidding for before attaching a proposal";
 export const SESSION_UNREADABLE_SAY =
   "your session could not be read just now, so the proposal was not attached; try again shortly";
+export const BAD_REQUEST_ID_SAY =
+  "this page passed a tender id that is not a valid id, so the proposal was not attached; this is a fault in the page, not in your file";
 export const NO_FILE_SAY = "choose the proposal file to attach to this bid";
 export const EMPTY_FILE_SAY =
   "that proposal file is empty, and a bid cannot commit to a document with nothing in it";
@@ -62,6 +66,7 @@ export async function attachProposalAction(
   if (!session.signedIn) return { ok: false, say: SIGNED_OUT_SAY };
   if (!session.tenant) return { ok: false, say: NO_ORGANISATION_SAY };
   const { tenant } = session;
+  if (!UUID.test(requestId)) return { ok: false, say: BAD_REQUEST_ID_SAY };
 
   const file = form.get("proposal");
   if (!(file instanceof File)) return { ok: false, say: NO_FILE_SAY };
@@ -69,9 +74,9 @@ export async function attachProposalAction(
   const limit = maxProposalBytes();
   if (file.size > limit) return { ok: false, say: tooLargeSay(limit) };
 
-  const bytes = Buffer.from(await file.arrayBuffer());
   let stored: Awaited<ReturnType<typeof putDocument>>;
   try {
+    const bytes = Buffer.from(await file.arrayBuffer());
     stored = await putDocument(tenant.userId, {
       orgId: tenant.orgId,
       requestId,
