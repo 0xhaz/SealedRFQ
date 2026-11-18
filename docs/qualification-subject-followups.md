@@ -56,8 +56,15 @@ ceiling fixes this, in a new migration.
 ## 5. `biome` is in no test script
 
 `pnpm test` in `apps/web` and `apps/agent` runs builds, `tsc --noEmit` and vitest, but not `biome`.
-Lint regressions are therefore not caught by any suite, and the repository is not biome-clean at
-HEAD, so adding it means fixing a backlog first.
+Lint regressions are therefore not caught by any suite.
+
+**The backlog is small, measured 2026-11-18:** `npx biome check .` reports **15 errors over 159
+files**, of which only four are lint rules — `noUnusedTemplateLiteral` (1),
+`noNonNullAssertion` (1) and `useTemplate` (2); the rest are formatting. Note also that
+`biome.json` ignores `web/**`, so the largest body of code is outside its reach entirely. Clearing
+fifteen and wiring `biome check` into the package `test` scripts is an afternoon, not a project —
+and until it is done, a file can be committed unformatted with every suite green, which is how
+`packages/db/test/counterparty.test.ts:97` has been failing unnoticed.
 
 ## 6. A departed member's wallet link cannot be revoked
 
