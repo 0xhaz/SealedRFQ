@@ -141,6 +141,43 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 const REVEAL = "components/workspace/RevealBid.tsx";
 const PAGE = "app/app/[org]/requests/[id]/bid/page.tsx";
+/**
+ * EVERY SENTENCE THE MODULE EXPORTS, read off disk rather than from an import.
+ *
+ * Two tests ask the module what sentences exist — the claims roster and the written-out literals —
+ * and both are only as wide as this pattern. It was `([A-Z_]+_SAY) =$` until a reviewer measured
+ * what that cannot see: a ONE-LINE declaration (`export const X_SAY = "…";`) matched nothing, so
+ * such a sentence was invisible to the classification check and to the literal-and-reword
+ * machinery, and had been since the machinery was written. A sentence no test knows about is the
+ * failure both tests exist to prevent, so the pattern lives here once and the test below is the
+ * rule rather than the pattern: narrow it back and the two forms stop being equivalent.
+ *
+ * `\b` instead of ` =` is what admits the one-line form without admitting `X_SAYING`.
+ */
+const sentenceRoster = () => /^export const ([A-Z_0-9]+_SAY)\b/gm;
+
+describe("the roster that tells the sentence tests what exists", () => {
+  it("sees a sentence declared on one line as well as one declared over two", () => {
+    const fixture = [
+      'export const OVER_TWO_SAY =',
+      '  "A sentence whose value is on the next line.";',
+      'export const ON_ONE_SAY = "A sentence whose value is on the same line.";',
+      'export const WITH_DIGITS_2_SAY =',
+      '  "A name carrying a digit.";',
+    ].join("\n");
+    expect([...fixture.matchAll(sentenceRoster())].map((m) => m[1])).toEqual([
+      "OVER_TWO_SAY",
+      "ON_ONE_SAY",
+      "WITH_DIGITS_2_SAY",
+    ]);
+  });
+
+  it("does not mistake a longer name that merely starts the same way", () => {
+    const fixture = 'export const NOT_A_SAYING = "Not one of them.";';
+    expect([...fixture.matchAll(sentenceRoster())].map((m) => m[1])).toEqual([]);
+  });
+});
+
 const COMMIT = "components/workspace/CommitBid.tsx";
 
 const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8");
@@ -656,7 +693,7 @@ describe("what the chain says there is to reveal", () => {
   it("treats an already-revealed bid as done, and offers no second reveal", () => {
     expect(revealTarget(answered({ revealed: true }))).toEqual({
       reveal: false,
-      say: "This bid has already been revealed, and the registry has its price and delivery time. Nothing further is needed and nothing is offered: a second reveal would only revert, and the deposit is settled with the award rather than with the reveal.",
+      say: "This bid has already been revealed, and the registry has its price and delivery time. Nothing further is needed: a second reveal would only revert, and the deposit is settled with the award rather than with the reveal.",
     });
     expect(ALREADY_REVEALED_SAY).not.toBe(NO_COMMITMENT_SAY);
   });
@@ -863,7 +900,7 @@ describe("the reveal file this browser reads back", () => {
   it("says, in its own sentence, that no file was chosen at all", () => {
     expect(readRevealFile(null)).toEqual({
       ok: false,
-      say: "No file was read, so nothing was checked. Choose the JSON file this application downloaded when the bid was sealed.",
+      say: "No file was read, so nothing was checked. The reveal file this application downloaded when the bid was sealed is the one that would have been.",
     });
   });
 
@@ -1590,7 +1627,7 @@ describe("the reveal surface's state space", () => {
       ["REVERT_NOT_A_FILE_PROBLEM_SAY", REVERT_NOT_A_FILE_PROBLEM_SAY],
     ];
     const declared = readFileSync(join(process.cwd(), "lib/v2/bidReveal.ts"), "utf8");
-    const exported = [...declared.matchAll(/^export const ([A-Z_]+_SAY) =$/gm)].map((m) => m[1]);
+    const exported = [...declared.matchAll(sentenceRoster())].map((m) => m[1]);
     expect(NAMED.map(([name]) => name).sort()).toEqual([...exported].sort());
     // And no row is about a sentence that is not one of them, so the list cannot be padded.
     const nameOf = new Map(NAMED.map(([name, say]) => [say, name] as const));
@@ -2395,7 +2432,7 @@ describe("every sentence this surface can show", () => {
     const sentences: ReadonlyArray<readonly [string, string]> = [
     [REVEAL_UNREADABLE_SAY, "The commitment this tender holds for your bid could not be read from the chain just now, so no reveal is offered. The commitment is the only thing that can tell you whether a secret is the right one, and a reveal sent without it would be a transaction nobody could check. Try again in a moment."],
     [NO_COMMITMENT_SAY, "This tender holds no sealed bid from this address, so there is nothing here to reveal. A commitment belongs to the address that sent it, so a bid sealed from another wallet can only be opened from that wallet, and which account is connected here is something your own wallet decides."],
-    [ALREADY_REVEALED_SAY, "This bid has already been revealed, and the registry has its price and delivery time. Nothing further is needed and nothing is offered: a second reveal would only revert, and the deposit is settled with the award rather than with the reveal."],
+    [ALREADY_REVEALED_SAY, "This bid has already been revealed, and the registry has its price and delivery time. Nothing further is needed: a second reveal would only revert, and the deposit is settled with the award rather than with the reveal."],
     [RECORD_REJECTED_SAY, "This browser's own record of the bid does not open the commitment the chain holds: its recomputed commitment is a different hash. The record is not used, because a reveal computed from it would revert and could not be sent again."],
     [DERIVED_REJECTED_SAY, "The secret re-derived from that signature does not open the commitment the chain holds. Signing the same message is only repeatable while the wallet signs the same way, which is not something the standard guarantees, so the signature is not used."],
     [FILE_REJECTED_SAY, "That reveal file does not open the commitment the chain holds for this bid: recomputing the commitment from the file's own figures gives a different hash. It is refused rather than sent, because a reveal against the wrong commitment reverts, costs the gas and leaves the deposit forfeit. A file that opens this bid is this tender's file for this bidding address, unedited."],
@@ -2404,7 +2441,7 @@ describe("every sentence this surface can show", () => {
     [NOT_THE_BIDDER_SAY, "The wallet connected now is not the address this bid was committed from, so the reveal is not offered. The registry recomputes the commitment over whichever account sends it, so a reveal sent from here would revert with a commitment mismatch, cost the gas and leave the bid unrevealed. The reveal has to be sent from the bidding address shown above, and which account is active is something your own wallet decides — for a bid placed by a company Safe, that is the Safe itself and not an owner's own wallet."],
     [FILE_NAMES_SUBJECT_SAY, "The bid being read is the one named inside the reveal file you uploaded, and not the wallet connected now — this browser holds no record of a bid from that wallet. If the file is not this company's bid for this tender, remove it: everything on this panel is about the address the file names."],
     [DROP_FILE_SAY, "Removing the file puts this panel back to the bid your own browser and your connected wallet point at. It sends nothing, keeps this browser's own record of your bid, and deletes nothing from your disk."],
-    [NO_FILE_CHOSEN_SAY, "No file was read, so nothing was checked. Choose the JSON file this application downloaded when the bid was sealed."],
+    [NO_FILE_CHOSEN_SAY, "No file was read, so nothing was checked. The reveal file this application downloaded when the bid was sealed is the one that would have been."],
     [FILE_NOT_JSON_SAY, "That file is not the reveal file: its contents are not JSON at all. The reveal file is the one this application downloaded when the bid was sealed, named sealedrfq-bid-<tender>-<address>.json."],
     [CONNECT_TO_LOOK_SAY, "Connect a wallet to open a sealed bid. Which bid there is to open, and which account may open it, are both facts about an address rather than about your sign-in."],
     [READING_COMMITMENT_SAY, "Reading the commitment this tender holds for your bid, which is what every candidate secret is checked against."],
@@ -2427,7 +2464,7 @@ describe("every sentence this surface can show", () => {
     // And the list is the whole list: a sentence added to the module without a literal here is a
     // sentence nothing holds, which is how five of them lost theirs.
     const declared = readFileSync(join(process.cwd(), "lib/v2/bidReveal.ts"), "utf8");
-    const exported = [...declared.matchAll(/^export const ([A-Z_]+_SAY) =$/gm)].map((m) => m[1]);
+    const exported = [...declared.matchAll(sentenceRoster())].map((m) => m[1]);
     expect(exported.length).toBe(sentences.length);
   });
 });

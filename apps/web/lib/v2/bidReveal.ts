@@ -98,7 +98,7 @@ export const REVEAL_UNREADABLE_SAY =
 export const NO_COMMITMENT_SAY =
   "This tender holds no sealed bid from this address, so there is nothing here to reveal. A commitment belongs to the address that sent it, so a bid sealed from another wallet can only be opened from that wallet, and which account is connected here is something your own wallet decides.";
 export const ALREADY_REVEALED_SAY =
-  "This bid has already been revealed, and the registry has its price and delivery time. Nothing further is needed and nothing is offered: a second reveal would only revert, and the deposit is settled with the award rather than with the reveal.";
+  "This bid has already been revealed, and the registry has its price and delivery time. Nothing further is needed: a second reveal would only revert, and the deposit is settled with the award rather than with the reveal.";
 
 export type CommitmentRead = { ok: true; commitHash: Hex; revealed: boolean } | { ok: false };
 
@@ -472,7 +472,7 @@ export function revealFigures(secret: RevealSecret): string {
 }
 
 export const NO_FILE_CHOSEN_SAY =
-  "No file was read, so nothing was checked. Choose the JSON file this application downloaded when the bid was sealed.";
+  "No file was read, so nothing was checked. The reveal file this application downloaded when the bid was sealed is the one that would have been.";
 export const FILE_NOT_JSON_SAY =
   "That file is not the reveal file: its contents are not JSON at all. The reveal file is the one this application downloaded when the bid was sealed, named sealedrfq-bid-<tender>-<address>.json.";
 export const fileFieldSay = (field: string) =>
@@ -811,8 +811,12 @@ function mergeLedger(prior: RevealLedger, incoming: RevealLedger): RevealLedger 
  * DESTROYED a live wallet prompt held for bid A. Measured for A: `walletBusy` false while its
  * prompt was open, `send-the-reveal` offered, the hint "ready", and a panel saying everything was
  * in order — so `disabled={busy}` was inert and A SECOND REVEAL COULD BE SENT for one bid, which is
- * a reverting transaction and its gas with no path that returns the deposit. Reachable with the
- * file picker alone, no wallet switch needed. So the activity is stored per subject too, in
+ * a reverting transaction and its gas with no path that returns the deposit. Reached by switching
+ * the wallet's account while A's prompt is open and then acting on the second bid's panel: the
+ * review that found this said the file picker alone would do it, and a later measurement showed it
+ * would not, because a send is started from a state where a candidate matches and `revealPanel`
+ * returns before the upload is offered. The defect was real and its reachability was narrower than
+ * first written. So the activity is stored per subject too, in
  * `storeLedger`'s shape: one reader, one writer, and a write that cannot displace another subject's
  * entry. What is keyed, and what the keying is to, do not change; the storage does.
  */
