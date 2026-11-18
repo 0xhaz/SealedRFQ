@@ -1,0 +1,109 @@
+# Follow-ups from the organisation-as-qualification-subject work
+
+Written 2026-11-18, when the work merged into `supplier-participation` as `38dfb08`.
+Plan: `docs/superpowers/plans/2026-11-18-organisation-as-qualification-subject.md`.
+Specs: `docs/superpowers/specs/2026-11-17-qualification-to-bid-design.md` and the 2026-11-18
+"Correction" in `2026-11-14-supplier-participation-design.md`.
+
+Each item below was found during that work, judged against it, and deliberately left. Nothing here
+is unsafe today; the first two are the ones a user would notice.
+
+## 1. A brand-new organisation is told we have a fault
+
+**What happens.** A supplier whose organisation was created seconds ago has no `memberships` row
+yet — the Clerk webhook writes it (`0009_membership_projection.sql:93`). `app.org_live_wallet_kind`
+then raises `42501` because `app.active_org()` is NULL, `bidderWallet.ts` maps that to `"unknown"`,
+and the surface says the bidder link "could not be checked … ours to fix". The truth is "reload in
+a second".
+
+**Why it is not urgent.** This is caught by the bidder check *before* the challenge is read and
+before any proof is spent, in both routes. Nothing is lost; the sentence is just wrong, and the log
+says failed lookup rather than missing projection row.
+
+**The fix.** Distinguish the no-membership `42501` from a genuine lookup failure in
+`apps/web/lib/v2/bidderWallet.ts` and route it to `MEMBERSHIP_NOT_READY`, which already exists and
+says exactly the right thing. That constant is now near-unreachable, which is the tell.
+
+**Do this first.** It needs its own red run: that file was deliberately fenced off during the last
+fix round, so the change should not ride along with anything else.
+
+## 2. The signed-in qualify surface has never been seen in a browser
+
+`/qualify?tender=3` was checked signed out (200, gate sentence, company-seat and "cannot be moved"
+copy present). The linked-`eoa` warning and the taken-seat block need a real Clerk cookie, so they
+are test-covered only. One human minute.
+
+## 3. `migrate.sh --reset` can cost a developer their own workspace
+
+`packages/db/scripts/migrate.sh:23` runs `DROP ROLE IF EXISTS sealedrfq_app`, and a Postgres role is
+**cluster-wide**. That role holds grants in every database in the cluster — 43 in `sealedrfq` at the
+time of writing. So `--reset` on `sealedrfq_test` drops the test schema and then dies on the role
+drop under `set -euo pipefail`: no migrations applied, no proof, an empty test database. In a
+cluster where the drop succeeds, the role is recreated with a new OID and the developer's own
+workspace loses its grants.
+
+A guard is a few lines: refuse the role drop when another database depends on it, and say so.
+
+## 4. `chain_tenders.rfq_id` accepts `NaN`
+
+`0018_chain_tenders.sql:28` is `CHECK (rfq_id >= 0 AND rfq_id = trunc(rfq_id))`. Postgres `numeric`
+has `NaN`, and `'NaN'::numeric >= 0` and `trunc('NaN') = 'NaN'` are **both true**. So `NaN` is an
+acceptable `rfq_id` in the column whose own comment calls it "what the evidence page trusts".
+
+`0035`/`0036` close the same hole for `tender_id` with an explicit `<= 2^256 - 1` ceiling. The same
+ceiling fixes this, in a new migration.
+
+## 5. `biome` is in no test script
+
+`pnpm test` in `apps/web` and `apps/agent` runs builds, `tsc --noEmit` and vitest, but not `biome`.
+Lint regressions are therefore not caught by any suite, and the repository is not biome-clean at
+HEAD, so adding it means fixing a backlog first.
+
+## 6. A departed member's wallet link cannot be revoked
+
+`wallet_links_live_address` (`0011_wallet_links.sql:38`) is a **global** unique index on a live
+address, so exactly one user may hold a live link for any address — including the company Safe. The
+application grants `UPDATE (revoked_at)` only under the owner's own-row policy, so when the person
+who linked the Safe leaves, nobody can revoke it and that address can never be re-linked.
+
+Not a lockout: the seat binds to whichever address qualifies, so the company links a different Safe
+and carries on. But it is a real operational edge, and it only bites because an unlinked bidder is
+now refused rather than warned — which is the right trade for the reason in item 7.
+
+## 7. Why an unlinked bidder is refused rather than warned
+
+Recorded so nobody softens it without knowing the cost. `claimedBy[tenderId][nullifier]` is set to
+whatever address qualifies, the nullifier is now the same for every attempt a company makes on that
+tender, and `ConcordiumQualifier.revoke` deletes the qualification while **leaving `claimedBy`
+set**. So a checksum-valid typo in the bidder address permanently burns that company's only seat on
+that tender, and not even an operator holding `QUALIFIER_ROLE` can free it. A warning can be clicked
+through; the loss cannot be undone.
+
+## 8. Smaller items
+
+- **`QualificationBindingError.refusal` defaults to `"rejected"`.** All nine construction sites tag
+  it, but a future site that forgets is propagated verbatim rather than refused for forgetting.
+  Making the tag required is the stricter design.
+- **`binding_refused` answers 503 for two caller-bug states** (`bad-digest`, `bad-tender`), both
+  unreachable from the verify route, so a propagated sentence shares a status class with a real
+  outage.
+- **`listMemberWallets` is caller-scoped for non-admins** and its SQL has no organisation filter —
+  it relies entirely on RLS. Its docstring now warns about this and points at
+  `app.org_live_wallet_kind`, because building an organisation-wide guard on it is how this work
+  shipped its one merge blocker. The trap is documented, not removed.
+- **The verify route's `typeof tenderId === "number"`** cannot carry a Solidity `uint256`: an id
+  above 2^53 is mangled by `JSON.parse` before any code runs. Left deliberately — `rfqCount`
+  increments from 1, and the database accessor refuses a rounded value loudly rather than binding
+  the wrong tender. `chain_tenders.tender_id` is `bigint` for the same on-chain `uint256`, which is
+  narrower than the value it holds.
+- **Concordium testnet issuer 0 is not the company issuer.** The deployed policy names issuer `0`
+  ("Concordium testnet IP", described as checking nothing). Issuer `4`, "Global FinReg Testnet", is
+  the only testnet issuer whose own metadata claims *company* identities. So moving the nullifier's
+  subject to a verified registration number later is a **policy** change as well as a subject
+  change. Attribute availability is unresolved and unresolvable without a wallet — see
+  `docs/concordium-credential-attributes.md`.
+- **The agent's `TokenGuard` is one bearer token** covering both `/qualifications` and the award
+  endpoints, and `NEXT_PUBLIC_AGENT_URL` publishes the address. Production now refuses
+  `subjectKind: "credential"` unless `QUALIFICATION_ALLOW_CREDENTIAL_SUBJECT` is set, which closes
+  the unused namespace at the HTTP boundary — but the boundary is a single shared secret, which is
+  an architectural question rather than a bug.
