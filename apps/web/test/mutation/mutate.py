@@ -1473,9 +1473,9 @@ def _():
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        """      return unaccountedTx === null
-        ? [{ tone: "warn", say: NOTHING_REVEALED_SAY }, { tone: "warn", say: attempt.say }]
-        : [...earlier, { tone: "warn", say: attempt.say }];
+        """      return anySent(ledger) || attempt.by === "file"
+        ? [...earlier, { tone: "warn", say: attempt.say }]
+        : [{ tone: "warn", say: NOTHING_REVEALED_SAY }, { tone: "warn", say: attempt.say }];
 """,
         """      return [{ tone: "warn", say: NOTHING_REVEALED_SAY }, { tone: "warn", say: attempt.say }];
 """,
@@ -1490,8 +1490,8 @@ def _():
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        '    if (f.fileLoaded) offers.push("remove-the-file");\n',
-        "",
+        '    if (!f.fileLoaded) return;\n    offers.push("remove-the-file");\n',
+        "    return;\n",
     )
 
 
@@ -1527,8 +1527,8 @@ def _():
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        '      says: [...says, { tone: "note", say: CONNECT_TO_LOOK_SAY }],\n',
-        "      says,\n",
+        '      says: onlyOnce([...says, { tone: "note", say: CONNECT_TO_LOOK_SAY }]),\n',
+        "      says: onlyOnce(says),\n",
     )
 
 
@@ -1605,8 +1605,8 @@ def _():
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        '        { tone: "warn", say: REVEAL_REVERTED_SAY },\n',
-        '        { tone: "warn", say: REVEAL_UNCONFIRMED_SAY },\n',
+        '      return [...earlier, { tone: "warn", say: REVEAL_REVERTED_SAY }];\n',
+        '      return [...earlier, { tone: "warn", say: REVEAL_UNCONFIRMED_SAY }];\n',
     )
 
 
@@ -1617,8 +1617,8 @@ def _():
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        '      status === "success" ? { phase: "confirmed", tx: txHash } : { phase: "reverted", tx: txHash },\n',
-        '      { phase: "confirmed", tx: txHash },\n',
+        '    setLedger(noteReverted(sentLedger, txHash));\n    setAttempt({ phase: "reverted", tx: txHash });\n',
+        '    setLedger(noteConfirmed(sentLedger, txHash));\n    setAttempt({ phase: "confirmed", tx: txHash });\n',
     )
 
 
@@ -1666,7 +1666,7 @@ def _():
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        '        { tone: "note", say: REVERT_NOT_A_FILE_PROBLEM_SAY },\n',
+        '      says.push({ tone: "note", say: REVERT_NOT_A_FILE_PROBLEM_SAY });\n',
         "",
     )
 
@@ -1839,8 +1839,8 @@ def _():
     )
     replace(
         "lib/v2/bidReveal.ts",
-        '    return { hint: "wrong network", says, offers, shows };\n  }\n',
-        '    return { hint: "wrong network", says, offers, shows };\n  }\n  offers.push("read-the-chain-again");\n',
+        '    return { hint: "wrong network", says: onlyOnce(says), offers, shows };\n  }\n',
+        '    return { hint: "wrong network", says: onlyOnce(says), offers, shows };\n  }\n  offers.push("read-the-chain-again");\n',
     )
 
 
@@ -1888,6 +1888,358 @@ def _():
         "components/workspace/RevealBid.tsx",
         "  const shows = (datum: Parameters<typeof panel.shows.includes>[0]) => panel.shows.includes(datum);\n",
         "  const shows = (datum: Parameters<typeof panel.shows.includes>[0]) => datum !== null;\n",
+    )
+
+
+
+# ================================================================ the reveal surface, fix round 4
+# Round 3 enumerated the STATES. Review found two completeness properties the enumeration did not
+# have — a sentence may deny a control the same state offers, and the transitions are not enumerated
+# so a change of state can drop a fact — plus the oldest standing rule traded for identity
+# comparison. These mutations break the two new properties and every sentence.
+
+
+# ---------------------------------------------------------------- F1: a sentence against its control
+@mutation(
+    "F1: the revert's explanation is appended to every reverted state, including ones offering the upload",
+    "never says a thing about a control the state does not match",
+)
+def _():
+    # Exactly the defect: the sentence emitted from a function that cannot see the offers.
+    replace(
+        "lib/v2/bidReveal.ts",
+        '      return [...earlier, { tone: "warn", say: REVEAL_REVERTED_SAY }];\n',
+        '      return [\n        ...earlier,\n        { tone: "warn", say: REVEAL_REVERTED_SAY },\n        { tone: "note", say: REVERT_NOT_A_FILE_PROBLEM_SAY },\n      ];\n',
+    )
+
+
+@mutation(
+    "F1: a sentence naming a control is emitted by the function that cannot see the offers",
+    "never lets a sentence about a control come from the function that cannot see them",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '      return [{ tone: "note", say: REVEAL_SENT_SAY }];\n',
+        '      return [\n        { tone: "note", say: REVEAL_SENT_SAY },\n        { tone: "note", say: ASK_FOR_THE_FILE_SAY },\n      ];\n',
+    )
+
+
+@mutation(
+    "F1: the file-named-subject sentence prints where there is no control to remove it",
+    "never says a thing about a control the state does not match",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    if (!f.fileLoaded) return;\n    offers.push("remove-the-file");\n    if (f.subjectFrom === "file") says.unshift({ tone: "warn", say: FILE_NAMES_SUBJECT_SAY });\n',
+        '    if (f.subjectFrom === "file") says.unshift({ tone: "warn", say: FILE_NAMES_SUBJECT_SAY });\n    if (!f.fileLoaded) return;\n    offers.push("remove-the-file");\n',
+    )
+
+
+@mutation(
+    "F1: the claims table stops relating any sentence to any control",
+    "relates every sentence that names a control to that control",
+)
+def _():
+    body = read("lib/v2/bidReveal.ts")
+    i = body.index("export const SENTENCE_CLAIMS")
+    j = body.index("];\n", i) + len("];\n")
+    replace(
+        "lib/v2/bidReveal.ts",
+        body[i:j],
+        "export const SENTENCE_CLAIMS: ReadonlyArray<{\n  say: string;\n  requires?: ReadonlyArray<RevealControl>;\n  denies?: ReadonlyArray<RevealControl>;\n}> = [];\n",
+    )
+
+
+@mutation(
+    "F1: the upload is offered beside a candidate that already matched, where it cannot be used",
+    "never offers a control that cannot work in the state that offers it",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    if (f.attempt.phase === "reverted") {\n      says.push({ tone: "note", say: REVERT_NOT_A_FILE_PROBLEM_SAY });\n    }\n',
+        '    if (f.attempt.phase === "reverted") {\n      offers.push("upload-a-file");\n    }\n',
+    )
+
+
+# ---------------------------------------------------------------- F2: the facts a transition drops
+@mutation(
+    "F2: \"nothing was revealed\" is read off the outstanding hash again, so it prints over spent gas",
+    "does not say nothing was spent after a revert",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '      return anySent(ledger) || attempt.by === "file"\n',
+        '      return anyUnaccounted(ledger) || attempt.by === "file"\n',
+    )
+
+
+@mutation(
+    "F2: a revert records no durable fact, so the next activity speaks over it",
+    "tells a wallet that refused apart from a receipt it could not read",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "    setLedger(noteReverted(sentLedger, txHash));\n",
+        "",
+    )
+
+
+@mutation(
+    "F2: a reverted receipt is not recorded as gas spent",
+    "never drops a fact: every write appends and none removes",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  return { ...ledger, sent: withHash(ledger.sent, tx), reverted: withHash(ledger.reverted, tx) };\n",
+        "  return { ...ledger, sent: withHash(ledger.sent, tx) };\n",
+    )
+
+
+@mutation(
+    "F2: a write drops the hashes that were already sent",
+    "never drops a fact: every write appends and none removes",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    sent: withHash(ledger.sent, tx),\n    unaccounted: withHash(ledger.unaccounted, tx),\n",
+        "    sent: [tx],\n    unaccounted: withHash(ledger.unaccounted, tx),\n",
+    )
+
+
+@mutation(
+    "F2: a landed reveal is unlanded by a later note",
+    "never drops a fact: every write appends and none removes",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    confirmed: ledger.confirmed ?? tx,\n",
+        "    confirmed: tx,\n",
+    )
+
+
+@mutation(
+    "F2: an outstanding hash is settled by something other than a landing",
+    "settles outstanding hashes only when one has landed, and keeps them in the record",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  return { ...ledger, sent: withHash(ledger.sent, tx) };\n}\n\n/** A receipt that could not be read.",
+        "  return { ...ledger, sent: withHash(ledger.sent, tx), unaccounted: [] };\n}\n\n/** A receipt that could not be read.",
+    )
+
+
+@mutation(
+    "G7, AGAIN: the hash is held only after the receipt, so none is on screen while it is waited for",
+    "tells a wallet that refused apart from a receipt it could not read",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "    const sentLedger = noteSent(bidLedger ?? emptyLedger(sending.bidder), txHash);\n    setLedger(sentLedger);\n    let status:",
+        "    let status:",
+    )
+    replace(
+        "components/workspace/RevealBid.tsx",
+        '    if (status === "success") {\n',
+        "    const sentLedger = noteSent(bidLedger ?? emptyLedger(sending.bidder), txHash);\n    setLedger(sentLedger);\n    if (status === \"success\") {\n",
+    )
+
+
+@mutation(
+    "F5: one bid's transaction facts are carried onto another bid's panel",
+    "does not carry one bid's transaction facts onto another's panel",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  if (held === null || !same(held.subject, subject)) return emptyLedger(subject);\n",
+        "  if (held === null) return emptyLedger(subject);\n",
+    )
+
+
+@mutation(
+    "F5: a wallet prompt open for one bid counts as an open prompt for another",
+    "does not carry one bid's transaction facts onto another's panel",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  if (held === null || !same(held.subject, subject)) return { phase: "none" };\n',
+        '  if (held === null) return { phase: "none" };\n',
+    )
+
+
+@mutation(
+    "the component stops keying the facts and the activity to the bid being opened",
+    "keys the transaction facts and the activity to the bid being opened",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "  const bidLedger = ledgerFor(ledger, subject);\n  const attempt = attemptForSubject(heldAttempt, ledger, subject);\n",
+        "  const bidLedger = ledger;\n  const attempt = heldAttempt;\n",
+    )
+
+
+# ---------------------------------------------------------------- the second exhaustive switch
+@mutation(
+    "a phase that answers the panel on its own stops declaring what it offers",
+    "forces a new phase to declare its controls and not only its words",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    case "unconfirmed":\n      return connected === null ? ["connect-a-wallet"] : ["read-the-chain-again"];\n',
+        '    case "unconfirmed":\n      return [];\n',
+    )
+
+
+@mutation(
+    "the panel stops asking which phases answer on their own",
+    "keeps an uploaded file removable from every state that could be about the wrong bid",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  const owned = attemptOwnsThePanel(f.attempt, f.connected);\n",
+        "  const owned: ReadonlyArray<RevealControl> | null = null;\n",
+    )
+
+
+# ---------------------------------------------------------------- F4: one sentence printed twice
+@mutation(
+    "F4: the panel stops saying each sentence once, so a duplicate reaches the screen",
+    "never says the same sentence twice in one state",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    if (seen.has(saying.say)) return false;\n",
+        "    if (false) return false;\n",
+    )
+
+
+@mutation(
+    "F4: a failed pre-flight read is claimed as a wallet refusal rather than left to the chain",
+    "tells a wallet that refused apart from a receipt it could not read",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        '      setAttempt({ phase: "none" });\n      return;\n    }\n    let txHash: Hex;\n',
+        '      setAttempt({ phase: "refused", by: "wallet", say: fresh.say });\n      return;\n    }\n    let txHash: Hex;\n',
+    )
+
+
+# ---------------------------------------------------------------- F5: the three unmutated decisions
+@mutation(
+    "F5: the chain re-read no longer settles the hash whose receipt went unread",
+    "wires the chain re-read to the transition that settles an unaccounted hash",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "    setAttempt(settleAttempt(attempt, await look()));\n",
+        "    await look();\n",
+    )
+
+
+@mutation(
+    "F5: removing the file leaves the activity, and its words, behind",
+    "clears the activity when an uploaded file is removed, so its words go with it",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        '  function dropFile() {\n    setFile(null);\n    setAttempt({ phase: "none" });\n  }\n',
+        "  function dropFile() {\n    setFile(null);\n  }\n",
+    )
+
+
+@mutation(
+    "F5: a control stays clickable while a wallet prompt is open",
+    "disables every control it offers while a wallet prompt is open",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        '            <button className="btn" type="button" disabled={busy} onClick={() => void recheck()}>\n',
+        '            <button className="btn" type="button" onClick={() => void recheck()}>\n',
+    )
+
+
+# ---------------------------------------------------------------- F3: every sentence, reworded
+# The project's oldest rule: a sentence is asserted as the literal, because an imported constant only
+# ever proves the module agrees with itself. The rewrite traded it for identity comparison, and
+# review found eleven of twenty-six with no literal anywhere — five of which had one before it.
+# One mutation each, generated from the list rather than written out twenty-six times, so a sentence
+# added to the module without a literal in the test is a mutation that comes back green.
+SENTENCES = [
+    "REVEAL_UNREADABLE_SAY",
+    "NO_COMMITMENT_SAY",
+    "ALREADY_REVEALED_SAY",
+    "RECORD_REJECTED_SAY",
+    "DERIVED_REJECTED_SAY",
+    "FILE_REJECTED_SAY",
+    "DERIVER_NOT_CONNECTED_SAY",
+    "CONNECT_TO_REVEAL_SAY",
+    "NOT_THE_BIDDER_SAY",
+    "FILE_NAMES_SUBJECT_SAY",
+    "DROP_FILE_SAY",
+    "NO_FILE_CHOSEN_SAY",
+    "FILE_NOT_JSON_SAY",
+    "CONNECT_TO_LOOK_SAY",
+    "READING_COMMITMENT_SAY",
+    "WRONG_CHAIN_SAY",
+    "SIGN_AGAIN_SAY",
+    "REVEAL_SENT_SAY",
+    "REVEAL_UNCONFIRMED_SAY",
+    "EARLIER_ATTEMPT_SAY",
+    "REVEAL_SURFACE_SAY",
+    "READY_SAY",
+    "ASK_FOR_THE_FILE_SAY",
+    "NOTHING_REVEALED_SAY",
+    "REVEAL_REVERTED_SAY",
+    "REVERT_NOT_A_FILE_PROBLEM_SAY",
+]
+
+
+def reword(name):
+    """Append to the end of one sentence, through the count-checked `replace`."""
+    body = read("lib/v2/bidReveal.ts")
+    i = body.index(f"export const {name} =\n")
+    j = body.index('";\n', i)
+    replace("lib/v2/bidReveal.ts", body[i : j + 3], f'{body[i:j]} And something else entirely.";\n')
+
+
+for _sentence in SENTENCES:
+
+    @mutation(
+        f"F3: {_sentence} is reworded",
+        "writes out every sentence this surface can show",
+    )
+    def _(_name=_sentence):
+        reword(_name)
+
+
+@mutation(
+    "F4: a file that would not parse is paired with a sentence about transactions",
+    "says nothing was revealed only where no transaction exists at all",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '      return anySent(ledger) || attempt.by === "file"\n',
+        "      return anySent(ledger)\n",
     )
 
 
