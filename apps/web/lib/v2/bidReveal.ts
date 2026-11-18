@@ -747,12 +747,50 @@ export function ledgerFor(held: RevealLedgers, subject: Hex | null): RevealLedge
 /**
  * Facts for one bid, stored BESIDE what is known about every other rather than over it.
  *
- * The one write the store has, so the property that storing cannot reduce what is known about
- * another bid is a property of one function rather than of each call site that happened to spread
- * correctly.
+ * ONE STORE SHAPE, USED TWICE: here for the facts, and at `storeAttempt` for the activity. The two
+ * are deliberately the same function in outline — find this subject's entry, write beside every
+ * other subject's, never over one — because what they close is ONE defect in two objects. The
+ * ruling this store already carries is that KEYED TO ONE BID IS NECESSARY AND NOT SUFFICIENT:
+ * keying refuses to show another bid's facts and a single slot destroys them in the same move. The
+ * activity holder was the one object that ruling had not been applied to, and it cost more than
+ * this one did — `storeAttempt` has the measurement. A reader should find one pattern here, twice,
+ * and not two patterns.
+ *
+ * AND THIS WRITE MERGES, which is the one place the two differ, for the reason this half exists:
+ * the ledger's contents are DURABLE FACTS and the activity's are not. Every write in the component
+ * builds its ledger from the value the render that started it captured, so a store that replaced
+ * the subject's entry wholesale could REDUCE what is known about the bid it is about. Measured: two
+ * sends for one bid dropped a hash, and a chain re-read that resolved after a revert stored the
+ * ledger it had been rendered with, leaving `anyGasSpent` false and `latestHash` null — so the
+ * panel printed "nothing has been spent on it" over spent gas, which is the sentence three rounds
+ * of this task were spent on. Append-only per write was never enough on its own: the store has to
+ * be append-only too, so that storing facts cannot reduce what is known about ANY bid, the one
+ * being stored included.
  */
 export function storeLedger(held: RevealLedgers, ledger: RevealLedger): RevealLedgers {
-  return [...held.filter((other) => !same(other.subject, ledger.subject)), ledger];
+  const prior = held.find((other) => same(other.subject, ledger.subject)) ?? null;
+  const merged = prior === null ? ledger : mergeLedger(prior, ledger);
+  return [...held.filter((other) => !same(other.subject, ledger.subject)), merged];
+}
+
+/**
+ * Two sets of facts about one bid, as the incoming facts REPLAYED over the ones already held.
+ *
+ * Written as the writes themselves rather than as a second statement of what they do: the union of
+ * the hashes, the first landing being the one that revealed the bid, and a landing settling what
+ * was outstanding all come from `noteSent`, `noteUnaccounted`, `noteReverted` and `noteConfirmed`,
+ * so the merge cannot drift from the rules the monotonicity property already holds them to. A
+ * second spelling of "union the four fields" could, and `noteConfirmed`'s exception is exactly the
+ * sort of thing it would get wrong.
+ */
+function mergeLedger(prior: RevealLedger, incoming: RevealLedger): RevealLedger {
+  let merged = prior;
+  for (const tx of incoming.sent) merged = noteSent(merged, tx);
+  for (const tx of incoming.unaccounted) merged = noteUnaccounted(merged, tx);
+  for (const tx of incoming.reverted) merged = noteReverted(merged, tx);
+  const landed = prior.confirmed ?? incoming.confirmed;
+  if (landed !== null) merged = noteConfirmed(merged, landed);
+  return { ...merged, subject: incoming.subject };
 }
 
 /**
@@ -766,8 +804,32 @@ export function storeLedger(held: RevealLedgers, ledger: RevealLedger): RevealLe
  * discarded: `walletBusy` was false while the first wallet prompt was open and every control stayed
  * clickable, a wallet that refused the first reveal said nothing at all, and `NOTHING_REVEALED_SAY`
  * could not be printed by the component in any state.
+ *
+ * AND HELD PER BID, WHICH IS THE RULING APPLIED TO THE ONE OBJECT IT HAD BEEN LEFT OFF. "Keyed to
+ * one bid is necessary and not sufficient" was the ruling about the facts, and this was the object
+ * nobody applied it to: while the activity sat in a single slot, an activity started for bid B
+ * DESTROYED a live wallet prompt held for bid A. Measured for A: `walletBusy` false while its
+ * prompt was open, `send-the-reveal` offered, the hint "ready", and a panel saying everything was
+ * in order — so `disabled={busy}` was inert and A SECOND REVEAL COULD BE SENT for one bid, which is
+ * a reverting transaction and its gas with no path that returns the deposit. Reachable with the
+ * file picker alone, no wallet switch needed. So the activity is stored per subject too, in
+ * `storeLedger`'s shape: one reader, one writer, and a write that cannot displace another subject's
+ * entry. What is keyed, and what the keying is to, do not change; the storage does.
  */
 export type HeldAttempt = { subject: Hex; attempt: RevealAttempt };
+
+/**
+ * THE ACTIVITY FOR EVERY BID THIS PAGE HAS STARTED ONE FOR, which is what a single slot could not
+ * be — `RevealLedgers` one object over, and for the same reason.
+ *
+ * One entry per subject, and a subject appears at most once. A wallet prompt open for one bid and
+ * an activity on another bid's panel are two activities, and the first is not rubbish to be
+ * overwritten by the second.
+ */
+export type HeldAttempts = ReadonlyArray<HeldAttempt>;
+
+/** No activity has been started for any bid on this page yet. */
+export const NO_ATTEMPTS: HeldAttempts = [];
 
 /**
  * Start holding an activity against the bid it is for. There is no subject to hold it against when
@@ -777,11 +839,30 @@ export function heldFor(subject: Hex | null, attempt: RevealAttempt): HeldAttemp
   return subject === null ? null : { subject, attempt };
 }
 
-/** The activity for THIS bid: the one being held, if that is the bid it was started for. */
-export function attemptForSubject(held: HeldAttempt | null, subject: Hex | null): RevealAttempt {
-  if (subject === null || held === null) return { phase: "none" };
-  if (!same(held.subject, subject)) return { phase: "none" };
-  return held.attempt;
+/**
+ * The activity for THIS bid: the one held against it, if one was started for it.
+ *
+ * `ledgerFor`'s shape, one object over. An activity held for another subject is not this bid's
+ * activity, and no activity at all is not the same statement as "another bid's".
+ */
+export function attemptForSubject(held: HeldAttempts, subject: Hex | null): RevealAttempt {
+  if (subject === null) return { phase: "none" };
+  return held.find((one) => same(one.subject, subject))?.attempt ?? { phase: "none" };
+}
+
+/**
+ * An activity for one bid, stored BESIDE every other bid's rather than over it. `storeLedger`'s
+ * one write, one object over — see its comment for why these are one shape.
+ *
+ * It does not merge, and that is the difference between the two objects rather than an oversight:
+ * an activity IS replaced wholesale when the next one starts, which is what an activity is, and
+ * every fact a replaced one established lives in the ledger. What it may not do is replace an
+ * activity held for a DIFFERENT bid. An activity that is held against no bid displaces nothing,
+ * because there is no bid it could be about.
+ */
+export function storeAttempt(held: HeldAttempts, started: HeldAttempt | null): HeldAttempts {
+  if (started === null) return held;
+  return [...held.filter((other) => !same(other.subject, started.subject)), started];
 }
 
 const withHash = (hashes: ReadonlyArray<Hex>, tx: Hex): ReadonlyArray<Hex> =>

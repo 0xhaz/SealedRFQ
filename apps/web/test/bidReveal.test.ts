@@ -32,6 +32,7 @@ import {
   REVEAL_UNCONFIRMED_SAY,
   REVERT_NOT_A_FILE_PROBLEM_SAY,
   type DeriveOffer,
+  type HeldAttempts,
   type RevealAttempt,
   CONTROL_PHRASES,
   DATUM_PHRASES,
@@ -54,6 +55,7 @@ import {
   attemptForSubject,
   attemptOwnsThePanel,
   attemptSayings,
+  NO_ATTEMPTS,
   NO_LEDGERS,
   emptyLedger,
   heldFor,
@@ -78,6 +80,7 @@ import {
   revealTarget,
   revealable,
   settleAttempt,
+  storeAttempt,
   storeLedger,
   walletBusy,
 } from "../lib/v2/bidReveal";
@@ -1735,8 +1738,9 @@ describe("the four states that cost three rounds of review", () => {
   it("says what happened on a fresh page, before any transaction exists", () => {
     const fresh = (next: RevealAttempt) => {
       const subject = BIDDER;
-      // The component's own sequence: `heldFor` on the way in, the two keyings on the way out.
-      const attempt = attemptForSubject(heldFor(subject, next), subject);
+      // The component's own sequence: `heldFor` and the store's write on the way in, the two
+      // keyings on the way out.
+      const attempt = attemptForSubject(storeAttempt(NO_ATTEMPTS, heldFor(subject, next)), subject);
       const ledger = ledgerFor(NO_LEDGERS, subject);
       return { attempt, busy: walletBusy(attempt), panel: revealPanel(base({ attempt, ledger })) };
     };
@@ -2056,7 +2060,11 @@ describe("the reveal surface renders the enumeration rather than restating it", 
     // The activity is recorded against a subject when it is SET, which is what makes the keying a
     // statement about the activity rather than about some other state that happens to exist. One
     // writer, so no call site can set an activity that belongs to nobody.
-    expect(src).toContain("const setAttempt = (next: RevealAttempt) => setHeld(heldFor(subject, next));");
+    // AND IT GOES IN BESIDE THE OTHER BIDS' ACTIVITIES, through the store's own write and a
+    // FUNCTIONAL update: the thing an activity is written over is the store as it is when the
+    // write runs, and not the store the render that started it captured. A stale capture is how
+    // the ledger half of this same defect reduced what was known about a bid.
+    expect(src).toContain("setHeld((all) => storeAttempt(all, heldFor(subject, next)));");
     expect(src.split("setHeld(").length - 1).toBe(1);
     // And facts are stored through the one writer that stores them beside the other bids'.
     expect(src).toContain("const noteLedger = (ledger: RevealLedger) => setLedgers((all) => storeLedger(all, ledger));");
@@ -2082,13 +2090,14 @@ describe("the reveal surface renders the enumeration rather than restating it", 
     expect(anyGasSpent(ledgerFor(both, BIDDER))).toBe(true);
     expect(latestHash(ledgerFor(both, BIDDER))).toBe(HASH);
     // And the activity: kept for its own bid before any hash exists, dropped for another's.
-    expect(attemptForSubject(heldFor(BIDDER, { phase: "sending" }), BIDDER)).toEqual({
-      phase: "sending",
-    });
-    expect(walletBusy(attemptForSubject(heldFor(BIDDER, { phase: "sending" }), BIDDER))).toBe(true);
-    expect(attemptForSubject(heldFor(BIDDER, { phase: "sending" }), ANOTHER)).toEqual({
-      phase: "none",
-    });
+    const prompt = storeAttempt(NO_ATTEMPTS, heldFor(BIDDER, { phase: "sending" }));
+    expect(attemptForSubject(prompt, BIDDER)).toEqual({ phase: "sending" });
+    expect(walletBusy(attemptForSubject(prompt, BIDDER))).toBe(true);
+    expect(attemptForSubject(prompt, ANOTHER)).toEqual({ phase: "none" });
+    // And starting an activity for the other bid leaves the first bid's wallet prompt open, which
+    // one slot could not do either: `busy` false there was a second reveal for one bid.
+    const second = storeAttempt(prompt, heldFor(ANOTHER, { phase: "none" }));
+    expect(walletBusy(attemptForSubject(second, BIDDER))).toBe(true);
   });
 
   it("re-asserts the sender, and re-asks the chain, inside the call that sends the reveal", () => {
@@ -2484,7 +2493,7 @@ describe("the facts a change of state may not drop", () => {
       { phase: "refused", by: "file", say: FILE_NOT_JSON_SAY },
     ];
     for (const phase of PHASES) {
-      const fresh = heldFor(BIDDER, phase);
+      const fresh = storeAttempt(NO_ATTEMPTS, heldFor(BIDDER, phase));
       expect([phase.phase, attemptForSubject(fresh, BIDDER)]).toEqual([phase.phase, phase]);
       // And `busy` is the value that was inert: a prompt open on a fresh page is a prompt open.
       expect([phase.phase, walletBusy(attemptForSubject(fresh, BIDDER))]).toEqual([
@@ -2493,14 +2502,14 @@ describe("the facts a change of state may not drop", () => {
       ]);
     }
     // It is the SUBJECT that ends an activity, and nothing else.
-    const sending = heldFor(BIDDER, { phase: "sending" });
+    const sending = storeAttempt(NO_ATTEMPTS, heldFor(BIDDER, { phase: "sending" }));
     expect(attemptForSubject(sending, BIDDER.toUpperCase() as `0x${string}`)).toEqual({
       phase: "sending",
     });
     expect(attemptForSubject(sending, ANOTHER)).toEqual({ phase: "none" });
     expect(attemptForSubject(sending, null)).toEqual({ phase: "none" });
     // No activity at all is no activity, which is not the same statement as "another bid's".
-    expect(attemptForSubject(null, BIDDER)).toEqual({ phase: "none" });
+    expect(attemptForSubject(NO_ATTEMPTS, BIDDER)).toEqual({ phase: "none" });
     // And an activity cannot be held against no bid, so there is nothing to mis-key.
     expect(heldFor(null, { phase: "sending" })).toBe(null);
     expect(heldFor(BIDDER, { phase: "sending" })).toEqual({
@@ -2510,13 +2519,24 @@ describe("the facts a change of state may not drop", () => {
   });
 
   /**
-   * AND THE FACTS SURVIVE A CHANGE OF SUBJECT, WHICH KEYING ALONE DID NOT GIVE THEM.
+   * AND THE FACTS SURVIVE A CHANGE OF SUBJECT, WHICH KEYING ALONE DID NOT GIVE THEM, AND A STALE
+   * CAPTURE, WHICH THE STORE ALONE DID NOT GIVE THEM EITHER.
    *
    * Monotonicity over the writes is the right property and it stops at the write: it says nothing
    * about the store the writes go into, and while that store was one slot a send for a second bid
    * REPLACED the first bid's facts. "Keyed to one bid" refused to show another bid's facts and
-   * destroyed them in the same move. This is the same property one level out — storing facts for
-   * one subject cannot reduce what is known about any other.
+   * destroyed them in the same move. This is the same property one level out.
+   *
+   * AND THE VERSION OF THIS PROPERTY THAT STOOD HERE RATIFIED THE DEFECT IT SHOULD HAVE FORBIDDEN,
+   * which is this task's fourth instance of evidence pinning a mechanism and blessing a mistake
+   * made with it. It asserted `toEqual({ ...shape, subject })` — exact equality on the bid being
+   * stored — and skipped that bid in its own loop with `if (same(other, subject)) continue;`, so it
+   * quantified over OTHER bids only. Nothing forbade reducing what was known about the same bid,
+   * and every write in the component builds its ledger from a value a render captured, so a write
+   * that landed after another one dropped a hash: two sends for one bid lost the first, and a chain
+   * re-read storing a ledger rendered before a revert left `anyGasSpent` false and printed "nothing
+   * has been spent on it" over spent gas. So the exemption is gone and the equality is a "⊇": a
+   * store of facts for ANY bid, the one being stored included, cannot reduce what is known.
    */
   it("never reduces what is known about one bid by storing facts for another", () => {
     const SUBJECTS = [BIDDER, ANOTHER, DERIVER] as const;
@@ -2530,6 +2550,38 @@ describe("the facts a change of state may not drop", () => {
       anyUnaccounted: anyUnaccounted(l),
       latestHash: latestHash(l),
     });
+    /**
+     * What "⊇" means, fact by fact, with the one exception the writes themselves have: a landing is
+     * the answer to "what became of it", so it SETTLES an outstanding hash rather than dropping it
+     * (`noteConfirmed`, and the test above that pins it). Everything else that was true stays true.
+     */
+    const dropped = (
+      where: string,
+      was: ReturnType<typeof facts>,
+      now: ReturnType<typeof facts>,
+    ) => {
+      const lost: string[] = [];
+      const h6 = (h: string) => h.slice(0, 6);
+      for (const h of was.sent) {
+        if (!now.sent.includes(h)) lost.push(`${where}: sent ${h6(h)} is gone`);
+      }
+      for (const h of was.reverted) {
+        if (!now.reverted.includes(h)) lost.push(`${where}: reverted ${h6(h)} is gone`);
+      }
+      if (now.confirmed === null) {
+        for (const h of was.unaccounted) {
+          if (!now.unaccounted.includes(h)) lost.push(`${where}: unaccounted ${h6(h)} is gone`);
+        }
+        if (was.anyUnaccounted && !now.anyUnaccounted) lost.push(`${where}: anyUnaccounted false`);
+      }
+      if (was.confirmed !== null && now.confirmed !== was.confirmed) {
+        lost.push(`${where}: the landing ${h6(was.confirmed)} changed`);
+      }
+      if (was.anySent && !now.anySent) lost.push(`${where}: anySent went false`);
+      if (was.anyGasSpent && !now.anyGasSpent) lost.push(`${where}: anyGasSpent went false`);
+      if (was.latestHash !== null && now.latestHash === null) lost.push(`${where}: no hash left`);
+      return lost;
+    };
     // Every store of every ledger shape, over every store built from the ledger shapes above.
     const stores: RevealLedgers[] = [NO_LEDGERS];
     for (const subject of SUBJECTS) {
@@ -2542,28 +2594,140 @@ describe("the facts a change of state may not drop", () => {
         );
       }
     }
+    const lost: string[] = [];
     for (const before of stores) {
       for (const subject of SUBJECTS) {
         for (const shape of LEDGERS) {
           const after = storeLedger(before, { ...shape, subject });
           const where = `store for ${subject} over ${JSON.stringify(before)}`;
           for (const other of SUBJECTS) {
+            // NOTHING KNOWN ABOUT ANY BID IS ANY LESS KNOWN AFTERWARDS — including the bid the
+            // facts are about, which is the clause that used to be exempted here.
+            lost.push(
+              ...dropped(
+                `${where} :: ${other}`,
+                facts(ledgerFor(before, other)),
+                facts(ledgerFor(after, other)),
+              ),
+            );
+            // And for another bid nothing is added either: a store is about one bid.
             if (same(other, subject)) continue;
-            // Nothing that was known about another bid is any less known afterwards.
             expect([where, other, facts(ledgerFor(after, other))]).toEqual([
               where,
               other,
               facts(ledgerFor(before, other)),
             ]);
           }
-          // And the facts just stored are the facts that come back for the bid they are about.
-          expect([where, ledgerFor(after, subject)]).toEqual([where, { ...shape, subject }]);
-          // One entry per bid: a second store for the same bid replaces rather than accumulates,
-          // which is what makes `ledgerFor` unambiguous.
+          // And the facts just stored are known about the bid they are about, which is the other
+          // half of "⊇": the incoming facts as well as the ones already held.
+          lost.push(
+            ...dropped(`${where} :: incoming`, facts({ ...shape, subject }), facts(ledgerFor(after, subject))),
+          );
+          // One entry per bid: a second store for the same bid merges into it rather than
+          // accumulating entries, which is what makes `ledgerFor` unambiguous.
           expect([where, after.filter((l) => same(l.subject, subject)).length]).toEqual([where, 1]);
         }
       }
     }
+    expect(lost).toEqual([]);
+  });
+
+  /**
+   * THE TWO SEQUENCES THAT PROPERTY WAS MEASURED ON, composed as the component composes them: a
+   * write built on a ledger a render captured, landing after another write for the same bid.
+   */
+  it("keeps the facts a write built on a stale render capture would have dropped", () => {
+    // TWO SENDS FOR ONE BID. Both renders read the same (empty) ledger; both hashes are facts.
+    const snap1 = ledgerFor(NO_LEDGERS, BIDDER) as RevealLedger;
+    const snap2 = ledgerFor(NO_LEDGERS, BIDDER) as RevealLedger;
+    let stored = storeLedger(NO_LEDGERS, noteSent(snap1, TX));
+    stored = storeLedger(stored, noteSent(snap2, TX2));
+    expect(ledgerFor(stored, BIDDER)?.sent).toEqual([TX, TX2]);
+
+    // AND THE CHAIN RE-READ THAT RESOLVES AFTER A REVERT. `recheck()` stores
+    // `noteSettled(bidLedger, settled)`, built from the ledger its render captured — which is the
+    // ledger from BEFORE the revert. Replacing with it printed "nothing has been spent on it" over
+    // spent gas, which is the sentence this whole task is about.
+    const rendered = ledgerFor(NO_LEDGERS, BIDDER) as RevealLedger;
+    let after: RevealLedgers = storeLedger(NO_LEDGERS, noteReverted(rendered, TX));
+    expect(anyGasSpent(ledgerFor(after, BIDDER))).toBe(true);
+    after = storeLedger(after, noteSettled(rendered, { phase: "unaccounted", tx: TX2 }));
+    const back = ledgerFor(after, BIDDER);
+    expect(anyGasSpent(back)).toBe(true);
+    expect(anySent(back)).toBe(true);
+    expect(latestHash(back)).not.toBe(null);
+    expect(back?.reverted).toEqual([TX]);
+    // So the panel says what was spent rather than that nothing was.
+    const said = attemptSayings({ phase: "none" }, back).map((x) => x.say);
+    expect(said).toContain(GAS_ALREADY_SPENT_SAY);
+    expect(said).not.toContain(NOTHING_REVEALED_SAY);
+  });
+
+  /**
+   * AND THE ACTIVITY IS HELD THE SAME WAY, WHICH IS THE SAME DEFECT ONE OBJECT OVER.
+   *
+   * The ruling above — keyed to one bid is necessary and not sufficient — was applied to the facts
+   * and not to the activity, which stayed a single slot. Measured: an activity started for bid B
+   * destroyed a live wallet prompt held for bid A, so `walletBusy` went false for A while its
+   * prompt was open, A's panel offered the send with the hint "ready", and A SECOND REVEAL COULD BE
+   * SENT for one bid — a reverting transaction and its gas, with no path that returns the deposit.
+   * So this is the property above, one object over: storing an activity for one bid cannot end an
+   * activity held for another.
+   */
+  it("never ends an activity held for one bid by starting one for another", () => {
+    const SUBJECTS = [BIDDER, ANOTHER, DERIVER] as const;
+    const PHASES: ReadonlyArray<RevealAttempt> = [
+      { phase: "none" },
+      { phase: "signing" },
+      { phase: "sending" },
+      { phase: "refused", by: "wallet", say: "You rejected the request." },
+      { phase: "unconfirmed", tx: TX },
+      { phase: "reverted", tx: TX },
+      { phase: "confirmed", tx: TX },
+    ];
+    const stores: HeldAttempts[] = [NO_ATTEMPTS];
+    for (const subject of SUBJECTS) {
+      for (const phase of PHASES) {
+        const one = storeAttempt(NO_ATTEMPTS, heldFor(subject, phase));
+        stores.push(one);
+        stores.push(storeAttempt(one, heldFor(ANOTHER, { phase: "signing" })));
+      }
+    }
+    for (const before of stores) {
+      for (const subject of SUBJECTS) {
+        for (const phase of PHASES) {
+          const after = storeAttempt(before, heldFor(subject, phase));
+          const where = `activity for ${subject} over ${JSON.stringify(before)}`;
+          for (const other of SUBJECTS) {
+            if (same(other, subject)) continue;
+            // Another bid's activity is exactly what it was, open wallet prompt included.
+            expect([where, other, attemptForSubject(after, other)]).toEqual([
+              where,
+              other,
+              attemptForSubject(before, other),
+            ]);
+            expect([where, other, walletBusy(attemptForSubject(after, other))]).toEqual([
+              where,
+              other,
+              walletBusy(attemptForSubject(before, other)),
+            ]);
+          }
+          // And this bid's activity is the one just started for it: an activity, unlike a fact, IS
+          // replaced wholesale, and every fact a replaced one established is in the ledger.
+          expect([where, attemptForSubject(after, subject)]).toEqual([where, phase]);
+          expect([where, after.filter((h) => same(h.subject, subject)).length]).toEqual([where, 1]);
+        }
+      }
+    }
+    // THE MEASURED CONSEQUENCE, DIRECTLY: a wallet prompt open for one bid, any activity at all on
+    // another bid's panel, and the prompt is still open — so `busy` is still true and the send is
+    // still disabled for the bid whose prompt it is.
+    const prompt = storeAttempt(NO_ATTEMPTS, heldFor(BIDDER, { phase: "sending" }));
+    const moved = storeAttempt(prompt, heldFor(ANOTHER, { phase: "none" }));
+    expect(walletBusy(attemptForSubject(moved, BIDDER))).toBe(true);
+    expect(walletBusy(attemptForSubject(moved, ANOTHER))).toBe(false);
+    // An activity held against no bid is about no bid, so it displaces nothing.
+    expect(storeAttempt(prompt, heldFor(null, { phase: "none" }))).toEqual(prompt);
   });
 
   /**

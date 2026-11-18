@@ -2066,9 +2066,10 @@ def _():
     )
 
 
-# Repointed, not retired: the assertions about the ACTIVITY moved out of the facts test into one of
-# their own when round 5 stopped keying the activity to the existence of a ledger, so this mutation
-# came back red on two tests and MISS on the name it still held.
+# Repointed twice, not retired: the assertions about the ACTIVITY moved out of the facts test into
+# one of their own when round 5 stopped keying the activity to the existence of a ledger, and the
+# adjudication then moved the activity into a per-subject store, so the subject comparison this
+# mutation deletes is now the store's own reader.
 @mutation(
     "F5: a wallet prompt open for one bid counts as an open prompt for another",
     "keeps an activity for the bid it was started for, whether or not a hash has come back",
@@ -2076,8 +2077,8 @@ def _():
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        '  if (!same(held.subject, subject)) return { phase: "none" };\n',
-        "  return held.attempt;\n",
+        '  return held.find((one) => same(one.subject, subject))?.attempt ?? { phase: "none" };\n',
+        '  return held[0]?.attempt ?? { phase: "none" };\n',
     )
 
 
@@ -2260,8 +2261,8 @@ def _():
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        "  return [...held.filter((other) => !same(other.subject, ledger.subject)), ledger];\n",
-        "  return [ledger];\n",
+        "  return [...held.filter((other) => !same(other.subject, ledger.subject)), merged];\n",
+        "  return [merged];\n",
     )
 
 
@@ -2272,8 +2273,8 @@ def _():
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        "  return [...held.filter((other) => !same(other.subject, ledger.subject)), ledger];\n",
-        "  return [...held, ledger];\n",
+        "  return [...held.filter((other) => !same(other.subject, ledger.subject)), merged];\n",
+        "  return [...held, merged];\n",
     )
 
 
@@ -2308,8 +2309,8 @@ def _():
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        "  const setAttempt = (next: RevealAttempt) => setHeld(heldFor(subject, next));\n",
-        "  const setAttempt = (next: RevealAttempt) => setHeld(heldFor(null, next));\n",
+        "    setHeld((all) => storeAttempt(all, heldFor(subject, next)));\n",
+        "    setHeld((all) => storeAttempt(all, heldFor(null, next)));\n",
     )
 
 
@@ -2445,6 +2446,59 @@ def _():
         "lib/v2/bidReveal.ts",
         '  { say: GAS_ALREADY_SPENT_SAY, shows: ["the-transaction"] },\n',
         "  { say: GAS_ALREADY_SPENT_SAY },\n",
+    )
+
+
+# ------------------------------- the adjudication: one store shape, used twice, and the merge
+# The ruling "keyed to one bid is necessary and not sufficient" had been applied to the facts and
+# not to the activity, and the facts' own store REPLACED the subject's entry from whatever the
+# render that started the write had captured. Two objects, one defect: a second reveal sendable for
+# one bid while its wallet prompt was open, and "nothing has been spent on it" over spent gas.
+@mutation(
+    "A1: storing facts for a bid replaces what was known about it with the write's own capture",
+    "never reduces what is known about one bid by storing facts for another",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  const merged = prior === null ? ledger : mergeLedger(prior, ledger);\n",
+        "  const merged = ledger;\n",
+    )
+
+
+@mutation(
+    "A1b: the merge keeps the incoming facts and drops the landing and the reverts already held",
+    "never reduces what is known about one bid by storing facts for another",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  let merged = prior;\n",
+        "  let merged = { ...prior, confirmed: null, reverted: [] };\n",
+    )
+
+
+@mutation(
+    "A2: the activity store replaces every bid's activity, so starting one ends another's prompt",
+    "never ends an activity held for one bid by starting one for another",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  return [...held.filter((other) => !same(other.subject, started.subject)), started];\n",
+        "  return [started];\n",
+    )
+
+
+@mutation(
+    "A2c: the component writes the activity store from the render's own stale capture",
+    "keys the transaction facts and the activity to the bid being opened",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "    setHeld((all) => storeAttempt(all, heldFor(subject, next)));\n",
+        "    setHeld(storeAttempt(held, heldFor(subject, next)));\n",
     )
 
 

@@ -6,7 +6,8 @@ import { describeTxError } from "@/lib/txError";
 import {
   type CommitmentRead,
   DROP_FILE_SAY,
-  type HeldAttempt,
+  type HeldAttempts,
+  NO_ATTEMPTS,
   NO_LEDGERS,
   REVEAL_SURFACE_SAY,
   type RevealAttempt,
@@ -34,6 +35,7 @@ import {
   revealSubject,
   revealTarget,
   settleAttempt,
+  storeAttempt,
   storeLedger,
   walletBusy,
 } from "@/lib/v2/bidReveal";
@@ -116,13 +118,15 @@ export function RevealBid({
   /** What `getBid` answered, or `{ ok: false }` when it would not answer at all. */
   const [chainBid, setChainBid] = useState<CommitmentRead | null>(null);
   /**
-   * The current activity, and the bid it was started for. One value, so no two booleans can
-   * disagree, and the subject travels with it: a prompt open for one bid is not an open prompt for
-   * another, and the previous version read "no ledger yet" as "another bid" — which discarded the
-   * whole activity until the first hash came back, with `busy` false while the first wallet prompt
-   * was open.
+   * The current activity of every bid this page has started one for, ONE ACTIVITY PER BID, in the
+   * same store shape as the facts below and for the same reason. One value per bid, so no two
+   * booleans can disagree, and the subject travels with it: a prompt open for one bid is not an
+   * open prompt for another. The previous version read "no ledger yet" as "another bid" — which
+   * discarded the whole activity until the first hash came back — and the version after that kept
+   * one activity in one slot, so an activity started for a second bid destroyed a live wallet
+   * prompt held for the first, with `busy` false through it and a second reveal sendable.
    */
-  const [held, setHeld] = useState<HeldAttempt | null>(null);
+  const [held, setHeld] = useState<HeldAttempts>(NO_ATTEMPTS);
   /**
    * The durable facts about reveal transactions, ONE LEDGER PER BID: every hash the wallet
    * returned, which of them went unaccounted for, which reverted, and which landed. Append-only,
@@ -148,8 +152,15 @@ export function RevealBid({
    * An activity is recorded against the bid it was started FOR, which is the subject of the render
    * that started it. A bidder who switches wallets mid-prompt does not make the open prompt belong
    * to the bid they switched to.
+   *
+   * AND IT GOES IN BESIDE EVERY OTHER BID'S ACTIVITY, never over one, through the store's own write
+   * and a functional update — so what it is written over is the store as it is when the write runs
+   * and not the store this render captured. An in-flight call that resolves after the panel has
+   * moved on still writes against the bid it was started for, and no longer takes another bid's
+   * live wallet prompt with it.
    */
-  const setAttempt = (next: RevealAttempt) => setHeld(heldFor(subject, next));
+  const setAttempt = (next: RevealAttempt) =>
+    setHeld((all) => storeAttempt(all, heldFor(subject, next)));
   /** And facts go in beside what is known about every other bid, never over it. */
   const noteLedger = (ledger: RevealLedger) => setLedgers((all) => storeLedger(all, ledger));
 
