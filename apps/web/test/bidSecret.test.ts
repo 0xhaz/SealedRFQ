@@ -205,3 +205,41 @@ describe("loadBid on a record saved before derivedBy existed", () => {
     expect(bid?.salt).toBe(old.salt);
   });
 });
+
+describe("saltMessage scoping", () => {
+  const args = { ...base, bidder: SAFE };
+  const sign = (m: string) => person.signMessage({ message: m });
+  const OTHER = "0x00000000000000000000000000000000000000d2" as const;
+  it.each([
+    ["chainId", { chainId: CHAIN + 1 }],
+    ["registry", { registry: OTHER }],
+    ["rfqId", { rfqId: RFQ + 1 }],
+    ["bidder", { bidder: OTHER }],
+  ])("a different %s gives a different message and salt", async (_n, change) => {
+    const a = saltMessage(args);
+    const b = saltMessage({ ...args, ...change });
+    expect(b).not.toBe(a);
+    expect(saltFromSignature(await sign(b))).not.toBe(saltFromSignature(await sign(a)));
+  });
+  it("is independent of address casing", () => {
+    const upper = (x: string) => `0x${x.slice(2).toUpperCase()}` as `0x${string}`;
+    expect(saltMessage({ ...args, bidder: upper(SAFE), registry: upper(REGISTRY) })).toBe(
+      saltMessage(args),
+    );
+    expect(saltMessage(args)).toContain("version: sealedrfq.salt.v2");
+  });
+  it("refuses a value that could smuggle a newline or a malformed id", () => {
+    expect(() => saltMessage({ ...args, bidder: "0x\nrfq: 9" as `0x${string}` })).toThrow(
+      "saltMessage: bidder is not a 20-byte hex address",
+    );
+    expect(() => saltMessage({ ...args, registry: "0x12" as `0x${string}` })).toThrow(
+      "saltMessage: registry is not a 20-byte hex address",
+    );
+    expect(() => saltMessage({ ...args, rfqId: -1 })).toThrow(
+      "saltMessage: rfqId is not a non-negative integer",
+    );
+    expect(() => saltMessage({ ...args, chainId: 1.5 })).toThrow(
+      "saltMessage: chainId is not a non-negative integer",
+    );
+  });
+});

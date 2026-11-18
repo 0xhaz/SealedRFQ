@@ -49,6 +49,24 @@ export function saltMessage(args: {
   rfqId: number;
   bidder: `0x${string}`;
 }) {
+  // The format is line-delimited, so a value containing a newline could make two different bids
+  // produce one message. Validate instead of reformatting: well-formed inputs are untouched.
+  for (const [name, value] of [
+    ["registry", args.registry],
+    ["bidder", args.bidder],
+  ] as const) {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(value)) {
+      throw new Error(`saltMessage: ${name} is not a 20-byte hex address`);
+    }
+  }
+  for (const [name, value] of [
+    ["chainId", args.chainId],
+    ["rfqId", args.rfqId],
+  ] as const) {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new Error(`saltMessage: ${name} is not a non-negative integer`);
+    }
+  }
   return [
     "SealedRFQ — derive the secret for one sealed bid.",
     "",
@@ -56,10 +74,12 @@ export function saltMessage(args: {
     "so you can reveal later even if you lose the downloaded file.",
     "",
     `chain: ${args.chainId}`,
-    `registry: ${args.registry}`,
+    // Lowercased so a checksummed and a lowercase address derive the same salt.
+    `registry: ${args.registry.toLowerCase()}`,
     `rfq: ${args.rfqId}`,
-    `bidder: ${args.bidder}`,
-    "version: sealedrfq.salt.v1",
+    `bidder: ${args.bidder.toLowerCase()}`,
+    // v1 lowercased nothing, so one address in two casings gave two salts. v2 lowercases.
+    "version: sealedrfq.salt.v2",
   ].join("\n");
 }
 
