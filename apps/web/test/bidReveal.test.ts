@@ -1652,6 +1652,7 @@ describe("the reveal surface's state space", () => {
       [REVEAL_SENT_SAY, ASK_FOR_THE_FILE_SAY, "revealed / still needs a secret"],
       [ALREADY_REVEALED_SAY, EARLIER_ATTEMPT_SAY, "already revealed / fate unknown"],
       [ALREADY_REVEALED_SAY, READY_SAY, "already revealed / ready to reveal"],
+      [NOTHING_REVEALED_SAY, GAS_ALREADY_SPENT_SAY, "nothing spent / gas spent"],
     ];
     const bad: string[] = [];
     for (let i = 0; i < states.length; i++) {

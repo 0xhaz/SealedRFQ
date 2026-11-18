@@ -1474,7 +1474,7 @@ def _():
     replace(
         "lib/v2/bidReveal.ts",
         """      return anySent(ledger) || attempt.by === "file"
-        ? [...earlier, { tone: "warn", say: attempt.say }]
+        ? [...earlier, ...spent, { tone: "warn", say: attempt.say }]
         : [{ tone: "warn", say: NOTHING_REVEALED_SAY }, { tone: "warn", say: attempt.say }];
 """,
         """      return [{ tone: "warn", say: NOTHING_REVEALED_SAY }, { tone: "warn", say: attempt.say }];
@@ -1502,7 +1502,7 @@ def _():
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        '  if (f.subjectFrom === "file") says.unshift({ tone: "warn", say: FILE_NAMES_SUBJECT_SAY });\n',
+        '    if (f.subjectFrom === "file") into.unshift({ tone: "warn", say: FILE_NAMES_SUBJECT_SAY });\n',
         "",
     )
 
@@ -1617,8 +1617,8 @@ def _():
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        '    setLedger(noteReverted(sentLedger, txHash));\n    setAttempt({ phase: "reverted", tx: txHash });\n',
-        '    setLedger(noteConfirmed(sentLedger, txHash));\n    setAttempt({ phase: "confirmed", tx: txHash });\n',
+        '    noteLedger(noteReverted(sentLedger, txHash));\n    setAttempt({ phase: "reverted", tx: txHash });\n',
+        '    noteLedger(noteConfirmed(sentLedger, txHash));\n    setAttempt({ phase: "confirmed", tx: txHash });\n',
     )
 
 
@@ -1932,8 +1932,8 @@ def _():
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        '    if (!f.fileLoaded) return;\n    offers.push("remove-the-file");\n    if (f.subjectFrom === "file") says.unshift({ tone: "warn", say: FILE_NAMES_SUBJECT_SAY });\n',
-        '    if (f.subjectFrom === "file") says.unshift({ tone: "warn", say: FILE_NAMES_SUBJECT_SAY });\n    if (!f.fileLoaded) return;\n    offers.push("remove-the-file");\n',
+        '    if (!f.fileLoaded) return;\n    offers.push("remove-the-file");\n    if (f.subjectFrom === "file") into.unshift({ tone: "warn", say: FILE_NAMES_SUBJECT_SAY });\n',
+        '    if (f.subjectFrom === "file") into.unshift({ tone: "warn", say: FILE_NAMES_SUBJECT_SAY });\n    if (!f.fileLoaded) return;\n    offers.push("remove-the-file");\n',
     )
 
 
@@ -1984,7 +1984,7 @@ def _():
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        "    setLedger(noteReverted(sentLedger, txHash));\n",
+        "    noteLedger(noteReverted(sentLedger, txHash));\n",
         "",
     )
 
@@ -2044,13 +2044,13 @@ def _():
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        "    const sentLedger = noteSent(bidLedger ?? emptyLedger(sending.bidder), txHash);\n    setLedger(sentLedger);\n    let status:",
+        "    const sentLedger = noteSent(bidLedger ?? emptyLedger(sending.bidder), txHash);\n    noteLedger(sentLedger);\n    let status:",
         "    let status:",
     )
     replace(
         "components/workspace/RevealBid.tsx",
         '    if (status === "success") {\n',
-        "    const sentLedger = noteSent(bidLedger ?? emptyLedger(sending.bidder), txHash);\n    setLedger(sentLedger);\n    if (status === \"success\") {\n",
+        "    const sentLedger = noteSent(bidLedger ?? emptyLedger(sending.bidder), txHash);\n    noteLedger(sentLedger);\n    if (status === \"success\") {\n",
     )
 
 
@@ -2061,20 +2061,23 @@ def _():
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        "  if (held === null || !same(held.subject, subject)) return emptyLedger(subject);\n",
-        "  if (held === null) return emptyLedger(subject);\n",
+        "  return held.find((ledger) => same(ledger.subject, subject)) ?? emptyLedger(subject);\n",
+        "  return held[0] ?? emptyLedger(subject);\n",
     )
 
 
+# Repointed, not retired: the assertions about the ACTIVITY moved out of the facts test into one of
+# their own when round 5 stopped keying the activity to the existence of a ledger, so this mutation
+# came back red on two tests and MISS on the name it still held.
 @mutation(
     "F5: a wallet prompt open for one bid counts as an open prompt for another",
-    "does not carry one bid's transaction facts onto another's panel",
+    "keeps an activity for the bid it was started for, whether or not a hash has come back",
 )
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        '  if (held === null || !same(held.subject, subject)) return { phase: "none" };\n',
-        '  if (held === null) return { phase: "none" };\n',
+        '  if (!same(held.subject, subject)) return { phase: "none" };\n',
+        "  return held.attempt;\n",
     )
 
 
@@ -2085,8 +2088,8 @@ def _():
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        "  const bidLedger = ledgerFor(ledger, subject);\n  const attempt = attemptForSubject(heldAttempt, ledger, subject);\n",
-        "  const bidLedger = ledger;\n  const attempt = heldAttempt;\n",
+        "  const bidLedger = ledgerFor(ledgers, subject);\n  const attempt = attemptForSubject(held, subject);\n",
+        "  const bidLedger = ledgers[0] ?? null;\n  const attempt = held?.attempt ?? { phase: \"none\" as const };\n",
     )
 
 
@@ -2148,8 +2151,8 @@ def _():
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        "    setAttempt(settleAttempt(attempt, await look()));\n",
-        "    await look();\n",
+        "    const settled = settleAttempt(attempt, await look());\n",
+        "    const settled = attempt;\n    await look();\n",
     )
 
 
@@ -2184,6 +2187,7 @@ def _():
 # One mutation each, generated from the list rather than written out twenty-six times, so a sentence
 # added to the module without a literal in the test is a mutation that comes back green.
 SENTENCES = [
+    "GAS_ALREADY_SPENT_SAY",
     "REVEAL_UNREADABLE_SAY",
     "NO_COMMITMENT_SAY",
     "ALREADY_REVEALED_SAY",
@@ -2240,6 +2244,219 @@ def _():
         "lib/v2/bidReveal.ts",
         '      return anySent(ledger) || attempt.by === "file"\n',
         "      return anySent(ledger)\n",
+    )
+
+
+# ------------------------------------------- fix round 5: the store, the activity, and the claims
+# Round 4 keyed the facts and the activity to one bid and left both in one slot keyed on the wrong
+# thing: a send for a second bid overwrote the first bid's facts, and the activity was keyed to the
+# EXISTENCE of a ledger, so until the first hash came back `busy` was false through every wallet
+# prompt. These mutate the store, the holder, the hash the panel shows, the sentence that reads the
+# one durable fact nothing read, and both completeness tables.
+@mutation(
+    "F5-1: storing one bid's facts throws away every other bid's",
+    "never reduces what is known about one bid by storing facts for another",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  return [...held.filter((other) => !same(other.subject, ledger.subject)), ledger];\n",
+        "  return [ledger];\n",
+    )
+
+
+@mutation(
+    "F5-1b: a bid accumulates entries, so which ledger is this bid's becomes ambiguous",
+    "never reduces what is known about one bid by storing facts for another",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  return [...held.filter((other) => !same(other.subject, ledger.subject)), ledger];\n",
+        "  return [...held, ledger];\n",
+    )
+
+
+@mutation(
+    "F5-1c: the first bid's facts are read for the second, so a revert follows the bidder around",
+    "does not carry one bid's transaction facts onto another's panel",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  return held.find((ledger) => same(ledger.subject, subject)) ?? emptyLedger(subject);\n",
+        "  return held[held.length - 1] ?? emptyLedger(subject);\n",
+    )
+
+
+@mutation(
+    "F5-2: THE TENTH DEFECT, BACK: an activity is held against no bid, so every prompt is discarded",
+    "keeps an activity for the bid it was started for, whether or not a hash has come back",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  return subject === null ? null : { subject, attempt };\n",
+        "  return null;\n",
+    )
+
+
+@mutation(
+    "F5-2b: the component records an activity against no bid at all",
+    "keys the transaction facts and the activity to the bid being opened",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "  const setAttempt = (next: RevealAttempt) => setHeld(heldFor(subject, next));\n",
+        "  const setAttempt = (next: RevealAttempt) => setHeld(heldFor(null, next));\n",
+    )
+
+
+@mutation(
+    "F5-2c: the component stores facts over the other bids' rather than beside them",
+    "keys the transaction facts and the activity to the bid being opened",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "  const noteLedger = (ledger: RevealLedger) => setLedgers((all) => storeLedger(all, ledger));\n",
+        "  const noteLedger = (ledger: RevealLedger) => setLedgers([ledger]);\n",
+    )
+
+
+@mutation(
+    "F1-ledger: the chain re-read records nothing, so the strongest fact is held only in the activity",
+    "records what asking the chain again settled, and not only what it displays",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  if (settled.phase === "confirmed") return noteConfirmed(ledger, settled.tx);\n',
+        "",
+    )
+
+
+@mutation(
+    "F1-ledger b: the component displays what the re-read settled without recording it",
+    "wires the chain re-read to the transition that settles an unaccounted hash",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "    if (bidLedger !== null) noteLedger(noteSettled(bidLedger, settled));\n",
+        "",
+    )
+
+
+@mutation(
+    "F4-shows: the hash a phase carries is not counted, so a sentence says it is above where it is not",
+    "never says a thing about a control the state does not match",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  return latestHash(ledger) ?? ("tx" in attempt ? attempt.tx : null);\n',
+        "  return latestHash(ledger);\n",
+    )
+
+
+@mutation(
+    "F4-shows b: the durable hash is not counted, so spent gas points at a row that is not there",
+    "never says a thing about a control the state does not match",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  return latestHash(ledger) ?? ("tx" in attempt ? attempt.tx : null);\n',
+        '  return "tx" in attempt ? attempt.tx : null;\n',
+    )
+
+
+@mutation(
+    "F5-3: nothing says gas went, which is the fact no sentence used to read",
+    "says gas was spent exactly where a receipt was mined and nothing else says so",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    !anyGasSpent(ledger) || attempt.phase === "reverted" || attempt.phase === "confirmed"\n',
+        '    true || attempt.phase === "reverted" || attempt.phase === "confirmed"\n',
+    )
+
+
+@mutation(
+    "F5-3b: gas is claimed spent wherever a hash exists, which a hash alone does not say",
+    "says gas was spent exactly where a receipt was mined and nothing else says so",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    !anyGasSpent(ledger) || attempt.phase === "reverted" || attempt.phase === "confirmed"\n',
+        '    !anySent(ledger) || attempt.phase === "reverted" || attempt.phase === "confirmed"\n',
+    )
+
+
+@mutation(
+    "F3-phrases: a phrase that matches no sentence is restored, which is dead evidence",
+    "relates every sentence that names a control to that control",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    { control: "upload-a-file", phrases: ["upload the", "none is asked for"] },\n',
+        '    { control: "upload-a-file", phrases: ["upload the", "none is asked for", "the upload is"] },\n',
+    )
+
+
+@mutation(
+    "F3-phrases b: the control a sentence names loses its phrase, so naming it goes unwatched",
+    "relates every sentence that names a control to that control",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    { control: "read-the-chain-again", phrases: ["Read the chain again"] },\n',
+        "",
+    )
+
+
+@mutation(
+    "F3-phrases c: the phrases for the rows a sentence points at are emptied",
+    "relates every sentence that names a control to that control",
+)
+def _():
+    body = read("lib/v2/bidReveal.ts")
+    i = body.index("export const DATUM_PHRASES")
+    j = body.index("];\n", i) + len("];\n")
+    replace(
+        "lib/v2/bidReveal.ts",
+        body[i:j],
+        "export const DATUM_PHRASES: ReadonlyArray<{ datum: RevealDatum; phrases: ReadonlyArray<string> }> = [];\n",
+    )
+
+
+@mutation(
+    "F4-claims: a sentence stops declaring the row it points at",
+    "relates every sentence that names a control to that control",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  { say: GAS_ALREADY_SPENT_SAY, shows: ["the-transaction"] },\n',
+        "  { say: GAS_ALREADY_SPENT_SAY },\n",
+    )
+
+
+@mutation(
+    "F5-4: the branch that replaces the sentences stops offering the file escape",
+    "keeps an uploaded file removable from every state that could be about the wrong bid",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    escape(said);\n",
+        "",
     )
 
 
