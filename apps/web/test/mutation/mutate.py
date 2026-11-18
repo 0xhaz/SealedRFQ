@@ -1161,7 +1161,7 @@ def _():
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        '  if (candidates.record !== null) return { subject: candidates.record.bidder, from: "record" };\n',
+        '  if (candidates.ownRecord !== null) return { subject: candidates.ownRecord.bidder, from: "record" };\n',
         "",
     )
 
@@ -1261,7 +1261,7 @@ def _():
 
 @mutation(
     "the sender is assumed rather than re-asserted in the call that spends the gas",
-    "re-asserts the sender inside the call that sends the reveal",
+    "re-asserts the sender, and re-asks the chain, inside the call that sends the reveal",
 )
 def _():
     replace(
@@ -1273,13 +1273,13 @@ def _():
 
 @mutation(
     "THE GATE: the transaction is offered without asking who may send it",
-    "offers the transaction only behind a matched candidate and the bidding account",
+    "never offers a control that cannot work in the state that offers it",
 )
 def _():
     replace(
-        "components/workspace/RevealBid.tsx",
-        "    sender?.may === true &&\n",
-        "",
+        "lib/v2/bidReveal.ts",
+        "    if (f.sender?.may === true) {\n",
+        "    if (true) {\n",
     )
 
 
@@ -1297,7 +1297,7 @@ def _():
 
 @mutation(
     "the uploaded file is parsed in the component instead of through the tested parser",
-    "decides nothing itself: the chain read, the plan, the sender and the file are all asked",
+    "decides nothing itself: every layer's answer is asked for and none is restated",
 )
 def _():
     replace(
@@ -1364,27 +1364,27 @@ def _():
 
 @mutation(
     "the component stops asking whether the record belongs to the subject",
-    "decides nothing itself: the chain read, the plan, the sender and the file are all asked",
+    "loads this browser's record for the connected wallet, not for the subject it derived",
 )
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        "      subject === null ? null : recordForSubject(loadBid(chainId, rfqId, subject), subject),\n",
-        "      subject === null ? null : loadBid(chainId, rfqId, subject),\n",
+        "    const own = address ? recordForSubject(loadBid(chainId, rfqId, address), address) : null;\n",
+        "    const own = address ? loadBid(chainId, rfqId, address) : null;\n",
     )
 
 
 @mutation(
     "a re-derivation survives a change of subject and is judged against another bid's commitment",
-    "drops a re-derived secret when the bid being opened changes",
+    "loads this browser's record for the connected wallet, not for the subject it derived",
 )
 def _():
     # Bounded by the dependency list, because `dropFile` clears the derivation too now and an
     # unqualified anchor matches both. The harness refused the ambiguity rather than guessing.
     replace(
         "components/workspace/RevealBid.tsx",
-        "    setDerived(null);\n  }, [subject, chainId, rfqId]);\n",
-        "  }, [subject, chainId, rfqId]);\n",
+        "    setDerived(null);\n  }, [address, file, chainId, rfqId]);\n",
+        "  }, [address, file, chainId, rfqId]);\n",
     )
 
 
@@ -1455,55 +1455,56 @@ def _():
 
 # ---------------------------------------------------------------- the transaction that exists
 @mutation(
-    "G7's SHAPE: the hash is held only after the receipt, so a dropped wait reports nothing happened",
-    "holds the hash before the receipt is waited for, and never says nothing was revealed over one",
+    "G7's SHAPE: a receipt that could not be read is recorded as a wallet that refused",
+    "tells a wallet that refused apart from a receipt it could not read",
 )
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        '    setSent(txHash);\n    let status: "success" | "reverted";\n',
-        '    let status: "success" | "reverted";\n',
-    )
-    replace(
-        "components/workspace/RevealBid.tsx",
-        '    if (status !== "success") {\n',
-        '    setSent(txHash);\n    if (status !== "success") {\n',
+        '      setAttempt({ phase: "unconfirmed", tx: txHash });\n',
+        '      setAttempt({ phase: "refused", say: describeTxError(e) });\n',
     )
 
 
 @mutation(
     "\"Nothing was revealed.\" is printed over a reveal whose hash this page already holds",
-    "holds the hash before the receipt is waited for, and never says nothing was revealed over one",
+    "says nothing was revealed only where no transaction exists at all",
 )
 def _():
     replace(
-        "components/workspace/RevealBid.tsx",
-        '                  {stage === "failed" && sent === undefined && <b>Nothing was revealed. </b>}\n',
-        '                  {stage === "failed" && <b>Nothing was revealed. </b>}\n',
+        "lib/v2/bidReveal.ts",
+        """      return unaccountedTx === null
+        ? [{ tone: "warn", say: NOTHING_REVEALED_SAY }, { tone: "warn", say: attempt.say }]
+        : [...earlier, { tone: "warn", say: attempt.say }];
+""",
+        """      return [{ tone: "warn", say: NOTHING_REVEALED_SAY }, { tone: "warn", say: attempt.say }];
+""",
     )
 
 
 # ---------------------------------------------------------------- no branch is a dead end
 @mutation(
     "an uploaded file that named the wrong bid cannot be removed without reloading the page",
-    "keeps an uploaded file removable from every branch, including the ones that offer nothing",
+    "keeps an uploaded file removable from every state that could be about the wrong bid",
 )
 def _():
-    body = read("components/workspace/RevealBid.tsx")
-    i = body.index("          {file !== null && (\n")
-    j = body.index("          {target === null ? (\n", i)
-    replace("components/workspace/RevealBid.tsx", body[i:j], "")
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    if (f.fileLoaded) offers.push("remove-the-file");\n',
+        "",
+    )
 
 
 @mutation(
     "the surface does not say that the uploaded file chose the bid being read",
-    "says, in its own sentence, that the file chose the bid being read",
+    "lets a file name the bid only when this browser holds no record, and says that it did",
 )
 def _():
-    body = read("components/workspace/RevealBid.tsx")
-    i = body.index('          {subjectOf.from === "file" && (\n')
-    j = body.index("          {file !== null && (\n", i)
-    replace("components/workspace/RevealBid.tsx", body[i:j], "")
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  if (f.subjectFrom === "file") says.unshift({ tone: "warn", say: FILE_NAMES_SUBJECT_SAY });\n',
+        "",
+    )
 
 
 # ---------------------------------------------------------------- the sentences this surface owns
@@ -1521,13 +1522,13 @@ def _():
 
 @mutation(
     "the panel stops telling an unconnected bidder why an address is what decides",
-    "says what it is doing while it has nothing to offer yet",
+    "covers a state space worth calling one, and answers for every state in it",
 )
 def _():
     replace(
-        "components/workspace/RevealBid.tsx",
-        '          <div className="note">{CONNECT_TO_LOOK_SAY}</div>\n',
-        "",
+        "lib/v2/bidReveal.ts",
+        '      says: [...says, { tone: "note", say: CONNECT_TO_LOOK_SAY }],\n',
+        "      says,\n",
     )
 
 
@@ -1553,27 +1554,23 @@ def _():
 
 
 @mutation(
-    "THE LATCH, BACK: the gate counts what this tab has sent instead of asking the chain",
-    "asks the chain whether the bid is still sealed, and not whether this tab has tried before",
+    "THE LATCH, BACK: the panel counts what this tab has sent instead of asking the chain",
+    "offers the reveal again after a failed attempt, because the chain still says sealed",
 )
 def _():
     replace(
-        "components/workspace/RevealBid.tsx",
-        "    sealedCommitment !== null &&\n    use !== null &&\n",
-        "    sealedCommitment !== null &&\n    sent === undefined &&\n    use !== null &&\n",
+        "lib/v2/bidReveal.ts",
+        "    if (f.sender?.may === true) {\n",
+        "    if (f.sender?.may === true && f.unaccountedTx === null) {\n",
     )
 
 
 @mutation(
-    "the gate stops asking the chain whether there is still a sealed commitment",
-    "asks the chain whether the bid is still sealed, and not whether this tab has tried before",
+    "the panel stops asking the chain whether there is still a sealed commitment",
+    "never offers a control that cannot work in the state that offers it",
 )
 def _():
-    replace(
-        "components/workspace/RevealBid.tsx",
-        "    sealedCommitment !== null &&\n    use !== null &&\n",
-        "    use !== null &&\n",
-    )
+    replace("lib/v2/bidReveal.ts", "  if (!f.target.reveal) {\n", "  if (false) {\n")
 
 
 @mutation(
@@ -1590,47 +1587,48 @@ def _():
 
 @mutation(
     "a bidder whose earlier attempt is unaccounted for is not told so",
-    "asks the chain whether the bid is still sealed, and not whether this tab has tried before",
+    "never says nothing was revealed over a transaction that exists",
 )
 def _():
-    body = read("components/workspace/RevealBid.tsx")
-    i = body.index("              {sent !== undefined && (\n")
-    j = body.index("              {message && (\n", i)
-    replace("components/workspace/RevealBid.tsx", body[i:j], "")
+    replace(
+        "lib/v2/bidReveal.ts",
+        '      : [{ tone: "warn", say: EARLIER_ATTEMPT_SAY }];\n',
+        "      : [];\n",
+    )
 
 
 # ---------------------------------------------------------------- the three transaction outcomes
 @mutation(
     "a receipt that REVERTED is reported as a receipt that could not be read",
-    "tells a reverted receipt apart from one it could not read, and from a success",
+    "does not call a reverted transaction's fate unknown",
 )
 def _():
     replace(
-        "components/workspace/RevealBid.tsx",
-        '      setMessage(REVEAL_REVERTED_SAY);\n      setStage("failed");\n',
-        '      setMessage(REVEAL_UNCONFIRMED_SAY);\n      setStage("unconfirmed");\n',
+        "lib/v2/bidReveal.ts",
+        '        { tone: "warn", say: REVEAL_REVERTED_SAY },\n',
+        '        { tone: "warn", say: REVEAL_UNCONFIRMED_SAY },\n',
     )
 
 
 @mutation(
     "the receipt's status is not read at all, so a revert is reported as a success",
-    "tells a reverted receipt apart from one it could not read, and from a success",
+    "tells a wallet that refused apart from a receipt it could not read",
 )
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        '    if (status !== "success") {\n',
-        "    if (false) {\n",
+        '      status === "success" ? { phase: "confirmed", tx: txHash } : { phase: "reverted", tx: txHash },\n',
+        '      { phase: "confirmed", tx: txHash },\n',
     )
 
 
 @mutation(
     "the reverted sentence stops saying the bid is still sealed and the gas is spent",
-    "tells a reverted receipt apart from one it could not read, and from a success",
+    "does not call a reverted transaction's fate unknown",
 )
 def _():
     replace(
-        "components/workspace/RevealBid.tsx",
+        "lib/v2/bidReveal.ts",
         "  \"The reveal transaction was mined and reverted, so the bid is still sealed and the gas is spent.",
         '  "The reveal transaction was mined and reverted.',
     )
@@ -1638,47 +1636,51 @@ def _():
 
 @mutation(
     "the success panel stops printing the sentence that says what landed",
-    "tells a reverted receipt apart from one it could not read, and from a success",
+    "covers a state space worth calling one, and answers for every state in it",
 )
 def _():
     replace(
-        "components/workspace/RevealBid.tsx",
-        "          <b>{REVEAL_SENT_SAY}</b>\n",
-        "          <b>Revealed.</b>\n",
+        "lib/v2/bidReveal.ts",
+        '      return [{ tone: "note", say: REVEAL_SENT_SAY }];\n',
+        "      return [];\n",
     )
 
 
 # ---------------------------------------------------------------- the advice must be followable
 @mutation(
-    "the file goes back to being offered only while nothing has matched, so a revert has no next recovery",
-    "puts the file back on offer after an attempt fails, so the advice can be followed",
-)
-def _():
-    replace(
-        "components/workspace/RevealBid.tsx",
-        '              {fileStillOffered({ matched: use !== null, failed: stage === "failed" }) && (\n',
-        "              {use === null && (\n",
-    )
-
-
-@mutation(
-    "fileStillOffered ignores a failed attempt",
-    "puts the file back on offer after an attempt fails, so the advice can be followed",
+    "the file is offered beside a candidate that already matched, where it can never become the one used",
+    "never offers a control that cannot work in the state that offers it",
 )
 def _():
     replace(
         "lib/v2/bidReveal.ts",
-        "  return !attempt.matched || attempt.failed;\n",
-        "  return !attempt.matched;\n",
+        '      says.push({ tone: "note", say: READY_SAY });\n',
+        '      says.push({ tone: "note", say: READY_SAY });\n      offers.push("upload-a-file");\n',
     )
 
 
 @mutation(
-    "dropping the file leaves the record it loaded deciding the subject, which only a reload clears",
-    "keeps an uploaded file removable from every branch, including the ones that offer nothing",
+    "a revert goes quiet about why no file is asked for, instead of saying so",
+    "does not call a reverted transaction's fate unknown",
 )
 def _():
-    replace("components/workspace/RevealBid.tsx", "    setRecord(null);\n", "")
+    replace(
+        "lib/v2/bidReveal.ts",
+        '        { tone: "note", say: REVERT_NOT_A_FILE_PROBLEM_SAY },\n',
+        "",
+    )
+
+
+@mutation(
+    "dropping the file throws away the connected wallet's own record, with no path back but a reload",
+    "loads this browser's record for the connected wallet, not for the subject it derived",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "  function dropFile() {\n    setFile(null);\n",
+        "  function dropFile() {\n    setFile(null);\n    setOwnRecord(null);\n",
+    )
 
 
 # ---------------------------------------------------------------- the comparison line
@@ -1696,13 +1698,196 @@ def _():
 
 @mutation(
     "the surface stops saying what it is doing while it has nothing to offer yet",
-    "says what it is doing while it has nothing to offer yet",
+    "covers a state space worth calling one, and answers for every state in it",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    says.push({ tone: "note", say: READING_COMMITMENT_SAY });\n',
+        "",
+    )
+
+
+
+# ================================================================ the reveal surface, fix round 3
+# Three rounds, three defects, each introduced by the previous round's fix and all the same shape: a
+# sentence or a control gated on a PROXY for the state instead of on the state. The state space is
+# enumerated now — `revealPanel` answers what is shown, offered and said for one state — so these
+# mutations break the ENUMERATION rather than one cell of it, and the cross-product test in
+# `bidReveal.test.ts` is what notices.
+
+
+@mutation(
+    "the chain's answer stops superseding what this page believed about its own transaction",
+    "drops what it believed about its own transaction once the chain says the bid is revealed",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    const superseded = f.target.say === ALREADY_REVEALED_SAY;\n",
+        "    const superseded = false;\n",
+    )
+
+
+@mutation(
+    "a chain that would not answer is treated as having settled the question too",
+    "keeps the wallet's refusal when the chain is the thing that could not be read",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "    const superseded = f.target.say === ALREADY_REVEALED_SAY;\n",
+        "    const superseded = true;\n",
+    )
+
+
+@mutation(
+    "an unread receipt is called confirmed whatever the chain then says",
+    "turns it into an outstanding hash when the chain still says sealed",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  return read.revealed\n    ? { phase: "confirmed", tx: attempt.tx }\n    : { phase: "unaccounted", tx: attempt.tx };\n',
+        '  return { phase: "confirmed", tx: attempt.tx };\n',
+    )
+
+
+@mutation(
+    "a chain that would not answer settles an unread receipt anyway",
+    "settles nothing when the chain would not answer, rather than guessing either way",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  if (read === null || !read.ok) return attempt;\n",
+        "  if (read === null) return attempt;\n  if (!read.ok) return { phase: \"unaccounted\", tx: attempt.tx };\n",
+    )
+
+
+@mutation(
+    "a phase other than an unread receipt is re-settled by a chain read",
+    "leaves every other phase alone, because there is nothing outstanding to settle",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  if (attempt.phase !== "unconfirmed") return attempt;\n',
+        '  if (attempt.phase === "none") return attempt;\n',
+    )
+
+
+@mutation(
+    "a wallet prompt is not what makes an offered control unclickable",
+    "names the one reason an offered control is not clickable, and nothing else",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  return attempt.phase === "signing" || attempt.phase === "sending";\n',
+        '  return attempt.phase === "signing";\n',
+    )
+
+
+@mutation(
+    "the state where everything is in order says nothing at all",
+    "covers a state space worth calling one, and answers for every state in it",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '      says.push({ tone: "note", say: READY_SAY });\n',
+        "",
+    )
+
+
+@mutation(
+    "the state that needs the file does not ask for it in words",
+    "covers a state space worth calling one, and answers for every state in it",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  says.push({ tone: "note", say: ASK_FOR_THE_FILE_SAY });\n',
+        "",
+    )
+
+
+@mutation(
+    "no verdict about the sender is treated as nothing to say rather than as a refusal",
+    "covers a state space worth calling one, and answers for every state in it",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    says.push({ tone: "warn", say: f.sender === null ? CONNECT_TO_REVEAL_SAY : f.sender.say });\n',
+        '    if (f.sender !== null) says.push({ tone: "warn", say: f.sender.say });\n',
+    )
+
+
+@mutation(
+    "a bidder on the wrong network cannot ask the chain what it says",
+    "offers a way to ask the chain again in every state where its answer is what decides",
+)
+def _():
+    # Moved AFTER the wrong-network return, so a bidder on the wrong chain cannot ask the chain
+    # anything — which is the state the charge was about.
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  offers.push("read-the-chain-again");\n\n  if (f.wrongChain) {\n',
+        "  if (f.wrongChain) {\n",
+    )
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    return { hint: "wrong network", says, offers, shows };\n  }\n',
+        '    return { hint: "wrong network", says, offers, shows };\n  }\n  offers.push("read-the-chain-again");\n',
+    )
+
+
+@mutation(
+    "the chain is not re-asked at the last moment, so the gate acts on a minutes-old answer",
+    "re-asserts the sender, and re-asks the chain, inside the call that sends the reveal",
+)
+def _():
+    body = read("components/workspace/RevealBid.tsx")
+    i = body.index("    const fresh = revealTarget((await look()) ?? { ok: false });")
+    j = body.index("    let txHash: Hex;", i)
+    replace("components/workspace/RevealBid.tsx", body[i:j], "")
+
+
+@mutation(
+    "the component picks one sentence out of the enumeration instead of rendering them all",
+    "renders every sentence the enumeration gives it, and chooses none",
 )
 def _():
     replace(
         "components/workspace/RevealBid.tsx",
-        '            <div className="note">{READING_COMMITMENT_SAY}</div>\n',
-        '            <div className="note">Reading…</div>\n',
+        "      {panel.says.map((saying) => (\n",
+        "      {panel.says.slice(0, 1).map((saying) => (\n",
+    )
+
+
+@mutation(
+    "the component draws its controls from something other than what the state offers",
+    "renders every sentence the enumeration gives it, and chooses none",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "    panel.offers.includes(control);\n",
+        "    control !== null;\n",
+    )
+
+
+@mutation(
+    "the component shows data a state has no business showing",
+    "renders every sentence the enumeration gives it, and chooses none",
+)
+def _():
+    replace(
+        "components/workspace/RevealBid.tsx",
+        "  const shows = (datum: Parameters<typeof panel.shows.includes>[0]) => panel.shows.includes(datum);\n",
+        "  const shows = (datum: Parameters<typeof panel.shows.includes>[0]) => datum !== null;\n",
     )
 
 
