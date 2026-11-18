@@ -12,6 +12,12 @@
  * - A Safe bidder's secret that cannot be regenerated. Refusing would refuse the custody
  *   arrangement this project recommends.
  *
+ * NOT DECIDED HERE, because they belong to the bid surface and not to a verdict on the supplier:
+ * accepting the terms (recorded by Task 2a, gated on the page in Task 5), deposit and permit
+ * readiness (Task 5, at commit), and the commit-time gate that the secret's file has been
+ * downloaded (file made in Task 4, gate in Task 5). A `can: true` here is not "nothing can stop
+ * this bid".
+ *
  * ORDER: owner, participant, phase, then the gates a supplier can act on (qualification, seat,
  * wallet, pack, proposal), and last the one only an administrator can lift (signing authority). The
  * earliest, cheapest and most explanatory refusal wins, and one a supplier can fix is never hidden
@@ -87,7 +93,7 @@ export const REFUSE_PROPOSAL_MISSING =
 export const WARN_PACK_SUPERSEDED =
   "You acknowledged an earlier version of the tender documents, and a newer one has been published. You may still bid, but the buyer will see that it was priced against the earlier version and decide what that means.";
 export const WARN_SAFE_SECRET =
-  "Your bidding wallet is a company Safe, and the secret that seals this bid cannot be regenerated from it. Keep the secret safe: lose it and the bid can never be revealed.";
+  "Your bidding wallet is a company Safe, and a Safe cannot reproduce the secret that seals this bid. The person who signed to derive it can regenerate it from any browser; download the file as your company's own copy, for when that person is no longer with you.";
 
 const refuse = (because: Reason, say: string): BidEligibility => ({ can: false, because, say });
 
@@ -108,6 +114,12 @@ export function bidEligibility(c: BidContext): BidEligibility {
     if (c.acknowledgedOrdinal === null) {
       return refuse("pack-unacknowledged", REFUSE_PACK_UNACKNOWLEDGED);
     }
+    // pack-unreadable is checked BEFORE the proposal gate, deliberately. An acknowledgement newer
+    // than anything published means the record of what the supplier is bidding against is
+    // inconsistent, and a proposal is written against that document set, so asking for one first
+    // would send the supplier to attach a document and then refuse them for something else. Both
+    // are theirs to act on (re-acknowledge), which is why this does not break the
+    // "fixable never hides behind unfixable" rule; it just puts the broader problem first.
     // describeBinding is deliberately NOT used here. It compares the manifest root a bid recorded
     // at commit against the published versions, which is the buyer's opening view. At eligibility
     // time there is no bid and so no presented root; this is a plain ordinal comparison.

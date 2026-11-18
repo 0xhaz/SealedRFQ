@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { PHASES } from "../lib/rfq";
 import { type BidContext, bidEligibility } from "../lib/v2/bidEligibility";
 
 // Sentences are written out, not imported: an imported constant only proves the module agrees with itself.
@@ -25,7 +26,7 @@ const S = {
 const W = {
   stale:
     "You acknowledged an earlier version of the tender documents, and a newer one has been published. You may still bid, but the buyer will see that it was priced against the earlier version and decide what that means.",
-  safe: "Your bidding wallet is a company Safe, and the secret that seals this bid cannot be regenerated from it. Keep the secret safe: lose it and the bid can never be revealed.",
+  safe: "Your bidding wallet is a company Safe, and a Safe cannot reproduce the secret that seals this bid. The person who signed to derive it can regenerate it from any browser; download the file as your company's own copy, for when that person is no longer with you.",
 };
 
 const ok: BidContext = {
@@ -66,6 +67,19 @@ describe("bidEligibility", () => {
   });
   it("refuses once bidding has closed, naming the phase rather than the clock", () => {
     expect(refusal({ phase: "Reveal" })).toEqual({ can: false, because: "phase", say: S.phase });
+  });
+  it("accepts only the Bidding phase: every other phase refuses with the phase sentence", () => {
+    for (const phase of PHASES) {
+      if (phase === "Bidding") expect(bidEligibility(with_({ phase })).can).toBe(true);
+      else expect(refusal({ phase })).toEqual({ can: false, because: "phase", say: S.phase });
+    }
+  });
+  it("puts an impossible acknowledgement ahead of a missing proposal", () => {
+    // Order is deliberate: see the comment in bidEligibility.ts.
+    expect(
+      refusal({ acknowledgedOrdinal: 5, latestOrdinal: 2, requiresProposal: true, hasProposal: false })
+        .because,
+    ).toBe("pack-unreadable");
   });
   it("refuses an unqualified organisation", () => {
     expect(refusal({ qualified: false })).toEqual({
