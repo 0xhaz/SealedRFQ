@@ -55,6 +55,7 @@ PRISTINE = tempfile.mkdtemp(prefix="sealedrfq-mutation-pristine-")
 FILES = [
     "lib/bidStore.ts",
     "lib/v2/bidCommit.ts",
+    "lib/v2/bidReceipt.ts",
     "lib/v2/bidReveal.ts",
     "lib/v2/bidEligibility.ts",
     "lib/v2/bidTender.ts",
@@ -66,10 +67,11 @@ FILES = [
     "components/workspace/AttachProposal.tsx",
     "test/bidSurface.test.ts",
     "test/bidEligibility.test.ts",
+    "test/bidReceipt.test.ts",
     "test/bidReveal.test.ts",
 ]
 
-# Three files, one vitest run. `--root` from the repository root is what produces false failures
+# Four files, one vitest run. `--root` from the repository root is what produces false failures
 # here, not naming several suites in one invocation.
 SUITE = [
     "npx",
@@ -77,6 +79,7 @@ SUITE = [
     "run",
     "test/bidSurface.test.ts",
     "test/bidEligibility.test.ts",
+    "test/bidReceipt.test.ts",
     "test/bidReveal.test.ts",
 ]
 
@@ -752,6 +755,9 @@ def _():
     )
 
 
+# REPOINTED BY TASK 7. The receipt and the reveal file became one artifact, which gave the three
+# places that write it one body to share, so the `try` this mutation removes moved out of `take()`
+# and into `writeReceipt()`. The rule and the expected red test are unchanged.
 @mutation(
     "F9 AT THE GATE: a download that threw opens the gate anyway",
     "keeps the gate shut when the download throws",
@@ -760,15 +766,14 @@ def _():
     replace(
         "components/workspace/CommitBid.tsx",
         """    try {
-      downloadBid(saved);
+      downloadBid(bidReceipt({ bid, registry, ...answered }));
+      return null;
     } catch (e) {
       console.error("the reveal file was not downloaded", e);
-      setMessage(DOWNLOAD_FAILED_SAY);
-      setFileDownloaded(false);
-      return;
+      return DOWNLOAD_FAILED_SAY;
     }
 """,
-        "    downloadBid(saved);\n",
+        "    downloadBid(bidReceipt({ bid, registry, ...answered }));\n    return null;\n",
     )
 
 
@@ -2218,12 +2223,12 @@ SENTENCES = [
 ]
 
 
-def reword(name):
+def reword(name, rel="lib/v2/bidReveal.ts"):
     """Append to the end of one sentence, through the count-checked `replace`."""
-    body = read("lib/v2/bidReveal.ts")
+    body = read(rel)
     i = body.index(f"export const {name} =\n")
     j = body.index('";\n', i)
-    replace("lib/v2/bidReveal.ts", body[i : j + 3], f'{body[i:j]} And something else entirely.";\n')
+    replace(rel, body[i : j + 3], f'{body[i:j]} And something else entirely.";\n')
 
 
 for _sentence in SENTENCES:
@@ -2578,6 +2583,229 @@ def _():
         "    escape(said);\n",
         "",
     )
+
+
+# ============================================================= TASK 7: the receipt is the reveal file
+# The receipt and the reveal file are one artifact and one download, because a bidder asked to keep
+# two files keeps neither. Every decision that makes that safe is mutated here: the FLATNESS the
+# reveal parser depends on, the price staying a decimal string, the purity that makes "the same
+# bytes again" true, the facts an earlier visit's record may not claim, and the five sentences.
+
+
+@mutation(
+    "R1: the receipt nests the bid under a sub-object, which breaks every later reveal",
+    "is read back by the reveal surface, which is the same file",
+)
+def _():
+    replace(
+        "lib/v2/bidReceipt.ts",
+        "    ...input.bid,\n",
+        "    bid: input.bid,\n",
+    )
+
+
+@mutation(
+    "R2: the sentence is no longer the first thing in the file a bidder opens",
+    "says plainly that losing it may forfeit the deposit",
+)
+def _():
+    replace(
+        "lib/v2/bidReceipt.ts",
+        "    keepThisFile: RECEIPT_KEEP_SAY,\n"
+        "    // The reveal file, unaltered and unrenamed. Everything else is added beside it.\n"
+        "    ...input.bid,\n",
+        "    // The reveal file, unaltered and unrenamed. Everything else is added beside it.\n"
+        "    ...input.bid,\n"
+        "    keepThisFile: RECEIPT_KEEP_SAY,\n",
+    )
+
+
+@mutation(
+    "R3: the sealing time is generated rather than read off the record, so two downloads differ",
+    "is stable for the same bid, so two downloads do not disagree",
+)
+def _():
+    # A counter and not `Date.now()`: two calls inside one millisecond would agree, and a mutation
+    # that passes by coincidence is worse evidence than none.
+    replace(
+        "lib/v2/bidReceipt.ts",
+        "function readableInstant(ms: number): string | null {\n",
+        "let STAMPS = 0;\n\nfunction readableInstant(ms: number): string | null {\n",
+    )
+    replace(
+        "lib/v2/bidReceipt.ts",
+        "  const at = new Date(ms);\n",
+        "  const at = new Date(ms + ++STAMPS);\n",
+    )
+
+
+@mutation(
+    "R4: the first half of the instant guard goes, so a hand-edited record throws at the gate",
+    "reads an unreadable sealing time as no sealing time rather than throwing",
+)
+def _():
+    replace(
+        "lib/v2/bidReceipt.ts",
+        "  if (!Number.isSafeInteger(ms)) return null;\n",
+        "",
+    )
+
+
+@mutation(
+    "R5: the second half of the instant guard goes, so an out-of-range integer throws",
+    "reads an unreadable sealing time as no sealing time rather than throwing",
+)
+def _():
+    replace(
+        "lib/v2/bidReceipt.ts",
+        "  return Number.isNaN(at.getTime()) ? null : at.toISOString();\n",
+        "  return at.toISOString();\n",
+    )
+
+
+@mutation(
+    "R6: the price is written as a JSON number, which rounds it past 2^53",
+    "keeps a price past 2^53 as a decimal string the parse cannot round",
+)
+def _():
+    replace(
+        "lib/v2/bidReceipt.ts",
+        "    sealedAt: readableInstant(input.bid.savedAt),\n",
+        "    price: Number(input.bid.price),\n    sealedAt: readableInstant(input.bid.savedAt),\n",
+    )
+
+
+@mutation(
+    "R7: the manifest root is dropped, so nothing says which documents the bid answered",
+    "carries the submission time, the manifest root and the commitment",
+)
+def _():
+    replace("lib/v2/bidReceipt.ts", "    manifestRoot: input.manifestRoot,\n", "")
+
+
+@mutation(
+    "R8: the terms hash is dropped, so the receipt is half a record of the agreement",
+    "carries the submission time, the manifest root and the commitment",
+)
+def _():
+    replace("lib/v2/bidReceipt.ts", "    termsHash: input.termsHash,\n", "")
+
+
+@mutation(
+    "R9: the registry is dropped, so the commitment cannot be recomputed or found on chain",
+    "carries the submission time, the manifest root and the commitment",
+)
+def _():
+    replace("lib/v2/bidReceipt.ts", "    registry: input.registry,\n", "")
+
+
+@mutation(
+    "R10: the sentence that says losing the file may forfeit the deposit is reworded",
+    "says plainly that losing it may forfeit the deposit",
+)
+def _():
+    reword("RECEIPT_KEEP_SAY", "lib/v2/bidReceipt.ts")
+
+
+@mutation(
+    "R11: the gate writes the bare record again, so the one download is not the receipt",
+    "keeps the gate shut when the download throws",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "      downloadBid(bidReceipt({ bid, registry, ...answered }));\n",
+        "      downloadBid(bid);\n",
+    )
+
+
+@mutation(
+    "R12: the gate opens because the write was CALLED rather than because it happened",
+    "keeps the gate shut when the download throws",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "    setFileDownloaded(failed === null);\n",
+        "    setFileDownloaded(true);\n",
+    )
+
+
+@mutation(
+    "R13: an earlier visit's record is written out claiming today's pack root and terms",
+    "downloads the receipt at the gate, and offers the same bytes again after the commit",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "writeReceipt(existing, { manifestRoot: null, termsHash: null })",
+        "writeReceipt(existing, { manifestRoot, termsHash })",
+    )
+
+
+@mutation(
+    "R14: a blocked re-download erases the reason the bid was not recorded",
+    "downloads the receipt at the gate, and offers the same bytes again after the commit",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "    setReoffered(writeReceipt(saved, { manifestRoot, termsHash }) ?? undefined);\n",
+        "    setMessage(writeReceipt(saved, { manifestRoot, termsHash }) ?? undefined);\n",
+    )
+
+
+@mutation(
+    "R15: the file is never offered again after the commit",
+    "downloads the receipt at the gate, and offers the same bytes again after the commit",
+)
+def _():
+    replace("components/workspace/CommitBid.tsx", "        {fileAgain()}\n", "", count=2)
+
+
+# ------------------- the four sentences the commit surface exported with no test, and the new one
+# Task 6's reviewer found four sentences on the reveal surface asserted by nothing; the same gap was
+# on the commit surface, in the file Task 6 was told not to touch. These are its drift locks.
+#
+# ALL SIX FIRST CAME BACK GREEN, AND THAT WAS THE FINDING. `reword` APPENDS to a sentence, and the
+# assertions were `expect(code(COMMIT)).toContain(sentence)` — which an appended clause satisfies,
+# because the original stays a substring of the longer one. The sixth, SAFE_CANNOT_SIGN_SAY, was
+# already on the file and had the same hole; three reviewers had read it as asserted. The tests now
+# read each literal out of its declaration and compare it whole.
+# Each names ITS OWN test, not a prefix five of them share: a shared substring would report a
+# reword as proven whenever any one of the five went red.
+COMMIT_SAYS = [
+    (
+        "SAFE_CANNOT_SIGN_SAY",
+        "tells a Safe bidder what the browser's copy is worth, without overstating the file's",
+    ),
+    (
+        "NO_PACK_TO_RECORD_SAY",
+        "says, in its own sentence, that there is no published pack to record the bid against",
+    ),
+    (
+        "ALLOWANCE_FIRST_SAY",
+        "says, in its own sentence, that a path with no permit needs an allowance first",
+    ),
+    (
+        "CONNECT_TO_BID_SAY",
+        "says, in its own sentence, that the bidding wallet and not the sign-in decides",
+    ),
+    (
+        "CHECKING_WALLET_SAY",
+        "says, in its own sentence, what it is doing while the wallet is being checked",
+    ),
+    (
+        "SAME_FILE_AGAIN_SAY",
+        "says, in its own sentence, that the file offered after the commit is the same file",
+    ),
+]
+
+for _commit_say, _commit_test in COMMIT_SAYS:
+
+    @mutation(f"R16: {_commit_say} is reworded", _commit_test)
+    def _(_name=_commit_say):
+        reword(_name, "components/workspace/CommitBid.tsx")
 
 
 def restore():
