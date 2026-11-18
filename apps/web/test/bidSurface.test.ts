@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { CHAIN_ID } from "../lib/chain";
 import { type SavedBid, downloadBid } from "../lib/bidStore";
+import { CHAIN_ID } from "../lib/chain";
 import {
   BID_AUTHORITY_LAPSED,
   BID_BAND_MISS,
@@ -15,11 +15,13 @@ import {
   COMMIT_STEPS,
   type CommitProgress,
   DELIVERY_REFUSALS,
+  DISCARD_SEAL_SAY,
   DOWNLOAD_FAILED_SAY,
   EXISTING_SEAL_SAY,
   PRICE_REFUSALS,
   REASONS_WITHOUT_BIDDER,
   RECORD_UNREACHABLE_SAY,
+  SEAL_COMMITTED_SAY,
   SEAL_MISMATCH_SAY,
   SECRET_DISMISSED,
   type SignerRowFacts,
@@ -41,7 +43,6 @@ import {
   serverNow,
   termsHashOf,
 } from "../lib/v2/bidCommit";
-import { buildSavedBid } from "../lib/v2/bidSecret";
 import {
   REFUSE_NOT_PARTICIPANT,
   REFUSE_OWNER,
@@ -50,6 +51,7 @@ import {
   REFUSE_WALLET_UNLINKED,
   WARN_SAFE_SECRET,
 } from "../lib/v2/bidEligibility";
+import { buildSavedBid } from "../lib/v2/bidSecret";
 
 /**
  * The bid surface: the order a commitment is reached in, and the three source files that offer it.
@@ -103,6 +105,20 @@ function code(path: string): string {
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/^[ \t]*\/\/.*$/gm, "")
     .replace(/([^:])\/\/.*$/gm, "$1");
+}
+
+/**
+ * `send()`'s body alone, bounded at the next declaration.
+ *
+ * Bounded because an unbounded `slice(indexOf("async function send()"))` runs to the end of the
+ * file, so every later use of a name anywhere in the JSX stands in for `send()` asking anything —
+ * which is how a re-assertion check passes while `send()` asserts nothing.
+ */
+function sendBody(src: string): string {
+  const from = src.indexOf("async function send()");
+  const to = src.indexOf("async function allow()", from);
+  expect([from > -1, to > from]).toEqual([true, true]);
+  return src.slice(from, to);
 }
 
 const live = (over: Partial<BidSigner> = {}): BidSigner => ({
@@ -218,23 +234,32 @@ describe("the order a sealed commitment is reached in", () => {
 describe("the bid a commitment was actually sealed for", () => {
   const SEALED_BY = "0x00000000000000000000000000000000000000b1" as const;
   const PROPOSAL = `0x${"cd".repeat(32)}` as const;
+  const REGISTRY = "0x00000000000000000000000000000000000000c1" as const;
 
+  /**
+   * Built by `buildSavedBid`, so `commitHash` is really the hash of the fields beside it. A
+   * hand-written hash would make the registry comparison — which can only be made by recomputing
+   * the preimage, because `SavedBid` does not store the registry — vacuously false.
+   */
   const sealedBid = (over: Partial<SavedBid> = {}): SavedBid => ({
-    chainId: 5042002,
-    rfqId: 7,
-    bidder: SEALED_BY,
-    price: "12500000",
-    deliverySeconds: 1_209_600,
-    proposalHash: PROPOSAL,
-    salt: `0x${"11".repeat(32)}`,
-    derivedBy: null,
-    saltSource: "random",
-    commitHash: `0x${"22".repeat(32)}`,
-    savedAt: 0,
+    ...buildSavedBid({
+      registry: REGISTRY,
+      chainId: 5042002,
+      rfqId: 7,
+      bidder: SEALED_BY,
+      price: 12_500_000n,
+      deliverySeconds: 1_209_600,
+      proposalHash: PROPOSAL,
+      secret: { salt: `0x${"11".repeat(32)}`, derivedBy: null, saltSource: "random" },
+      now: 0,
+    }),
     ...over,
   });
 
   const onScreen = (over: Partial<Parameters<typeof sealMatches>[1]> = {}) => ({
+    registry: REGISTRY as `0x${string}`,
+    chainId: 5042002,
+    rfqId: 7,
     bidder: SEALED_BY as string,
     priceUnits: 12_500_000n,
     deliverySeconds: 1_209_600,
@@ -276,10 +301,14 @@ describe("the bid a commitment was actually sealed for", () => {
     expect(sealMatches(null, onScreen())).toBe(false);
   });
 
+  /**
+   * The spelling the WALLET hands over, against the spelling the record holds. The other direction
+   * is not a case question: the recompute below feeds `saved.bidder` to viem, which refuses
+   * anything that is not a well-formed address, and that refusal is the fail-closed one the salt
+   * test covers.
+   */
   it("compares the address and the proposal hash by value and not by spelling", () => {
-    expect(
-      sealMatches(sealedBid({ bidder: SEALED_BY.toUpperCase() as `0x${string}` }), onScreen()),
-    ).toBe(true);
+    expect(sealMatches(sealedBid(), onScreen({ bidder: SEALED_BY.toUpperCase() }))).toBe(true);
     expect(
       sealMatches(sealedBid(), onScreen({ proposalHash: PROPOSAL.toUpperCase() as `0x${string}` })),
     ).toBe(true);
@@ -291,19 +320,43 @@ describe("the bid a commitment was actually sealed for", () => {
    * false for every bid ever sealed, which is a gate nobody could open.
    */
   it("compares the price in the representation buildSavedBid stores", () => {
-    const built = buildSavedBid({
-      registry: "0x00000000000000000000000000000000000000c1",
-      chainId: 5042002,
-      rfqId: 7,
-      bidder: SEALED_BY,
-      price: 12_500_000n,
-      deliverySeconds: 1_209_600,
-      proposalHash: PROPOSAL,
-      secret: { salt: `0x${"11".repeat(32)}`, derivedBy: null, saltSource: "random" },
-      now: 0,
-    });
-    expect(sealMatches(built, onScreen())).toBe(true);
-    expect(sealMatches(built, onScreen({ priceUnits: 12_500_001n }))).toBe(false);
+    expect(sealMatches(sealedBid(), onScreen())).toBe(true);
+    expect(sealMatches(sealedBid(), onScreen({ priceUnits: 12_500_001n }))).toBe(false);
+  });
+
+  /**
+   * ALL SEVEN FIELDS OF THE PREIMAGE, not the four that can differ by typing. `computeCommitment`
+   * binds the registry, the chain and the RFQ id as well, and the helper reads as "the preimage
+   * invariant" — so it compares the preimage. The registry is the one field `SavedBid` does not
+   * store, so it is compared the only way it can be: by recomputing the commitment from the record
+   * and checking the hash. That is also what makes a tampered record fail.
+   */
+  it("refuses a commitment sealed against another registry", () => {
+    expect(
+      sealMatches(
+        sealedBid(),
+        onScreen({ registry: "0x00000000000000000000000000000000000000c2" }),
+      ),
+    ).toBe(false);
+  });
+
+  it("refuses a commitment sealed on another chain or for another tender", () => {
+    expect(sealMatches(sealedBid(), onScreen({ chainId: 5042 }))).toBe(false);
+    expect(sealMatches(sealedBid(), onScreen({ rfqId: 8 }))).toBe(false);
+  });
+
+  it("refuses a record whose commitment is not the hash of the record beside it", () => {
+    expect(sealMatches(sealedBid({ commitHash: `0x${"22".repeat(32)}` }), onScreen())).toBe(false);
+  });
+
+  it("refuses a record with a salt no preimage could be computed from, rather than throwing", () => {
+    expect(sealMatches(sealedBid({ salt: "0xnot-a-salt" as `0x${string}` }), onScreen())).toBe(
+      false,
+    );
+    // A stored price that is not a number cannot reach the recompute at all: the comparison above
+    // refuses it first, because no bigint stringifies to it. Asserted so the claim is on the
+    // record rather than in a comment.
+    expect(sealMatches(sealedBid({ price: "twelve and a half" }), onScreen())).toBe(false);
   });
 
   it("says, in its own sentence, what a mismatched seal costs", () => {
@@ -345,6 +398,25 @@ describe("the nomination rows the server hands the browser", () => {
       currency: "USDC",
       now: NOW,
     });
+
+  /**
+   * G4. And the action must CALL it. Re-inlining the mapping there would leave every test above
+   * green while the two folds stopped happening on the shipped path — which is the embryo of
+   * exactly the defect F7 was.
+   */
+  it("is what the server action maps its rows with, rather than a second copy of the folds", () => {
+    const src = code(ACTIONS);
+    expect(src).toContain("bidSignersFrom(signers)");
+    // No second mapping beside it: the row columns must not be read in the action at all.
+    for (const column of [
+      "s.revoked_at",
+      "s.link_revoked_at",
+      "s.approval_scope",
+      "s.min_amount",
+    ]) {
+      expect([column, src.includes(column)]).toEqual([column, false]);
+    }
+  });
 
   it("carries a live nomination's band, currency, scope and address through unchanged", () => {
     expect(bidSignersFrom([row()])).toEqual([
@@ -1152,10 +1224,12 @@ describe("the commit surface keeps the order it cannot afford to lose", () => {
     // mismatch, so a check for the name anywhere in the file would survive the gate losing it.
     const gate = src.slice(src.indexOf("const canSend ="), src.indexOf("async function seal("));
     expect(gate).toContain("sealIsForThisBid &&");
-    // Re-asserted inside send, after the gate and before anything is written to the chain.
-    const send = src.slice(src.indexOf("async function send()"));
-    expect(send).toContain("sealMatches(");
-    expect(send.indexOf("sealMatches(")).toBeLessThan(send.indexOf("writeContractAsync("));
+    // Re-asserted inside send, after the gate and before anything is written to the chain. The
+    // slice is BOUNDED at the next declaration: unbounded it ran to EOF, where any later use of
+    // `sealMatches` in the JSX would have stood in for send() asking anything at all.
+    const send = sendBody(src);
+    expect(send).toContain("!sealMatches(saved, {");
+    expect(send.indexOf("!sealMatches(saved, {")).toBeLessThan(send.indexOf("writeContractAsync("));
     // And the gate itself is re-asserted there too: send() is reachable from the retry paths.
     expect(send).toContain("mayOfferTransaction(mode, progress)");
   });
@@ -1210,13 +1284,14 @@ describe("the commit surface keeps the order it cannot afford to lose", () => {
    */
   it("records what the bid answered outside the catch that reports nothing was committed", () => {
     const src = code(COMMIT);
-    const send = src.slice(
-      src.indexOf("async function send()"),
-      src.indexOf("async function allow"),
+    expect(sendBody(src)).toMatch(/\}\s*catch \(e\) \{[\s\S]*?\n\s*\}\n\s*await record\(txHash\);/);
+    // And the recording's own failure is its own, caught where it happens — asserted on the USE,
+    // inside `record()`, because the import at the top of the file satisfies the name alone.
+    const record = src.slice(
+      src.indexOf("async function record(txHash: Hex)"),
+      src.indexOf('if (stage === "done"'),
     );
-    expect(send).toMatch(/\}\s*catch \(e\) \{[\s\S]*?\n\s*\}\n\s*await record\(txHash\);/);
-    // And the recording's own failure is its own, caught where it happens.
-    expect(code(COMMIT)).toContain("RECORD_UNREACHABLE_SAY");
+    expect(record).toContain("setMessage(RECORD_UNREACHABLE_SAY);");
   });
 
   /**
@@ -1260,9 +1335,42 @@ describe("the commit surface keeps the order it cannot afford to lose", () => {
     // The whole call, not the name: "downloadBid(" contains "loadBid(", so the short form is
     // satisfied by the download this component has called all along.
     expect(src).toContain("loadBid(chainId, rfqId, address)");
-    expect(src).toContain("EXISTING_SEAL_SAY");
+    // The use and not the name: the import at the top of the file satisfies the name on its own.
+    expect(src).toContain("{EXISTING_SEAL_SAY}");
     expect(EXISTING_SEAL_SAY).toBe(
       "This browser already holds a sealed bid for this tender from this wallet. If it was committed, that commitment is the live one and the file you downloaded for it is its recovery. Sealing again replaces this browser's copy with a new secret, which leaves the committed bid recoverable only from the file you already have — so download that file, or be sure the bid was never committed, before you seal again.",
+    );
+  });
+
+  /**
+   * G2. F2's frozen inputs told the bidder to "seal again to bid a different price", and sealing
+   * again re-sealed the same frozen figures: `setSaved(null)` existed in exactly one place, inside
+   * `ask()`, so the only escapes were a reload or switching the wallet's account away and back.
+   * The instruction on screen could not be followed.
+   */
+  it("offers a way out of a seal at the wrong price, and takes it away once the bid is on chain", () => {
+    const src = code(COMMIT);
+    expect(src).toContain("{DISCARD_SEAL_SAY}");
+    const discard = src.slice(
+      src.indexOf("function discardSeal()"),
+      src.indexOf("async function send()"),
+    );
+    expect(discard).toContain("setSaved(null)");
+    expect(discard).toContain("setFileDownloaded(false)");
+    // NOT ONCE THE BID IS COMMITTED. `saved` is then the local record of a live commitment and one
+    // of its two recoveries, and clearing it is the harm F10 exists to prevent. Guarded in the
+    // function and not only in the render, for the reason F1's invariant is: a button that is not
+    // drawn is a rendering decision.
+    expect(discard).toContain("if (committed) return;");
+    expect(src).toMatch(/committed === undefined[\s\S]{0,600}DISCARD_SEAL_SAY/);
+    expect(src).toContain("{SEAL_COMMITTED_SAY}");
+    // And the hint names the control rather than the seal buttons, which could not do it.
+    expect(src).not.toContain("seal again to bid a different price");
+    expect(DISCARD_SEAL_SAY).toBe(
+      "Discarding this seal clears the record of it in this browser and closes the download gate, so the price and the delivery can be typed again and sealed again. It sends nothing and spends nothing. It cannot withdraw a bid from the chain: if this commitment has been committed, do not discard it, because the record is one of that bid's two recoveries.",
+    );
+    expect(SEAL_COMMITTED_SAY).toBe(
+      "This commitment has been sent, so the seal can no longer be discarded. The record of it in this browser and the reveal file you downloaded are the only two things that can reveal this bid, and a sealed bid that is never revealed forfeits its deposit.",
     );
   });
 });

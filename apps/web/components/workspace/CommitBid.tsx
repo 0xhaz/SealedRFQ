@@ -10,9 +10,11 @@ import { bidAuthority } from "@/lib/v2/bidAuthority";
 import {
   COMMIT_STEPS,
   type CommitProgress,
+  DISCARD_SEAL_SAY,
   DOWNLOAD_FAILED_SAY,
   EXISTING_SEAL_SAY,
   RECORD_UNREACHABLE_SAY,
+  SEAL_COMMITTED_SAY,
   SEAL_MISMATCH_SAY,
   type TenderFacts,
   bidderPermits,
@@ -309,7 +311,15 @@ export function CommitBid({
     (address !== undefined &&
       priceUnits !== null &&
       deliverySeconds !== null &&
-      sealMatches(saved, { bidder: address, priceUnits, deliverySeconds, proposalHash }));
+      sealMatches(saved, {
+        registry,
+        chainId,
+        rfqId,
+        bidder: address,
+        priceUnits,
+        deliverySeconds,
+        proposalHash,
+      }));
 
   /**
    * THE GATE. Everything the transaction needs, and the download among it. `mayOfferTransaction` is
@@ -417,6 +427,23 @@ export function CommitBid({
     }
   }
 
+  /**
+   * The way out of a seal at the wrong price. It clears the local record and the gate together,
+   * which puts the surface back at "compute the commitment" with the fields editable again.
+   *
+   * REFUSED ONCE THE COMMITMENT HAS BEEN SENT, in the function and not only in the render: after
+   * the transaction this record is one of the two things that can reveal the bid, and clearing it
+   * is the harm F10 exists to prevent. A button that is not drawn is a rendering decision, and this
+   * is the same reasoning `send()` applies to its own guards.
+   */
+  function discardSeal() {
+    if (committed) return;
+    setSaved(null);
+    setFileDownloaded(false);
+    setMessage(undefined);
+    setStage("idle");
+  }
+
   async function send() {
     if (!address || priceUnits === null || deliverySeconds === null) return;
     // The gate itself, re-asserted. `canSend` disables the button, but a disabled button is a
@@ -432,7 +459,15 @@ export function CommitBid({
     // never be recovered.
     if (
       sealed &&
-      !sealMatches(saved, { bidder: address, priceUnits, deliverySeconds, proposalHash })
+      !sealMatches(saved, {
+        registry,
+        chainId,
+        rfqId,
+        bidder: address,
+        priceUnits,
+        deliverySeconds,
+        proposalHash,
+      })
     ) {
       setMessage(SEAL_MISMATCH_SAY);
       setStage("failed");
@@ -733,7 +768,7 @@ export function CommitBid({
                   <span className="field-hint">
                     {saved === null
                       ? "Six decimal places. This is the figure the commitment hides until you reveal."
-                      : "Sealed. The commitment hides this figure and the reveal opens at it, so it cannot be changed now — seal again to bid a different price."}
+                      : "Sealed. The commitment hides this figure and the reveal opens at it, so it cannot be changed now — discard the seal below to bid a different price."}
                   </span>
                 </div>
                 <div className="field">
@@ -871,8 +906,8 @@ export function CommitBid({
                   <div className="kv">
                     <span>Sealed at</span>
                     <b>
-                      {usdc(BigInt(saved.price))} ·{" "}
-                      {Math.round(saved.deliverySeconds / 86_400)} days to deliver
+                      {usdc(BigInt(saved.price))} · {Math.round(saved.deliverySeconds / 86_400)}{" "}
+                      days to deliver
                     </b>
                   </div>
                   <div className="kv">
@@ -887,6 +922,16 @@ export function CommitBid({
                       ? "Downloaded. The transaction is offered below."
                       : "The transaction is not offered until this file has been downloaded. A sealed bid can only be revealed with its exact secret, and a bid that is never revealed forfeits its deposit."}
                   </span>
+                  {committed === undefined ? (
+                    <>
+                      <button className="btn" type="button" disabled={busy} onClick={discardSeal}>
+                        Discard this seal and change the price
+                      </button>
+                      <span className="under-button">{DISCARD_SEAL_SAY}</span>
+                    </>
+                  ) : (
+                    <span className="under-button">{SEAL_COMMITTED_SAY}</span>
+                  )}
                 </div>
               )}
 

@@ -1,4 +1,4 @@
-import type { SavedBid } from "@/lib/bidStore";
+import { type SavedBid, computeCommitment } from "@/lib/bidStore";
 import { CHAIN_ID } from "@/lib/chain";
 import {
   BID_BAND_MISS,
@@ -153,23 +153,80 @@ export function mayOfferTransaction(mode: BidMode, p: CommitProgress): boolean {
  */
 export function sealMatches(
   saved: SavedBid | null,
-  now: { bidder: string; priceUnits: bigint; deliverySeconds: number; proposalHash: Hex },
+  now: {
+    registry: Hex;
+    chainId: number;
+    rfqId: number;
+    bidder: string;
+    priceUnits: bigint;
+    deliverySeconds: number;
+    proposalHash: Hex;
+  },
 ): boolean {
   if (saved === null) return false;
-  return (
-    // Lowercased on both sides, for the reason `saltMessage` lowercases: a checksummed address and
-    // its lowercase spelling are one address, and the commitment binds the value.
-    saved.bidder.toLowerCase() === now.bidder.toLowerCase() &&
-    // The representation `buildSavedBid` stores — JSON has no bigint — so this compares the figure
-    // the preimage actually used rather than two spellings of it.
-    saved.price === now.priceUnits.toString() &&
-    saved.deliverySeconds === now.deliverySeconds &&
-    saved.proposalHash.toLowerCase() === now.proposalHash.toLowerCase()
-  );
+  // Lowercased on both sides, for the reason `saltMessage` lowercases: a checksummed address and
+  // its lowercase spelling are one address, and the commitment binds the value.
+  if (saved.bidder.toLowerCase() !== now.bidder.toLowerCase()) return false;
+  // The representation `buildSavedBid` stores — JSON has no bigint — so this compares the figure
+  // the preimage actually used rather than two spellings of it.
+  if (saved.price !== now.priceUnits.toString()) return false;
+  if (saved.deliverySeconds !== now.deliverySeconds) return false;
+  if (saved.proposalHash.toLowerCase() !== now.proposalHash.toLowerCase()) return false;
+  if (saved.chainId !== now.chainId) return false;
+  if (saved.rfqId !== now.rfqId) return false;
+  // THE SEVENTH FIELD, AND THE ONLY ONE `SavedBid` DOES NOT STORE. The registry is in the preimage
+  // and not in the record, so the only way to compare it is to recompute the commitment from the
+  // record and check the hash.
+  //
+  // RECOMPUTED ENTIRELY FROM THE RECORD, with `now` contributing only the registry. That is not
+  // tidiness: taking any field from `now` makes the comparison of that field above redundant, and a
+  // redundant comparison is one nothing can detect the loss of. The mutation harness proved it —
+  // with the price taken from `now.priceUnits`, deleting the price comparison left the suite green.
+  //
+  // It also refuses a record whose `commitHash` is not the hash of the fields beside it, which is
+  // the case F10's read from storage has just made reachable: `loadBid`'s key covers the chain,
+  // the tender and the bidder, and nothing else about the record was ever checked.
+  try {
+    const recomputed = computeCommitment({
+      registry: now.registry,
+      chainId: saved.chainId,
+      rfqId: saved.rfqId,
+      bidder: saved.bidder,
+      price: BigInt(saved.price),
+      deliverySeconds: saved.deliverySeconds,
+      proposalHash: saved.proposalHash,
+      salt: saved.salt,
+    });
+    return recomputed.toLowerCase() === saved.commitHash.toLowerCase();
+  } catch {
+    // A record this cannot even compute a preimage from — a salt that is not 32 bytes, an address
+    // viem will not encode — is not a record that may transact. A price that is not a number cannot
+    // reach here: the comparison above refuses it, because no bigint stringifies to it.
+    return false;
+  }
 }
 
 export const SEAL_MISMATCH_SAY =
   "This sealed bid was computed for a different address, price or delivery time from the one on screen now. It is not sent, because a commitment can only be revealed by the address that sealed it and with the figures it was sealed for — anything else forfeits the deposit with no way to recover it. Seal the bid again from the wallet and the figures you mean to bid with.";
+
+/**
+ * The way out of a seal at the wrong price, and the reason it closes.
+ *
+ * F2 froze the price and the delivery behind a commitment, which is right — the commitment hides
+ * the figures it was sealed at and the reveal opens at them. But it left the bidder nowhere to go:
+ * sealing again re-sealed the same frozen figures, and the only state that cleared `saved` was an
+ * account switch. So there is a control, and it says what it discards.
+ *
+ * AND IT CLOSES ONCE THE COMMITMENT HAS BEEN SENT. After the transaction, the record in the browser
+ * is one of the two things that can reveal the bid, and discarding it is precisely the harm F10
+ * exists to prevent. The surface withdraws the control and says why rather than leaving a button
+ * that would quietly cost a deposit.
+ */
+export const DISCARD_SEAL_SAY =
+  "Discarding this seal clears the record of it in this browser and closes the download gate, so the price and the delivery can be typed again and sealed again. It sends nothing and spends nothing. It cannot withdraw a bid from the chain: if this commitment has been committed, do not discard it, because the record is one of that bid's two recoveries.";
+
+export const SEAL_COMMITTED_SAY =
+  "This commitment has been sent, so the seal can no longer be discarded. The record of it in this browser and the reveal file you downloaded are the only two things that can reveal this bid, and a sealed bid that is never revealed forfeits its deposit.";
 
 export const DOWNLOAD_FAILED_SAY =
   "The reveal file was not downloaded, so the transaction is still not offered. Your browser may have blocked it: allow downloads from this site, or try another browser, and download the file before committing. Nothing has been sent and nothing has been spent.";
