@@ -1,0 +1,138 @@
+/**
+ * Everything that can stop a company placing a bid, decided in one pure function.
+ *
+ * It is a function and not conditions in JSX because a decision buried in a component cannot be
+ * tested. No database, no network, no clock: the caller gathers the facts and this judges them.
+ *
+ * REFUSAL VERSUS WARNING. A refusal is a thing this application will not do. A warning is a thing
+ * the supplier should know and may proceed past. Two cases are warnings on purpose, and turning
+ * either into a refusal is the defect to look for:
+ * - A superseded pack version. Whether a bid priced against an earlier version is acceptable is the
+ *   buyer's judgement at opening; refusing it would take that judgement from the party it belongs to.
+ * - A Safe bidder's secret that cannot be regenerated. Refusing would refuse the custody
+ *   arrangement this project recommends.
+ *
+ * ORDER: owner, participant, phase, then the gates a supplier can act on (qualification, seat,
+ * wallet, pack, proposal), and last the one only an administrator can lift (signing authority). The
+ * earliest, cheapest and most explanatory refusal wins, and one a supplier can fix is never hidden
+ * behind one they cannot.
+ */
+import type { Phase } from "@/lib/rfq";
+import { describeBinding } from "@/lib/v2/packBinding";
+import type { BidAuthority } from "@/lib/v2/bidAuthority";
+import type { BidderAccountType } from "@/lib/v2/qualification";
+import type { Hex } from "viem";
+
+export type Reason =
+  | "owner"
+  | "not-participant"
+  | "phase"
+  | "not-qualified"
+  | "seat-held-by-colleague"
+  | "wallet-unlinked"
+  | "wallet-unchecked"
+  | "pack-unacknowledged"
+  | "pack-unreadable"
+  | "proposal-missing"
+  | "authority";
+
+export type BidContext = {
+  isOwner: boolean;
+  isParticipant: boolean;
+  /** The on-chain phase by name. Only "Bidding" accepts a bid. */
+  phase: Phase;
+  bidMode: "open" | "sealed";
+  /** Pack ordinal this organisation acknowledged, or null if it has acknowledged none. */
+  acknowledgedOrdinal: number | null;
+  /** Newest published pack ordinal, or null if the tender has no pack. */
+  latestOrdinal: number | null;
+  qualified: boolean;
+  /** Whose wallet holds the organisation's one seat: this bidding wallet, a colleague's, or nobody's yet. */
+  seatHolder: "this-wallet" | "colleague" | "unclaimed";
+  bidderWalletKind: BidderAccountType;
+  requiresProposal: boolean;
+  hasProposal: boolean;
+  /**
+   * bidAuthority's result, already computed from EVERY nomination row (revoked and expired
+   * included). Carrying the verdict and not the rows means no caller here can pre-filter them.
+   * A price fed to bidAuthority is in millionths of a unit.
+   */
+  authority: BidAuthority;
+};
+
+export type BidEligibility =
+  | { can: true; warnings: ReadonlyArray<string> }
+  | { can: false; because: Reason; say: string };
+
+export const REFUSE_OWNER =
+  "This is your own company's tender, and a buyer cannot bid on its own tender.";
+export const REFUSE_NOT_PARTICIPANT =
+  "Your company has not registered to take part in this tender. Register first, then come back to bid.";
+export const REFUSE_PHASE =
+  "This tender is no longer in its bidding phase, so it is not accepting bids.";
+export const REFUSE_NOT_QUALIFIED =
+  "Your company has not yet proved the qualification this tender asks for. Prove it, then come back to bid.";
+export const REFUSE_SEAT_COLLEAGUE =
+  "Your company's one seat on this tender is held by a colleague's wallet. Bid from that wallet, because a second wallet cannot take the seat.";
+export const REFUSE_WALLET_UNLINKED =
+  "The wallet you are bidding from is not linked to your company. Link it in your company's wallet settings, then bid.";
+export const REFUSE_WALLET_UNCHECKED =
+  "We could not check which wallet your company has linked, so we have not let the bid go ahead. Try again in a moment.";
+export const REFUSE_PACK_UNACKNOWLEDGED =
+  "You have not acknowledged the tender's latest documents. Read and acknowledge them, then bid.";
+export const REFUSE_PACK_UNREADABLE =
+  "The document version you acknowledged does not match the tender's published versions, so we cannot tell what your bid would answer. Acknowledge the documents again.";
+export const REFUSE_PROPOSAL_MISSING =
+  "This tender asks for a proposal document and none is attached to your bid. Attach your proposal, then bid.";
+// The authority refusal's wording is bidAuthority's own: `say` is passed through unchanged.
+
+export const WARN_PACK_SUPERSEDED =
+  "You acknowledged an earlier version of the tender documents, and a newer one has been published. You may still bid, but the buyer will see that it was priced against the earlier version and decide what that means.";
+export const WARN_SAFE_SECRET =
+  "Your bidding wallet is a company Safe, and the secret that seals this bid cannot be regenerated from it. Keep the secret safe: lose it and the bid can never be revealed.";
+
+const refuse = (because: Reason, say: string): BidEligibility => ({ can: false, because, say });
+
+/** A stand-in root per ordinal, so describeBinding can judge versions without the caller holding roots. */
+const rootOf = (ordinal: number): Hex => `0x${ordinal.toString(16).padStart(64, "0")}` as Hex;
+
+export function bidEligibility(c: BidContext): BidEligibility {
+  if (c.isOwner) return refuse("owner", REFUSE_OWNER);
+  if (!c.isParticipant) return refuse("not-participant", REFUSE_NOT_PARTICIPANT);
+  if (c.phase !== "Bidding") return refuse("phase", REFUSE_PHASE);
+
+  if (!c.qualified) return refuse("not-qualified", REFUSE_NOT_QUALIFIED);
+  if (c.seatHolder === "colleague") return refuse("seat-held-by-colleague", REFUSE_SEAT_COLLEAGUE);
+  if (c.bidderWalletKind === "unlinked") return refuse("wallet-unlinked", REFUSE_WALLET_UNLINKED);
+  if (c.bidderWalletKind === "unknown") return refuse("wallet-unchecked", REFUSE_WALLET_UNCHECKED);
+
+  const warnings: string[] = [];
+
+  // No pack at all means nothing to acknowledge. With one, the supplier must have acknowledged some version.
+  if (c.latestOrdinal !== null) {
+    if (c.acknowledgedOrdinal === null) {
+      return refuse("pack-unacknowledged", REFUSE_PACK_UNACKNOWLEDGED);
+    }
+    const binding = describeBinding(rootOf(c.acknowledgedOrdinal), [
+      { ordinal: c.latestOrdinal, manifestRoot: rootOf(c.latestOrdinal) },
+      // An acknowledgement newer than the newest published version is not a version that exists,
+      // so it is left out and describeBinding reads it as unknown.
+      ...(c.acknowledgedOrdinal <= c.latestOrdinal
+        ? [{ ordinal: c.acknowledgedOrdinal, manifestRoot: rootOf(c.acknowledgedOrdinal) }]
+        : []),
+    ]);
+    if (binding.match === "stale") warnings.push(WARN_PACK_SUPERSEDED);
+    else if (binding.match !== "current") return refuse("pack-unreadable", REFUSE_PACK_UNREADABLE);
+  }
+
+  if (c.requiresProposal && !c.hasProposal) {
+    return refuse("proposal-missing", REFUSE_PROPOSAL_MISSING);
+  }
+
+  if (!c.authority.may) return refuse("authority", c.authority.say);
+
+  // The secret only exists in a sealed bid; an open bid has no salt machinery to warn about.
+  if (c.bidMode === "sealed" && c.bidderWalletKind === "contract") warnings.push(WARN_SAFE_SECRET);
+
+  return { can: true, warnings };
+}
