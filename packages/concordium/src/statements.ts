@@ -108,14 +108,40 @@ export function qualificationStatement(policy: QualificationPolicy): [IdentityCr
  * One line a buyer or supplier can read, describing exactly what the proof will show. Shown
  * before the wallet prompt, because approving a proof you have not understood is the failure mode
  * this whole flow exists to avoid.
+ *
+ * WHY THE TWO BASES GET DIFFERENT SUBJECTS, AND NOT JUST A DIFFERENT VERB. This used to read
+ * "Proves the supplier is {resident|registered} in one of …" for both, varying one word. That is
+ * wrong for `residence` and the wrongness grew: `countryOfResidence` is a **personal** attribute —
+ * where the human holding the credential lives — while "the supplier" is the company. Since a
+ * qualification seat now belongs to the organisation, a page that frames every other sentence
+ * around the company and then says "the supplier is resident in Denmark" invites exactly the
+ * reading it must not get: that somebody checked where the company is established. Nobody did.
+ *
+ * So the residence basis names the **person signing** and says outright that the company's own
+ * registration was not what was checked. The company basis is unchanged, because there
+ * "the supplier is registered" is literally what `legalCountry` attests.
+ *
+ * This matters beyond tidiness: decision 4 of the supplier-participation spec says identity is
+ * here for **legal recourse** — "if a supplier commits fraud there must be a verified legal entity
+ * to pursue". Under a residence policy with nothing revealed there is no verified legal entity, only
+ * a country for one individual. The sentence has to stop implying otherwise until the policy itself
+ * changes.
  */
 export function describeStatement(policy: QualificationPolicy): string {
-  const where = policy.basis === "residence" ? "resident" : "registered";
   const countries = [...policy.allowedCountries].sort().join(", ");
   const revealed = policy.reveal?.length
     ? ` It also reveals ${[...policy.reveal].sort().join(" and ")}.`
     : "";
-  return `Proves the supplier is ${where} in one of ${countries}, without revealing which.${revealed} It does not prove the company is trading, solvent, or that the signer may contract for it.`;
+  const personal = policy.basis === "residence";
+  const proves = personal
+    ? `Proves the person signing is resident in one of ${countries}, without revealing which.`
+    : `Proves the supplier is registered in one of ${countries}, without revealing which.`;
+  // Only for the personal basis: the company basis does establish where the company is registered,
+  // so saying it was not checked there would be false in the other direction.
+  const whoWasChecked = personal
+    ? " That is an attribute of a person, not of the company: where the company itself is registered is not what was checked."
+    : "";
+  return `${proves}${revealed}${whoWasChecked} It does not prove the company is trading, solvent, or that the signer may contract for it.`;
 }
 
 /**

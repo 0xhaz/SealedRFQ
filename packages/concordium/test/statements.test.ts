@@ -74,6 +74,28 @@ describe("the qualification statement", () => {
     // The limits are part of the description, not a footnote elsewhere. A buyer who reads
     // "verified" as "vetted" has been misled by us, not by Concordium.
     expect(text).toMatch(/does not prove .*trading, solvent/);
+    // The company basis really does establish where the company is registered, so it must NOT
+    // carry the personal-attribute disclaimer the residence basis needs.
+    expect(text).toContain("Proves the supplier is registered");
+    expect(text).not.toContain("person signing");
+    expect(text).not.toContain("not what was checked");
+  });
+
+  /**
+   * The live deployment runs `basis: "residence"`, and nothing asserted what that says until now —
+   * which is how it kept claiming the wrong subject. `countryOfResidence` is where a *person*
+   * lives; "the supplier" is the company. Since a seat belongs to the organisation, a description
+   * that says "the supplier is resident in Denmark" reads as somebody having checked where the
+   * company is established, and nobody did.
+   */
+  it("names a person, not the company, when the basis is personal residence", () => {
+    const text = describeStatement({ ...POLICY, basis: "residence", reveal: [] });
+    expect(text).toContain("Proves the person signing is resident");
+    expect(text).not.toContain("the supplier is resident");
+    expect(text).toContain("not of the company");
+    expect(text).toContain("where the company itself is registered is not what was checked");
+    // The pre-existing limits survive the change rather than being replaced by the new sentence.
+    expect(text).toMatch(/does not prove .*trading, solvent/);
   });
 });
 
