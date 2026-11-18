@@ -52,6 +52,7 @@ import {
   WARN_SAFE_SECRET,
 } from "../lib/v2/bidEligibility";
 import { buildSavedBid } from "../lib/v2/bidSecret";
+import { sentencesIn } from "./sentenceRoster";
 
 /**
  * The bid surface: the order a commitment is reached in, and the three source files that offer it.
@@ -1333,7 +1334,11 @@ describe("the commit surface keeps the order it cannot afford to lose", () => {
       src.indexOf("function writeReceipt("),
       src.indexOf("async function send()"),
     );
-    expect(write).toContain("downloadBid(bidReceipt(");
+    // The registry is PINNED and not merely present. R9 covers the field being dropped; a receipt
+    // naming the WRONG contract is worse than one naming none, because the commitment then cannot
+    // be recomputed and the file looks complete while being useless. `registry: USDC_ADDRESS` would
+    // pass a check for the call alone, and USDC_ADDRESS is imported in this component already.
+    expect(write).toContain("downloadBid(bidReceipt({ bid, registry, ...answered }))");
     expect(write).toContain("catch");
     expect(write).toContain("return DOWNLOAD_FAILED_SAY;");
     expect(write.indexOf("catch")).toBeLessThan(write.indexOf("return DOWNLOAD_FAILED_SAY;"));
@@ -1342,6 +1347,11 @@ describe("the commit surface keeps the order it cannot afford to lose", () => {
     expect(take).toContain("writeReceipt(saved");
     expect(take).toContain("setFileDownloaded(failed === null)");
     expect(take).not.toContain("setFileDownloaded(true)");
+    // AND IT SAYS WHY. The only thing the gate's caller says is the sentence the write reported, so
+    // a blocked download cannot leave the commit button disabled with nothing on screen explaining
+    // it — which is a bidder stuck, with a readable price and no way to learn what is wrong. The
+    // whole call and not the name: `setMessage(undefined)` would satisfy a check for `setMessage(`.
+    expect(take.match(/setMessage\([^)]*\)/g)).toEqual(["setMessage(failed ?? undefined)"]);
   });
 
   /**
@@ -1474,7 +1484,7 @@ describe("the server's own refusals, where a driver's words are not the bidder's
     // Read out of the declaration, not searched for: `toContain` here was satisfied by anything
     // APPENDED to this sentence, which is how the five sentences below were found unguarded.
     expect(declaredSay(code(COMMIT), "SAFE_CANNOT_SIGN_SAY")).toBe(
-      "A company Safe cannot derive this secret: its signature is assembled from its owners' and is not the same twice, so the same message would not give the same secret twice. This bid takes a random secret instead. This browser holds a copy of it, but that copy dies with the browser — the file you download is the only one that outlives this device, so keep it as your company's own copy.",
+      writtenSay("SAFE_CANNOT_SIGN_SAY"),
     );
   });
 });
@@ -1509,15 +1519,52 @@ const declaredSay = (src: string, name: string): string => {
   return body.slice(open + 1, close);
 };
 
-/** Every sentence this component exports, each of which has its own literal below. */
-const COMMIT_SAYS = [
-  "ALLOWANCE_FIRST_SAY",
-  "CHECKING_WALLET_SAY",
-  "CONNECT_TO_BID_SAY",
-  "NO_PACK_TO_RECORD_SAY",
-  "SAFE_CANNOT_SIGN_SAY",
-  "SAME_FILE_AGAIN_SAY",
+/**
+ * EVERY SENTENCE THIS COMPONENT EXPORTS, PAIRED WITH THE LITERAL IT IS WRITTEN OUT AS.
+ *
+ * Pairs and not two lists. A bare list of names next to literals held elsewhere asserts "the
+ * declared set equals a hand-maintained list of names", which is not the same claim as "every
+ * sentence has a literal somewhere" — the two can drift apart, and a name could be deleted from one
+ * and survive in the other. `test/bidReveal.test.ts` carries pairs for this reason; so does this.
+ *
+ * The literal is written out HERE, exactly once, and each sentence's own test below reads its
+ * declaration off disk and compares it against this row — so a test still fails on its own, by
+ * name, and the thing it compares against is a literal somebody typed out rather than the file
+ * agreeing with itself.
+ */
+const COMMIT_SAYS: ReadonlyArray<readonly [string, string]> = [
+  [
+    "SAFE_CANNOT_SIGN_SAY",
+    "A company Safe cannot derive this secret: its signature is assembled from its owners' and is not the same twice, so the same message would not give the same secret twice. This bid takes a random secret instead. This browser holds a copy of it, but that copy dies with the browser — the file you download is the only one that outlives this device, so keep it as your company's own copy.",
+  ],
+  [
+    "NO_PACK_TO_RECORD_SAY",
+    "This tender has published no document pack, so there is no version for the bid to be recorded against. The commitment on chain is the whole of the bid.",
+  ],
+  [
+    "ALLOWANCE_FIRST_SAY",
+    "This path cannot use a permit signature, so the deposit needs an allowance first: that is two transactions, an approval and then the bid.",
+  ],
+  [
+    "CONNECT_TO_BID_SAY",
+    "Connect the wallet you are bidding from. The seat on this tender and the deposit belong to the address that commits, so what may be bid is decided about that address and not about your sign-in.",
+  ],
+  [
+    "CHECKING_WALLET_SAY",
+    "Checking what your company has recorded about this wallet, and whether it may commit a bid.",
+  ],
+  [
+    "SAME_FILE_AGAIN_SAY",
+    "The same file, byte for byte: this writes out the receipt you downloaded before committing, from the record this browser still holds. It sends no transaction and spends nothing.",
+  ],
 ];
+
+/** The literal one named sentence is written out as, or a failure naming the row that is missing. */
+const writtenSay = (name: string): string => {
+  const row = COMMIT_SAYS.find(([n]) => n === name);
+  expect(row, `no written-out literal for ${name}`).toBeDefined();
+  return (row as readonly [string, string])[1];
+};
 
 describe("the sentences the commit surface writes down and shows", () => {
   /**
@@ -1527,25 +1574,24 @@ describe("the sentences the commit surface writes down and shows", () => {
    * added the same count for the same reason, after five of its own lost theirs.
    */
   it("holds a written-out literal for every sentence this surface exports", () => {
-    const declared = [...read(COMMIT).matchAll(/^export const ([A-Z0-9_]+_SAY) =$/gm)].map(
-      (m) => m[1],
+    // The universe is read with the BRANCH'S ONE roster shape, imported rather than written again
+    // here. The first version of this test wrote its own `([A-Z0-9_]+_SAY) =$`, which is the
+    // one-line-blind form that the commit before this task had just replaced in the reveal test for
+    // exactly that reason: a sentence declared on one line matched nothing and was invisible.
+    expect([...sentencesIn(read(COMMIT))].sort()).toEqual(
+      COMMIT_SAYS.map(([name]) => name).sort(),
     );
-    expect([...declared].sort()).toEqual([...COMMIT_SAYS].sort());
   });
 
   it("says, in its own sentence, that there is no published pack to record the bid against", () => {
     const src = code(COMMIT);
-    expect(declaredSay(src, "NO_PACK_TO_RECORD_SAY")).toBe(
-      "This tender has published no document pack, so there is no version for the bid to be recorded against. The commitment on chain is the whole of the bid.",
-    );
+    expect(declaredSay(src, "NO_PACK_TO_RECORD_SAY")).toBe(writtenSay("NO_PACK_TO_RECORD_SAY"));
     expect(src).toContain("setMessage(NO_PACK_TO_RECORD_SAY)");
   });
 
   it("says, in its own sentence, that a path with no permit needs an allowance first", () => {
     const src = code(COMMIT);
-    expect(declaredSay(src, "ALLOWANCE_FIRST_SAY")).toBe(
-      "This path cannot use a permit signature, so the deposit needs an allowance first: that is two transactions, an approval and then the bid.",
-    );
+    expect(declaredSay(src, "ALLOWANCE_FIRST_SAY")).toBe(writtenSay("ALLOWANCE_FIRST_SAY"));
     // Shown from the same routing the transaction takes, so the notice and the call cannot disagree.
     expect(src).toContain("{ALLOWANCE_FIRST_SAY}");
     expect(src).toContain("!route.permit &&");
@@ -1553,17 +1599,13 @@ describe("the sentences the commit surface writes down and shows", () => {
 
   it("says, in its own sentence, that the bidding wallet and not the sign-in decides", () => {
     const src = code(COMMIT);
-    expect(declaredSay(src, "CONNECT_TO_BID_SAY")).toBe(
-      "Connect the wallet you are bidding from. The seat on this tender and the deposit belong to the address that commits, so what may be bid is decided about that address and not about your sign-in.",
-    );
+    expect(declaredSay(src, "CONNECT_TO_BID_SAY")).toBe(writtenSay("CONNECT_TO_BID_SAY"));
     expect(src).toContain("{CONNECT_TO_BID_SAY}");
   });
 
   it("says, in its own sentence, what it is doing while the wallet is being checked", () => {
     const src = code(COMMIT);
-    expect(declaredSay(src, "CHECKING_WALLET_SAY")).toBe(
-      "Checking what your company has recorded about this wallet, and whether it may commit a bid.",
-    );
+    expect(declaredSay(src, "CHECKING_WALLET_SAY")).toBe(writtenSay("CHECKING_WALLET_SAY"));
     expect(src).toContain("{CHECKING_WALLET_SAY}");
   });
 
@@ -1574,9 +1616,7 @@ describe("the sentences the commit surface writes down and shows", () => {
    */
   it("says, in its own sentence, that the file offered after the commit is the same file", () => {
     const src = code(COMMIT);
-    expect(declaredSay(src, "SAME_FILE_AGAIN_SAY")).toBe(
-      "The same file, byte for byte: this writes out the receipt you downloaded before committing, from the record this browser still holds. It sends no transaction and spends nothing.",
-    );
+    expect(declaredSay(src, "SAME_FILE_AGAIN_SAY")).toBe(writtenSay("SAME_FILE_AGAIN_SAY"));
     expect(src).toContain("{SAME_FILE_AGAIN_SAY}");
   });
 });

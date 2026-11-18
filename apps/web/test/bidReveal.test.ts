@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type SavedBid, computeCommitment, saltFromSignature, saltMessage } from "../lib/bidStore";
 import type { BidEligibility, Reason } from "../lib/v2/bidEligibility";
+import { sentencesIn } from "./sentenceRoster";
 import {
   ALREADY_REVEALED_SAY,
   type CommitmentRead,
@@ -141,21 +142,12 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 const REVEAL = "components/workspace/RevealBid.tsx";
 const PAGE = "app/app/[org]/requests/[id]/bid/page.tsx";
-/**
- * EVERY SENTENCE THE MODULE EXPORTS, read off disk rather than from an import.
- *
- * Two tests ask the module what sentences exist — the claims roster and the written-out literals —
- * and both are only as wide as this pattern. It was `([A-Z_]+_SAY) =$` until a reviewer measured
- * what that cannot see: a ONE-LINE declaration (`export const X_SAY = "…";`) matched nothing, so
- * such a sentence was invisible to the classification check and to the literal-and-reword
- * machinery, and had been since the machinery was written. A sentence no test knows about is the
- * failure both tests exist to prevent, so the pattern lives here once and the test below is the
- * rule rather than the pattern: narrow it back and the two forms stop being equivalent.
- *
- * `\b` instead of ` =` is what admits the one-line form without admitting `X_SAYING`.
- */
-const sentenceRoster = () => /^export const ([A-Z_0-9]+_SAY)\b/gm;
 
+/**
+ * The shape lives in `test/sentenceRoster.ts`, because the commit surface's completeness count
+ * needs the same one and a second copy of it has already drifted narrow once. These two tests are
+ * the rule rather than the pattern, and they are what makes narrowing the shared one red.
+ */
 describe("the roster that tells the sentence tests what exists", () => {
   it("sees a sentence declared on one line as well as one declared over two", () => {
     const fixture = [
@@ -165,7 +157,7 @@ describe("the roster that tells the sentence tests what exists", () => {
       'export const WITH_DIGITS_2_SAY =',
       '  "A name carrying a digit.";',
     ].join("\n");
-    expect([...fixture.matchAll(sentenceRoster())].map((m) => m[1])).toEqual([
+    expect(sentencesIn(fixture)).toEqual([
       "OVER_TWO_SAY",
       "ON_ONE_SAY",
       "WITH_DIGITS_2_SAY",
@@ -174,7 +166,7 @@ describe("the roster that tells the sentence tests what exists", () => {
 
   it("does not mistake a longer name that merely starts the same way", () => {
     const fixture = 'export const NOT_A_SAYING = "Not one of them.";';
-    expect([...fixture.matchAll(sentenceRoster())].map((m) => m[1])).toEqual([]);
+    expect(sentencesIn(fixture)).toEqual([]);
   });
 });
 
@@ -1627,7 +1619,7 @@ describe("the reveal surface's state space", () => {
       ["REVERT_NOT_A_FILE_PROBLEM_SAY", REVERT_NOT_A_FILE_PROBLEM_SAY],
     ];
     const declared = readFileSync(join(process.cwd(), "lib/v2/bidReveal.ts"), "utf8");
-    const exported = [...declared.matchAll(sentenceRoster())].map((m) => m[1]);
+    const exported = sentencesIn(declared);
     expect(NAMED.map(([name]) => name).sort()).toEqual([...exported].sort());
     // And no row is about a sentence that is not one of them, so the list cannot be padded.
     const nameOf = new Map(NAMED.map(([name, say]) => [say, name] as const));
@@ -2464,7 +2456,7 @@ describe("every sentence this surface can show", () => {
     // And the list is the whole list: a sentence added to the module without a literal here is a
     // sentence nothing holds, which is how five of them lost theirs.
     const declared = readFileSync(join(process.cwd(), "lib/v2/bidReveal.ts"), "utf8");
-    const exported = [...declared.matchAll(sentenceRoster())].map((m) => m[1]);
+    const exported = sentencesIn(declared);
     expect(exported.length).toBe(sentences.length);
   });
 });
