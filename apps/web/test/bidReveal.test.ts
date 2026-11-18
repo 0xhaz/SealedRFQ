@@ -649,7 +649,7 @@ describe("what the chain says there is to reveal", () => {
   it("says there is nothing to reveal when the commitment is empty", () => {
     expect(revealTarget(answered({ commitHash: `0x${"00".repeat(32)}` }))).toEqual({
       reveal: false,
-      say: "This tender holds no sealed bid from this address, so there is nothing here to reveal. If the bid was committed from a different wallet, connect that wallet: the commitment belongs to the address that sent it.",
+      say: "This tender holds no sealed bid from this address, so there is nothing here to reveal. A commitment belongs to the address that sent it, so a bid sealed from another wallet can only be opened from that wallet, and which account is connected here is something your own wallet decides.",
     });
   });
 
@@ -1404,6 +1404,19 @@ describe("the reveal surface's state space", () => {
       ["REVEAL_UNCONFIRMED_SAY", REVEAL_UNCONFIRMED_SAY],
       ["EARLIER_ATTEMPT_SAY", EARLIER_ATTEMPT_SAY],
       ["GAS_ALREADY_SPENT_SAY", GAS_ALREADY_SPENT_SAY],
+      ["REVEAL_UNREADABLE_SAY", REVEAL_UNREADABLE_SAY],
+      ["NO_COMMITMENT_SAY", NO_COMMITMENT_SAY],
+      ["ALREADY_REVEALED_SAY", ALREADY_REVEALED_SAY],
+      ["RECORD_REJECTED_SAY", RECORD_REJECTED_SAY],
+      ["DERIVED_REJECTED_SAY", DERIVED_REJECTED_SAY],
+      ["FILE_REJECTED_SAY", FILE_REJECTED_SAY],
+      ["CONNECT_TO_REVEAL_SAY", CONNECT_TO_REVEAL_SAY],
+      ["NO_FILE_CHOSEN_SAY", NO_FILE_CHOSEN_SAY],
+      ["FILE_NOT_JSON_SAY", FILE_NOT_JSON_SAY],
+      ["READING_COMMITMENT_SAY", READING_COMMITMENT_SAY],
+      ["REVEAL_SENT_SAY", REVEAL_SENT_SAY],
+      ["NOTHING_REVEALED_SAY", NOTHING_REVEALED_SAY],
+      ["REVEAL_REVERTED_SAY", REVEAL_REVERTED_SAY],
     ];
     const nameOf = (say: string) =>
       BY_NAME.find(([, text]) => text === say)?.[0] ?? "a sentence this test does not know";
@@ -1422,6 +1435,23 @@ describe("the reveal surface's state space", () => {
       ["REVEAL_UNCONFIRMED_SAY", null, null, ["the-transaction"]],
       ["EARLIER_ATTEMPT_SAY", null, null, ["the-transaction"]],
       ["GAS_ALREADY_SPENT_SAY", null, null, ["the-transaction"]],
+      // AND THE SENTENCES THAT CLAIM NOTHING, AS ROWS THAT SAY SO. Thirteen of them, each a
+      // classification somebody made rather than a sentence nobody had looked at — which is why
+      // they are written out here and not derived: an entry added to the module lands in this diff
+      // as a legible row a human approves, "claims nothing" included.
+      ["REVEAL_UNREADABLE_SAY", null, null, null],
+      ["NO_COMMITMENT_SAY", null, null, null],
+      ["ALREADY_REVEALED_SAY", null, ["send-the-reveal"], null],
+      ["RECORD_REJECTED_SAY", null, null, null],
+      ["DERIVED_REJECTED_SAY", null, null, null],
+      ["FILE_REJECTED_SAY", null, null, null],
+      ["CONNECT_TO_REVEAL_SAY", null, ["send-the-reveal"], null],
+      ["NO_FILE_CHOSEN_SAY", null, null, null],
+      ["FILE_NOT_JSON_SAY", null, null, null],
+      ["READING_COMMITMENT_SAY", null, null, null],
+      ["REVEAL_SENT_SAY", null, null, null],
+      ["NOTHING_REVEALED_SAY", null, null, null],
+      ["REVEAL_REVERTED_SAY", null, null, null],
     ]);
 
     // COMPLETENESS. Every sentence the panel can emit which names a control must carry a claim
@@ -1499,6 +1529,114 @@ describe("the reveal surface's state space", () => {
     // And the phrases themselves are not an empty list either.
     expect(CONTROL_PHRASES.flatMap((c) => c.phrases).length).toBeGreaterThanOrEqual(7);
     expect(DATUM_PHRASES.flatMap((c) => c.phrases).length).toBeGreaterThanOrEqual(4);
+  });
+
+  /**
+   * AND EVERY SENTENCE IS CLASSIFIED, WHICH IS THE DIRECTION NO PHRASE LIST CAN COVER.
+   *
+   * The phrase list sees the wordings somebody thought of, and nothing inside a phrase-list
+   * property can tell you the list is short: review composed a new sentence that named the upload
+   * in words the list did not hold, and the claims property stayed green. Nor can a declaration
+   * that is optional be trusted — "a sentence not listed claims nothing" recorded nothing about
+   * which sentences had been looked at.
+   *
+   * So the question is asked of SENTENCES rather than of phrases, in both directions:
+   *
+   *   1. every sentence the panels emit is a key of `SENTENCE_CLAIMS` — the direction that sees an
+   *      inline string literal or a non-exported constant, which reading the exports cannot;
+   *   2. every exported `*_SAY` has an entry, so a new sentence fails this test until its author
+   *      classifies it, whatever words it uses and whichever branch pushes it;
+   *   3. and the two sentences that are not panel sentences at all are WRITTEN OUT here, with the
+   *      assertion that nothing in that bucket is ever emitted — otherwise the bucket would be the
+   *      cheapest way to silence a panel sentence.
+   *
+   * The residual, stated rather than left to be found: an entry that declares nothing when the
+   * sentence does name a control. No test can stop that. What narrows it is that the entry is
+   * visible in the diff as a row (the written-out table above), that the honest entry is what the
+   * column headers ask for, and that an honest control claim is then checked in all 345,600 states
+   * — which is how `NO_COMMITMENT_SAY`'s "connect that wallet", in states with no connect control,
+   * was finally caught after five rounds of a phrase list that could not see it.
+   */
+  it("classifies every sentence it can show, and parks none of them outside the panel", () => {
+    // Every exported sentence by name, and the universe read off disk rather than from this list,
+    // so a sentence added to the module is red here before anybody chooses what it claims.
+    const NAMED: ReadonlyArray<readonly [string, string]> = [
+      ["REVEAL_UNREADABLE_SAY", REVEAL_UNREADABLE_SAY],
+      ["NO_COMMITMENT_SAY", NO_COMMITMENT_SAY],
+      ["ALREADY_REVEALED_SAY", ALREADY_REVEALED_SAY],
+      ["RECORD_REJECTED_SAY", RECORD_REJECTED_SAY],
+      ["DERIVED_REJECTED_SAY", DERIVED_REJECTED_SAY],
+      ["FILE_REJECTED_SAY", FILE_REJECTED_SAY],
+      ["DERIVER_NOT_CONNECTED_SAY", DERIVER_NOT_CONNECTED_SAY],
+      ["CONNECT_TO_REVEAL_SAY", CONNECT_TO_REVEAL_SAY],
+      ["NOT_THE_BIDDER_SAY", NOT_THE_BIDDER_SAY],
+      ["FILE_NAMES_SUBJECT_SAY", FILE_NAMES_SUBJECT_SAY],
+      ["DROP_FILE_SAY", DROP_FILE_SAY],
+      ["NO_FILE_CHOSEN_SAY", NO_FILE_CHOSEN_SAY],
+      ["FILE_NOT_JSON_SAY", FILE_NOT_JSON_SAY],
+      ["CONNECT_TO_LOOK_SAY", CONNECT_TO_LOOK_SAY],
+      ["READING_COMMITMENT_SAY", READING_COMMITMENT_SAY],
+      ["WRONG_CHAIN_SAY", WRONG_CHAIN_SAY],
+      ["SIGN_AGAIN_SAY", SIGN_AGAIN_SAY],
+      ["REVEAL_SENT_SAY", REVEAL_SENT_SAY],
+      ["REVEAL_UNCONFIRMED_SAY", REVEAL_UNCONFIRMED_SAY],
+      ["EARLIER_ATTEMPT_SAY", EARLIER_ATTEMPT_SAY],
+      ["REVEAL_SURFACE_SAY", REVEAL_SURFACE_SAY],
+      ["READY_SAY", READY_SAY],
+      ["ASK_FOR_THE_FILE_SAY", ASK_FOR_THE_FILE_SAY],
+      ["NOTHING_REVEALED_SAY", NOTHING_REVEALED_SAY],
+      ["GAS_ALREADY_SPENT_SAY", GAS_ALREADY_SPENT_SAY],
+      ["REVEAL_REVERTED_SAY", REVEAL_REVERTED_SAY],
+      ["REVERT_NOT_A_FILE_PROBLEM_SAY", REVERT_NOT_A_FILE_PROBLEM_SAY],
+    ];
+    const declared = readFileSync(join(process.cwd(), "lib/v2/bidReveal.ts"), "utf8");
+    const exported = [...declared.matchAll(/^export const ([A-Z_]+_SAY) =$/gm)].map((m) => m[1]);
+    expect(NAMED.map(([name]) => name).sort()).toEqual([...exported].sort());
+    // And no row is about a sentence that is not one of them, so the list cannot be padded.
+    const nameOf = new Map(NAMED.map(([name, say]) => [say, name] as const));
+    expect(
+      SENTENCE_CLAIMS.map((c) => nameOf.get(c.say) ?? `UNKNOWN: ${c.say.slice(0, 40)}`).filter((n) =>
+        n.startsWith("UNKNOWN"),
+      ),
+    ).toEqual([]);
+
+    /**
+     * THE TWO THAT ARE NOT PANEL SENTENCES, written out: the label under the "Remove the uploaded
+     * file" button, and the header this surface opens with. Neither is chosen by a state, so
+     * neither can claim anything about one — and that is asserted below rather than asserted here.
+     */
+    const NOT_PANEL_SENTENCES = ["DROP_FILE_SAY", "REVEAL_SURFACE_SAY"];
+
+    const emitted = new Set<string>();
+    for (const panel of panels) {
+      for (const saying of (panel as RevealPanel).says) emitted.add(saying.say);
+    }
+    const classified = new Set(SENTENCE_CLAIMS.map((c) => c.say));
+
+    // 1. EVERY EXPORTED SENTENCE IS CLASSIFIED, or is written out above as not being a panel
+    //    sentence. A "claims nothing" entry is a classification; no entry at all is not.
+    expect(NAMED.filter(([, say]) => !classified.has(say)).map(([name]) => name)).toEqual(
+      NOT_PANEL_SENTENCES,
+    );
+
+    // 2. AND THE BUCKET CANNOT PARK A PANEL SENTENCE. If one of those two ever reaches a state's
+    //    `says`, it is a panel sentence and needs an entry like everything else.
+    expect(
+      NAMED.filter(([name, say]) => NOT_PANEL_SENTENCES.includes(name) && emitted.has(say)).map(
+        ([name]) => name,
+      ),
+    ).toEqual([]);
+
+    // 3. AND EVERYTHING THAT REACHES A SCREEN IS CLASSIFIED, which is the direction that sees a
+    //    sentence pushed into `says` as an inline literal. The wallet's own words are the one
+    //    exception, because they are the wallet's and not this module's: `describeTxError` writes
+    //    them, no state chooses them, and nothing can declare what they claim.
+    const fromTheWallet = [WALLET_SAID];
+    expect(
+      [...emitted]
+        .filter((say) => !classified.has(say) && !fromTheWallet.includes(say))
+        .map((say) => `unclassified: "${say.slice(0, 48)}…"`),
+    ).toEqual([]);
   });
 
   /**
@@ -2256,7 +2394,7 @@ describe("every sentence this surface can show", () => {
   it("writes out every sentence this surface can show", () => {
     const sentences: ReadonlyArray<readonly [string, string]> = [
     [REVEAL_UNREADABLE_SAY, "The commitment this tender holds for your bid could not be read from the chain just now, so no reveal is offered. The commitment is the only thing that can tell you whether a secret is the right one, and a reveal sent without it would be a transaction nobody could check. Try again in a moment."],
-    [NO_COMMITMENT_SAY, "This tender holds no sealed bid from this address, so there is nothing here to reveal. If the bid was committed from a different wallet, connect that wallet: the commitment belongs to the address that sent it."],
+    [NO_COMMITMENT_SAY, "This tender holds no sealed bid from this address, so there is nothing here to reveal. A commitment belongs to the address that sent it, so a bid sealed from another wallet can only be opened from that wallet, and which account is connected here is something your own wallet decides."],
     [ALREADY_REVEALED_SAY, "This bid has already been revealed, and the registry has its price and delivery time. Nothing further is needed and nothing is offered: a second reveal would only revert, and the deposit is settled with the award rather than with the reveal."],
     [RECORD_REJECTED_SAY, "This browser's own record of the bid does not open the commitment the chain holds: its recomputed commitment is a different hash. The record is not used, because a reveal computed from it would revert and could not be sent again."],
     [DERIVED_REJECTED_SAY, "The secret re-derived from that signature does not open the commitment the chain holds. Signing the same message is only repeatable while the wallet signs the same way, which is not something the standard guarantees, so the signature is not used."],

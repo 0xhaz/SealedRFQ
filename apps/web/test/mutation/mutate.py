@@ -2502,6 +2502,72 @@ def _():
     )
 
 
+# ------------------------- the adjudication: the detector, inverted onto the sentences themselves
+# A phrase list sees the wordings somebody thought of, and nothing inside it can say it is short.
+# The question is asked of sentences instead, in both directions and with a written-out bucket for
+# the two that are not panel sentences — so a sentence cannot reach a screen unclassified, and an
+# exported sentence cannot stay unlooked-at.
+@mutation(
+    "D1: an emitted sentence loses its entry, so it reaches a screen unclassified",
+    "classifies every sentence it can show, and parks none of them outside the panel",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  { say: NOTHING_REVEALED_SAY },\n",
+        "",
+    )
+
+
+@mutation(
+    "D1b: a sentence the enumeration cannot reach loses its entry, so nobody classified it",
+    "classifies every sentence it can show, and parks none of them outside the panel",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "  { say: DERIVED_REJECTED_SAY },\n",
+        "",
+    )
+
+
+@mutation(
+    "D1c: a sentence is exported with no entry anywhere, which is how five of them arrived",
+    "classifies every sentence it can show, and parks none of them outside the panel",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        "export const NOTHING_REVEALED_SAY =\n",
+        'export const UNCLASSIFIED_SAY =\n  "A sentence added to this module that nobody has classified, anywhere, in either table.";\n'
+        "export const NOTHING_REVEALED_SAY =\n",
+    )
+
+
+@mutation(
+    "D2: an inline string literal is pushed into the sentences, which no exported list can see",
+    "classifies every sentence it can show, and parks none of them outside the panel",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '  says.push({ tone: "note", say: ASK_FOR_THE_FILE_SAY });\n',
+        '  says.push({ tone: "note", say: "Upload the reveal file, in wording nobody classified." });\n',
+    )
+
+
+@mutation(
+    "D3: a sentence parked as not-a-panel-sentence is emitted by a panel state after all",
+    "classifies every sentence it can show, and parks none of them outside the panel",
+)
+def _():
+    replace(
+        "lib/v2/bidReveal.ts",
+        '    says.push({ tone: "note", say: READING_COMMITMENT_SAY });\n',
+        '    says.push({ tone: "note", say: REVEAL_SURFACE_SAY });\n',
+    )
+
+
 @mutation(
     "F5-4: the branch that replaces the sentences stops offering the file escape",
     "keeps an uploaded file removable from every state that could be about the wrong bid",

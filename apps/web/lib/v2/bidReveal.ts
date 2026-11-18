@@ -96,7 +96,7 @@ const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 export const REVEAL_UNREADABLE_SAY =
   "The commitment this tender holds for your bid could not be read from the chain just now, so no reveal is offered. The commitment is the only thing that can tell you whether a secret is the right one, and a reveal sent without it would be a transaction nobody could check. Try again in a moment.";
 export const NO_COMMITMENT_SAY =
-  "This tender holds no sealed bid from this address, so there is nothing here to reveal. If the bid was committed from a different wallet, connect that wallet: the commitment belongs to the address that sent it.";
+  "This tender holds no sealed bid from this address, so there is nothing here to reveal. A commitment belongs to the address that sent it, so a bid sealed from another wallet can only be opened from that wallet, and which account is connected here is something your own wallet decides.";
 export const ALREADY_REVEALED_SAY =
   "This bid has already been revealed, and the registry has its price and delivery time. Nothing further is needed and nothing is offered: a second reveal would only revert, and the deposit is settled with the award rather than with the reveal.";
 
@@ -1130,6 +1130,18 @@ export type RevealFacts = {
  * test also asserts that `attemptSayings` — which cannot see the offers — emits only unlisted
  * sentences. The control-naming ones are emitted by `revealPanel`, beside the decision they name.
  *
+ * AND EVERY SENTENCE IS IN HERE, INCLUDING THE ONES THAT CLAIM NOTHING, which is the half that made
+ * the whole table detectable. "A sentence not listed claims nothing" was true of the table and
+ * invisible to the suite: nothing recorded which sentences had been looked at, so a sentence that
+ * named a control in wording nobody had listed was silent, and a phrase list can never tell you it
+ * is short. The test asserts this table's keys against the exported `*_SAY` constants it reads off
+ * disk, with an explicit written-out bucket for the two sentences that are not panel sentences at
+ * all (a button's label and the surface's header) which it also asserts is disjoint from everything
+ * the panels emit — and, from the other end, that every sentence the panels DO emit is a key here,
+ * which is the direction that can see an inline string literal. A new sentence is therefore a
+ * failing test until its author classifies it, whatever words it uses; an entry declaring nothing
+ * is a classification somebody made, and it lands in the diff as a row to approve.
+ *
  * Three sentences were reworded rather than listed, for the reason that choice is available at all:
  * they are emitted in states that cannot offer what they named. The rejected-candidate sentences
  * appear even when a later candidate matched and the upload is gone; `REVEAL_UNCONFIRMED_SAY` and
@@ -1166,6 +1178,26 @@ export const SENTENCE_CLAIMS: ReadonlyArray<{
   { say: REVEAL_UNCONFIRMED_SAY, shows: ["the-transaction"] },
   { say: EARLIER_ATTEMPT_SAY, shows: ["the-transaction"] },
   { say: GAS_ALREADY_SPENT_SAY, shows: ["the-transaction"] },
+  // AND THE REST OF THE SENTENCES, CLASSIFIED — which for most of them is "claims nothing".
+  //
+  // Two of them do claim something and had nobody watching: both explain why no second reveal is
+  // offered, and both are emitted only where it is not. The others instruct nothing and point at no
+  // row, and saying so here is what makes them looked-at rather than unlisted. The ones that reach
+  // the panel through `attempt.say` could not hold a claim about a control in any case — the
+  // function that emits them cannot see the offers, which is its own assertion.
+  { say: REVEAL_UNREADABLE_SAY },
+  { say: NO_COMMITMENT_SAY },
+  { say: ALREADY_REVEALED_SAY, denies: ["send-the-reveal"] },
+  { say: RECORD_REJECTED_SAY },
+  { say: DERIVED_REJECTED_SAY },
+  { say: FILE_REJECTED_SAY },
+  { say: CONNECT_TO_REVEAL_SAY, denies: ["send-the-reveal"] },
+  { say: NO_FILE_CHOSEN_SAY },
+  { say: FILE_NOT_JSON_SAY },
+  { say: READING_COMMITMENT_SAY },
+  { say: REVEAL_SENT_SAY },
+  { say: NOTHING_REVEALED_SAY },
+  { say: REVEAL_REVERTED_SAY },
 ];
 
 /**
@@ -1198,8 +1230,16 @@ export const CONTROL_PHRASES: ReadonlyArray<{ control: RevealControl; phrases: R
     { control: "remove-the-file", phrases: ["remove it"] },
     // THE IMPERATIVE AND NOT A LABEL. "Connect a wallet" is this control's own wording and saw only
     // itself; three sentences in the tree told a bidder to connect an address in states with no
-    // connect control, and the list could not see any of them. The capital is the whole phrase:
-    // every sentence that describes the wallet rather than instructing the bidder says "connected".
+    // connect control, and the list could not see any of them. The capital was justified here as
+    // "every sentence that describes the wallet says 'connected', and only an instruction says
+    // 'Connect '" — and that second half was WRONG. `NO_COMMITMENT_SAY` ended "connect that wallet",
+    // lowercase, in states reached only with a wallet already connected and this control absent, and
+    // the list never saw it: a sixth instance of the class, found by declaring the sentence honestly
+    // rather than by a phrase. That sentence states the fact now. The phrase stays capitalised,
+    // because the lowercase word appears in sentences that only describe the connection — and the
+    // detector that actually covers this is `SENTENCE_CLAIMS` being complete over the exported
+    // sentences, which is a question asked of every sentence rather than a search for the wordings
+    // somebody thought to list.
     { control: "connect-a-wallet", phrases: ["Connect "] },
     { control: "switch-the-chain", phrases: ["Switch it before"] },
     { control: "sign-the-secret-again", phrases: ["by signing the same message"] },
