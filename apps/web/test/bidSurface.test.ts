@@ -52,7 +52,7 @@ import {
   WARN_SAFE_SECRET,
 } from "../lib/v2/bidEligibility";
 import { buildSavedBid } from "../lib/v2/bidSecret";
-import { sentencesIn } from "./sentenceRoster";
+import { declaredSay, sentencesIn } from "./sentenceRoster";
 
 /**
  * The bid surface: the order a commitment is reached in, and the three source files that offer it.
@@ -1440,6 +1440,93 @@ describe("the commit surface keeps the order it cannot afford to lose", () => {
   });
 });
 
+/**
+ * F-1. "NOTHING WAS COMMITTED." OVER A COMMITMENT THAT MAY BE LIVE.
+ *
+ * `setSent` is called BEFORE the receipt is waited for, precisely because a commitment may exist
+ * from that moment on. The receipt read failing then landed in the same catch as a transaction that
+ * reverted, so the panel asserted that nothing was committed while the component was holding the
+ * hash — and the only live controls were the seal buttons, which replace this browser's copy of the
+ * secret for what may be a live commitment. A bidder who read that sentence and stopped forfeited
+ * the deposit at the reveal deadline.
+ *
+ * There was no test here to see it: `test/bidSurface.test.ts` asserted the discard control and the
+ * `setSent` ordering, and nothing asserted the sentence.
+ */
+describe("the transaction this page lost track of", () => {
+  it("never says nothing was committed while it is holding a transaction hash", () => {
+    const src = code(COMMIT);
+    // The denial is gated on there being NO hash, which is the only state it is true of.
+    expect(src).toContain('{stage === "failed" && sent === undefined && (');
+    expect(src).toContain("<b>Nothing was committed.</b>");
+    const denial = src.slice(
+      src.indexOf('{stage === "failed" && sent === undefined && ('),
+      src.indexOf("<b>Nothing was committed.</b>"),
+    );
+    // Nothing between the guard and the sentence re-opens it for a state that has a hash.
+    expect(denial).not.toContain("sent !== undefined");
+  });
+
+  it("holds a receipt it could not read apart from a transaction that reverted", () => {
+    const src = code(COMMIT);
+    const send = sendBody(src);
+    // The receipt read is its own try, so its failure is its own state and not the catch that
+    // reports a transaction failing. Both halves: the state it reaches, and the fact that the only
+    // thing the outer catch can still see after a hash exists is an UNSUCCESSFUL receipt.
+    expect(send).toContain('setStage("unconfirmed");');
+    expect(send.indexOf("setSent(txHash);")).toBeLessThan(send.indexOf('setStage("unconfirmed");'));
+    expect(send.indexOf('setStage("unconfirmed");')).toBeLessThan(
+      send.indexOf('throw new Error("the transaction reverted")'),
+    );
+    // And the two states say different things, neither claiming the other's outcome.
+    expect(src).toContain("{COMMIT_UNCONFIRMED_SAY}");
+    expect(src).toContain("{COMMIT_REVERTED_SAY}");
+  });
+
+  it("offers the chain and the file, and not the seal, to a bidder whose fate is unknown", () => {
+    const src = code(COMMIT);
+    const panel = src.slice(
+      src.indexOf('if (stage === "unconfirmed") {'),
+      src.indexOf("return (\n    <div className=\"grid\">"),
+    );
+    // The hash is RENDERED, which is the fact the old state held and never showed.
+    expect(panel).toContain('<span className="mono-sm">{sent}</span>');
+    // The question, and the file. `recheck` ends in `record`, which is the retry the old state had
+    // no path to at all.
+    expect(panel).toContain("void recheck(sent)");
+    expect(panel).toContain("{RECHECK_SENDS_NOTHING_SAY}");
+    expect(panel).toContain("{fileAgain()}");
+    // And NOT the seal, which is the control that could cost the deposit here.
+    expect(panel).not.toContain('seal("random")');
+    expect(panel).not.toContain('seal("signature")');
+    // It is an early return, so the main render's seal buttons are not reachable in this state.
+    expect(src.indexOf('if (stage === "unconfirmed") {')).toBeLessThan(
+      src.indexOf('seal("random")'),
+    );
+  });
+
+  it("reaches the recording through the answer and not beside the question", () => {
+    const src = code(COMMIT);
+    const recheck = src.slice(
+      src.indexOf("async function recheck(txHash: Hex)"),
+      src.indexOf("async function allow()"),
+    );
+    // On success it goes on to the recording the lost path never reached.
+    expect(recheck).toContain("setCommitted({ txHash });");
+    expect(recheck).toContain("await record(txHash);");
+    expect(recheck.indexOf("setCommitted({ txHash });")).toBeLessThan(
+      recheck.indexOf("await record(txHash);"),
+    );
+    // `bid_bindings` has no path to withdraw a row, so no binding is written for a transaction
+    // nobody has established the fate of: the panel offers no bare record at all.
+    const panel = src.slice(
+      src.indexOf('if (stage === "unconfirmed") {'),
+      src.indexOf("return (\n    <div className=\"grid\">"),
+    );
+    expect(panel).not.toContain("void record(");
+  });
+});
+
 describe("the server's own refusals, where a driver's words are not the bidder's", () => {
   /**
    * F4. `asBidBindingError` deliberately rethrows what it does not recognise — a dropped
@@ -1504,21 +1591,9 @@ describe("the server's own refusals, where a driver's words are not the bidder's
  *
  * AND READ OUT OF THE DECLARATION RATHER THAN SEARCHED FOR IN THE FILE. `toContain` on the sentence
  * is satisfied by an APPENDED clause, because the original stays a substring of the longer one —
- * five rewording mutations landed against exactly that and came back green. `declaredSay` parses
- * the literal out and compares it whole, which is what the suites that can import their constants
- * get from `toBe` for free. It handles no escaped quote, because none of these sentences has one;
- * a sentence that needs one needs this reader extended rather than an assertion that cannot see it.
+ * five rewording mutations landed against exactly that and came back green. `declaredSay` is the
+ * branch's one reader for that, in `test/sentenceRoster.ts` beside the roster shape.
  */
-const declaredSay = (src: string, name: string): string => {
-  const at = src.indexOf(`export const ${name} =`);
-  expect(at).toBeGreaterThan(-1);
-  const body = src.slice(at);
-  const open = body.indexOf('"');
-  const close = body.indexOf('";', open);
-  expect(close).toBeGreaterThan(open);
-  return body.slice(open + 1, close);
-};
-
 /**
  * EVERY SENTENCE THIS COMPONENT EXPORTS, PAIRED WITH THE LITERAL IT IS WRITTEN OUT AS.
  *
@@ -1557,6 +1632,22 @@ const COMMIT_SAYS: ReadonlyArray<readonly [string, string]> = [
     "SAME_FILE_AGAIN_SAY",
     "The same file, byte for byte: this writes out the receipt you downloaded before committing, from the record this browser still holds. It sends no transaction and spends nothing.",
   ],
+  [
+    "COMMIT_UNCONFIRMED_SAY",
+    "Your wallet submitted this transaction and returned its hash, so that transaction exists — what failed is this page reading its receipt. Until the chain is asked again this page cannot say what became of it. If it landed, the deposit has been taken and the commitment is live, and a sealed bid that is never revealed forfeits that deposit to the buyer. If it did not, nothing has been committed and nothing has been spent. Either way this browser's copy of the secret and the file you downloaded are what can reveal the bid, and sealing this bid again would replace that copy.",
+  ],
+  [
+    "COMMIT_REVERTED_SAY",
+    "The transaction was mined and reverted, so nothing was committed: the registry holds no commitment from this bid and the deposit was not taken. The gas it cost is spent. Your seal is unchanged and the secret this browser holds is still the secret for it.",
+  ],
+  [
+    "RECHECK_SENDS_NOTHING_SAY",
+    "Reading the chain again sends no transaction and spends nothing: it asks the registry what became of the hash above. If it landed, this also writes down which document version you priced and which terms you accepted.",
+  ],
+  [
+    "RECORD_SENDS_NOTHING_SAY",
+    "This sends no transaction and spends nothing: it only writes down what the bid answered.",
+  ],
 ];
 
 /** The literal one named sentence is written out as, or a failure naming the row that is missing. */
@@ -1578,9 +1669,18 @@ describe("the sentences the commit surface writes down and shows", () => {
     // here. The first version of this test wrote its own `([A-Z0-9_]+_SAY) =$`, which is the
     // one-line-blind form that the commit before this task had just replaced in the reveal test for
     // exactly that reason: a sentence declared on one line matched nothing and was invisible.
+    const src = code(COMMIT);
     expect([...sentencesIn(read(COMMIT))].sort()).toEqual(
       COMMIT_SAYS.map(([name]) => name).sort(),
     );
+    // AND THE COMPARISON IS LOOP-DRIVEN, which is what makes the test's own title true. Matching the
+    // declared NAMES against a hand-maintained list says nothing about any literal: a seventh
+    // sentence could be added here with a row and a wrong literal and this stayed green, because the
+    // only comparisons lived in the six hand-written tests below. `test/bidReveal.test.ts` escapes
+    // that by looping, so this loops.
+    for (const [name, written] of COMMIT_SAYS) {
+      expect(declaredSay(src, name), name).toBe(written);
+    }
   });
 
   it("says, in its own sentence, that there is no published pack to record the bid against", () => {
