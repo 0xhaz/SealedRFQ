@@ -13,10 +13,14 @@
  *   arrangement this project recommends.
  *
  * NOT DECIDED HERE, because they belong to the bid surface and not to a verdict on the supplier:
- * accepting the terms (recorded by Task 2a, gated on the page in Task 5), deposit and permit
- * readiness (Task 5, at commit), and the commit-time gate that the secret's file has been
- * downloaded (file made in Task 4, gate in Task 5). A `can: true` here is not "nothing can stop
- * this bid".
+ * accepting the terms (recorded in `bid_bindings` beside the manifest root, and gated at commit),
+ * deposit and permit readiness (settled at commit, which is where `commitBidWithPermit` is chosen
+ * over `commitBid`), and the gate that the secret's file has actually been downloaded before the
+ * transaction is offered (`downloadBid` in `lib/bidStore.ts`). A `can: true` here is not "nothing
+ * can stop this bid".
+ *
+ * Deliberately named by the thing rather than by a plan task number: the plan that produced this
+ * file is scratch and will be deleted, and a comment pointing at "Task 5" would then point nowhere.
  *
  * ORDER: owner, participant, phase, then the gates a supplier can act on (qualification, seat,
  * wallet, pack, proposal), and last the one only an administrator can lift (signing authority). The
