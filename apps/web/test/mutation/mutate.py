@@ -69,10 +69,11 @@ FILES = [
     "test/bidEligibility.test.ts",
     "test/bidReceipt.test.ts",
     "test/bidReveal.test.ts",
+    "test/bidSentences.test.ts",
     "test/sentenceRoster.ts",
 ]
 
-# Four files, one vitest run. `--root` from the repository root is what produces false failures
+# Five files, one vitest run. `--root` from the repository root is what produces false failures
 # here, not naming several suites in one invocation.
 SUITE = [
     "npx",
@@ -81,6 +82,7 @@ SUITE = [
     "test/bidSurface.test.ts",
     "test/bidEligibility.test.ts",
     "test/bidReceipt.test.ts",
+    "test/bidSentences.test.ts",
     "test/bidReveal.test.ts",
 ]
 
@@ -593,19 +595,33 @@ def _():
     "records what the bid answered outside the catch that reports nothing was committed",
 )
 def _():
+    # THE REMOVAL FIRST, AND SCOPED TO `send()`'S OWN TEXT. Two things made the old form wrong.
+    # Its anchor was positional — `await record(txHash);` followed by `/** An allowance for the
+    # deposit` — and the branch fix inserted `recheck()` between the two, which also ends in
+    # `await record(txHash);`. The anchor then matched RECHECK'S call, exactly once, so the count
+    # check saw nothing wrong and the mutation silently removed the wrong recording: F3 came back
+    # green while a test for an unrelated rule went red. And the insertion below has to come
+    # SECOND, because `str.count` counts substrings: the six-space line it adds contains the
+    # four-space one, so counting after it would see two calls where there is one.
+    body = read("components/workspace/CommitBid.tsx")
+    i = body.index("  async function send() {")
+    j = body.index("  async function recheck(", i)
+    send = body[i:j]
+    if send.count("\n    await record(txHash);\n") != 1:
+        print("  !! send() does not contain exactly one `await record(txHash);`")
+        sys.exit(2)
+    replace(
+        "components/workspace/CommitBid.tsx",
+        send,
+        send.replace("\n    await record(txHash);\n", "\n"),
+    )
     replace(
         "components/workspace/CommitBid.tsx",
         "      setCommitted({ txHash });\n    } catch (e) {",
         "      setCommitted({ txHash });\n      await record(txHash);\n    } catch (e) {",
     )
-    replace(
-        "components/workspace/CommitBid.tsx",
-        "    await record(txHash);\n  }\n\n  /** An allowance for the deposit",
-        "  }\n\n  /** An allowance for the deposit",
-    )
 
 
-# ---------------------------------------------------------------- F4: whose words reach the bidder
 @mutation(
     "F4: raw driver text goes back on the bidder's screen",
     "shows the layer's own sentence unless the database said something it meant for a reader",
@@ -978,8 +994,10 @@ def _():
     body = io.open(
         os.path.join(WEB, "components/workspace/CommitBid.tsx"), encoding="utf8"
     ).read()
+    # Repointed by the branch fix: the receipt read is now its own try, so the line that used to
+    # end this block is gone. The block deleted is the same one — the pre-receipt `setSent`.
     i = body.index("      // Before the wait, because from here on a commitment exists")
-    j = body.index("      const receipt = await waitForTransactionReceipt(", i)
+    j = body.index("      // THE RECEIPT READ IS ITS OWN TRY", i)
     replace("components/workspace/CommitBid.tsx", body[i:j], "")
 
 
@@ -2756,12 +2774,16 @@ def _():
     )
 
 
+# Three and not two since the branch fix: the panel for a transaction whose fate is unknown offers
+# the file as well, which is half of what keeps the seal from being its only live control. The
+# harness refused loudly on the stale count rather than mutating one of three and reading a green
+# suite, which is the behaviour this count exists for.
 @mutation(
     "R15: the file is never offered again after the commit",
     "downloads the receipt at the gate, and offers the same bytes again after the commit",
 )
 def _():
-    replace("components/workspace/CommitBid.tsx", "        {fileAgain()}\n", "", count=2)
+    replace("components/workspace/CommitBid.tsx", "        {fileAgain()}\n", "", count=3)
 
 
 # ------------------- the four sentences the commit surface exported with no test, and the new one
@@ -2875,6 +2897,156 @@ def _():
         "export const sentenceRoster = () => /^export const ([A-Z_0-9]+_SAY)\\b/gm;",
         "export const sentenceRoster = () => /^export const ([A-Z_0-9]+_SAY) =$/gm;",
     )
+
+
+# ========================================== the whole-branch review's four required fixes
+# F-1 is the blocking one: "Nothing was committed." was asserted over a hash this component was
+# holding, with the seal buttons the only live controls — and sealing again replaces this browser's
+# copy of a live commitment's secret. F-2 is eighteen bidder-facing sentences whose reword came back
+# green because nothing anywhere wrote them out. F-3 is a completeness test that compared names and
+# not literals. F-4 was prose, and has no mutation because deleting a false claim is not a decision.
+
+
+@mutation(
+    "B1: the denial is said again over a transaction this page is holding the hash of",
+    "never says nothing was committed while it is holding a transaction hash",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        '{stage === "failed" && sent === undefined && (',
+        '{stage === "failed" && (',
+    )
+
+
+@mutation(
+    "B2: a receipt that could not be read falls back into the catch that reports a failure",
+    "holds a receipt it could not read apart from a transaction that reverted",
+)
+def _():
+    # The nested try goes, so an RPC timeout is reported as a transaction that did not happen —
+    # which is the state F-1 was about.
+    body = read("components/workspace/CommitBid.tsx")
+    i = body.index("      // THE RECEIPT READ IS ITS OWN TRY")
+    j = body.index('      if (receipt.status !== "success")', i)
+    replace(
+        "components/workspace/CommitBid.tsx",
+        body[i:j],
+        "      const receipt = await waitForTransactionReceipt(config, {\n"
+        "        hash: txHash,\n"
+        "        chainId: chainId as never,\n"
+        "      });\n",
+    )
+
+
+@mutation(
+    "B3: the unknown-fate panel falls through to the main render, where the seal is the live control",
+    "offers the chain and the file, and not the seal, to a bidder whose fate is unknown",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        '  if (stage === "unconfirmed") {\n',
+        "  if (false) {\n",
+    )
+
+
+@mutation(
+    "B4: the hash is held and never shown, which is the fact the old state wasted",
+    "offers the chain and the file, and not the seal, to a bidder whose fate is unknown",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        '          <span className="mono-sm">{sent}</span>\n          {message && (\n',
+        "          {message && (\n",
+    )
+
+
+@mutation(
+    "B5: the re-check never reaches the recording",
+    "reaches the recording through the answer and not beside the question",
+)
+def _():
+    body = read("components/workspace/CommitBid.tsx")
+    i = body.index("  async function recheck(txHash: Hex) {")
+    j = body.index("  /** An allowance for the deposit", i)
+    replace("components/workspace/CommitBid.tsx", body[i:j], body[i:j].replace("    await record(txHash);\n", "", 1))
+
+
+@mutation(
+    "B6: a binding is offered for a transaction nobody has established the fate of",
+    "reaches the recording through the answer and not beside the question",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        '          <span className="under-button">{RECHECK_SENDS_NOTHING_SAY}</span>\n',
+        '          <span className="under-button">{RECHECK_SENDS_NOTHING_SAY}</span>\n'
+        '          <button className="btn" type="button" onClick={() => void record(sent as Hex)}>\n'
+        "            Record it now\n"
+        "          </button>\n",
+    )
+
+
+# F-3: the completeness test's own title, made true. A seventh sentence with a row and a literal
+# nobody compared stayed green, because the only comparisons were six hand-written tests.
+@mutation(
+    "B7: a seventh sentence is declared with a row whose literal nothing compares",
+    "holds a written-out literal for every sentence this surface exports",
+)
+def _():
+    replace(
+        "components/workspace/CommitBid.tsx",
+        "export const SAME_FILE_AGAIN_SAY =\n",
+        'export const UNCOMPARED_SAY =\n  "What this component declares.";\n'
+        "export const SAME_FILE_AGAIN_SAY =\n",
+    )
+    replace(
+        "test/bidSurface.test.ts",
+        '  [\n    "SAME_FILE_AGAIN_SAY",\n',
+        '  ["UNCOMPARED_SAY", "A literal nobody compared against the declaration."],\n'
+        '  [\n    "SAME_FILE_AGAIN_SAY",\n',
+    )
+
+
+# ------------------------------------------------------ F-2: the eighteen, and the three files
+# Every one of these came back GREEN before this round: all three files were already in FILES, so
+# the harness had been rewording them and reading a green suite. Lie #1, eighteen times.
+BRANCH_SAYS = [
+    ("lib/v2/bidTender.ts", "NO_CHAIN_TENDER_SAY"),
+    ("lib/v2/bidTender.ts", "OTHER_CHAIN_SAY"),
+    ("lib/v2/bidTender.ts", "TENDER_UNREADABLE_SAY"),
+    ("lib/v2/bidTender.ts", "QUALIFICATION_UNREADABLE_SAY"),
+    ("app/app/[org]/requests/[id]/bid/actions.ts", "BINDING_SIGNED_OUT_SAY"),
+    ("app/app/[org]/requests/[id]/bid/actions.ts", "BINDING_NO_ORGANISATION_SAY"),
+    ("app/app/[org]/requests/[id]/bid/actions.ts", "BINDING_SESSION_UNREADABLE_SAY"),
+    ("app/app/[org]/requests/[id]/bid/actions.ts", "BINDING_BAD_REQUEST_ID_SAY"),
+    ("app/app/[org]/requests/[id]/bid/actions.ts", "BINDING_NO_TENDER_SAY"),
+    ("app/app/[org]/requests/[id]/bid/actions.ts", "BINDING_NO_PACK_SAY"),
+    ("app/app/[org]/requests/[id]/bid/actions.ts", "BINDING_NOT_STORED_SAY"),
+    ("app/app/[org]/requests/[id]/bid/actions.ts", "FACTS_SIGNED_OUT_SAY"),
+    ("app/app/[org]/requests/[id]/bid/actions.ts", "FACTS_NO_ORGANISATION_SAY"),
+    ("app/app/[org]/requests/[id]/bid/actions.ts", "FACTS_SESSION_UNREADABLE_SAY"),
+    ("app/app/[org]/requests/[id]/bid/actions.ts", "FACTS_BAD_REQUEST_ID_SAY"),
+    ("app/app/[org]/requests/[id]/bid/actions.ts", "FACTS_BAD_ADDRESS_SAY"),
+    ("app/app/[org]/requests/[id]/bid/actions.ts", "FACTS_NO_TENDER_SAY"),
+    ("app/app/[org]/requests/[id]/bid/page.tsx", "RFQ_ID_TOO_LARGE_SAY"),
+]
+
+# Each names the per-file test it should redden, not a prefix the three share: a shared substring
+# would report a reword as proven whenever any file's test went red.
+_BRANCH_TEST = {
+    "lib/v2/bidTender.ts": "holds a written-out literal for every sentence lib/v2/bidTender.ts exports",
+    "app/app/[org]/requests/[id]/bid/actions.ts": "holds a written-out literal for every sentence app/app/[org]/requests/[id]/bid/actions.ts exports",
+    "app/app/[org]/requests/[id]/bid/page.tsx": "holds a written-out literal for every sentence app/app/[org]/requests/[id]/bid/page.tsx exports",
+}
+
+for _rel, _say in BRANCH_SAYS:
+
+    @mutation(f"B8: {_say} is reworded", _BRANCH_TEST[_rel])
+    def _(_r=_rel, _n=_say):
+        reword(_n, _r)
 
 
 def restore():
