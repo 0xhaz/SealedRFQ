@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { type SavedBid, computeCommitment } from "../lib/bidStore";
+import { type SavedBid, computeCommitment, saltFromSignature, saltMessage } from "../lib/bidStore";
 import type { BidEligibility, Reason } from "../lib/v2/bidEligibility";
 import {
   ALREADY_REVEALED_SAY,
@@ -12,10 +12,12 @@ import {
   RECORD_REJECTED_SAY,
   REVEAL_UNREADABLE_SAY,
   type RevealSecret,
-  deriverKind,
   mayRederive,
   mayRevealFrom,
   readRevealFile,
+  recordForSubject,
+  rederive,
+  revealFigures,
   revealOffered,
   revealPlan,
   revealSubject,
@@ -23,6 +25,7 @@ import {
   revealable,
 } from "../lib/v2/bidReveal";
 import { buildSavedBid } from "../lib/v2/bidSecret";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 /**
  * The reveal surface: the half of a sealed bid that runs days later, and the only half where being
@@ -36,22 +39,30 @@ import { buildSavedBid } from "../lib/v2/bidSecret";
  * hash is the oracle every candidate is judged against, and nothing here is admitted on the
  * strength of where it came from.
  *
- * THE THREE WAYS A REVEAL IS LOST, and the assertion that holds each:
+ * THE FOUR WAYS A REVEAL IS LOST, and the assertion that holds each:
  *   - the wrong secret is sent ......... `revealable`, recomputing against the chain's hash
  *   - the wrong account sends it ....... `mayRevealFrom`, because `revealBid` hashes `msg.sender`
  *   - nothing is sent at all ........... the fallbacks, which name what failed and offer the next
+ *   - the bidder is told to stop ....... the subject, and the dead end a wrong file used to create
  * `RFQRegistry` has no function that returns the deposit of a bid that was never revealed, so the
- * third is as expensive as the first two.
+ * last two are as expensive as the first two.
  *
  * As in `test/bidSurface.test.ts`, there is no jsdom and no React Testing Library in this suite, so
  * the decidable part lives in `lib/v2/bidReveal.ts` and is tested directly; the checks over source
- * text carry only the property that the surface ASKS those functions rather than restating them.
+ * text carry only the properties the text can carry — that the surface ASKS those functions, WHAT
+ * it asks them with, and where its own sentences are rendered. Review found the first of those
+ * three on its own was not enough: the component fed `revealPlan` a commitment and nothing said
+ * which one.
+ *
  * Every refusal is asserted as the literal sentence written out, because an imported constant only
- * ever proves that the module agrees with itself.
+ * ever proves that the module agrees with itself. The component's own sentences are asserted
+ * against its source text rather than imported, because importing a `"use client"` module into a
+ * suite with no jsdom buys nothing and risks the collection.
  */
 
 const REVEAL = "components/workspace/RevealBid.tsx";
 const PAGE = "app/app/[org]/requests/[id]/bid/page.tsx";
+const COMMIT = "components/workspace/CommitBid.tsx";
 
 const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8");
 
@@ -66,6 +77,18 @@ function code(path: string): string {
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/^[ \t]*\/\/.*$/gm, "")
     .replace(/([^:])\/\/.*$/gm, "$1");
+}
+
+/**
+ * `reveal()`'s body alone, bounded at the next declaration — the same bounding `sendBody` uses on
+ * the commit surface and for the same reason: unbounded, every later mention of a name anywhere in
+ * the JSX stands in for `reveal()` asking anything.
+ */
+function revealBody(src: string): string {
+  const from = src.indexOf("async function reveal()");
+  const to = src.indexOf("async function derive()", from);
+  expect([from > -1, to > from]).toEqual([true, true]);
+  return src.slice(from, to);
 }
 
 const REGISTRY = "0x00000000000000000000000000000000000000c1" as const;
@@ -84,20 +107,21 @@ const NEARLY_SALT = `0x${"11".repeat(31)}12` as const;
 /**
  * The record and the file as the browser really writes them: through `buildSavedBid`, so the
  * `commitHash` beside the fields is the honest hash of those fields. That is what makes the fifth
- * test below mean anything — a file that is internally consistent and still not this tender's bid.
+ * brief test mean anything — a file that is internally consistent and still not this tender's bid.
  */
 const sealed = (
   secret: {
     salt?: `0x${string}`;
     saltSource?: SavedBid["saltSource"];
     derivedBy?: `0x${string}` | null;
+    bidder?: `0x${string}`;
   } = {},
 ): SavedBid =>
   buildSavedBid({
     registry: REGISTRY,
     chainId: TENDER_CHAIN,
     rfqId: RFQ,
-    bidder: BIDDER,
+    bidder: secret.bidder ?? BIDDER,
     price: 12_500_000n,
     deliverySeconds: 1_209_600,
     proposalHash: PROPOSAL,
@@ -196,6 +220,7 @@ describe("the secret a reveal is built from", () => {
     // prompt to produce a different secret, which the recompute would then refuse.
     expect(mayRederive(stale, BIDDER)).toEqual({
       may: false,
+      because: "other-wallet",
       say: "The secret for this bid was derived from the signature of the address shown above, and only that address can produce it again. The wallet connected now would sign the same message into a different secret, which would not open the commitment, so no signature is offered. Connect that address, or upload the reveal file.",
     });
     expect(mayRederive(stale, null).may).toBe(false);
@@ -204,7 +229,10 @@ describe("the secret a reveal is built from", () => {
     // file instead of a signature nobody is identified for — and the plan does not quietly admit
     // one on its behalf.
     const nameless: RevealSecret = { ...stale, derivedBy: null };
-    expect(mayRederive(nameless, DERIVER).may).toBe(false);
+    expect(mayRederive(nameless, DERIVER)).toEqual({
+      may: false,
+      because: "no-signature-recovery",
+    });
     expect(plan({ record: nameless, derived: { ...nameless, salt: SEALED_SALT } }).use).toBe(null);
 
     // And the surface shows the address, because a refusal that will not say which wallet is
@@ -213,8 +241,8 @@ describe("the secret a reveal is built from", () => {
   });
 
   it("offers only the file for a bid whose secret was random", () => {
-    // A Safe's secret is random, because a Safe's signature is assembled from its owners' and is
-    // not the same twice. `saltSource` is the recorded fact that says so.
+    // A Safe's secret is random: `CommitBid` refuses a Safe the signature path outright and seals
+    // it with random bytes. `saltSource` is the recorded fact that says so.
     const random = sealed({ salt: STALE_SALT, saltSource: "random", derivedBy: null });
     const only = plan({ record: random });
     expect(only.use).toBe(null);
@@ -231,14 +259,29 @@ describe("the secret a reveal is built from", () => {
 
     expect(mayRederive(random, BIDDER)).toEqual({
       may: false,
-      say: "This bid's secret was random, so no signature and no wallet can produce it again: the only copies that ever existed are this browser's record and the file you downloaded when you sealed the bid. Upload that file.",
+      because: "no-signature-recovery",
     });
 
-    // And an uploaded file may say the salt was random while naming an address anyway — anyone can
-    // write a file. The recorded source decides, so no signature is offered for it either.
-    const claims: RevealSecret = { ...random, derivedBy: DERIVER };
-    expect(mayRederive(claims, DERIVER).may).toBe(false);
-    expect(plan({ record: claims, derived: { ...claims, salt: SEALED_SALT } }).use).toBe(null);
+    /**
+     * AND A RECORD MAY CONTRADICT ITSELF, which is what makes the recorded SOURCE and not the
+     * presence of an address the thing that decides. `loadBid` returns whatever this browser's
+     * storage holds and does not check `saltSource` against `derivedBy`, so a record saying the
+     * salt was random while naming an address is reachable — hand-edited, or half-written by an
+     * interrupted save. Random means no signature reproduces it whatever is written beside it.
+     *
+     * These two assertions are the only evidence holding the `saltSource` term in BOTH gates. Fix
+     * round 1 deleted them with a comment that described this case as an uploaded file's (which it
+     * is not: a file never becomes the record), and the harness immediately reported both mutations
+     * green. The case is real; it was the sentence above it that was wrong.
+     */
+    const contradictory: RevealSecret = { ...random, derivedBy: DERIVER };
+    expect(mayRederive(contradictory, DERIVER)).toEqual({
+      may: false,
+      because: "no-signature-recovery",
+    });
+    expect(
+      plan({ record: contradictory, derived: { ...contradictory, salt: SEALED_SALT } }).use,
+    ).toBe(null);
   });
 
   it("refuses a file whose commitment does not match the chain, rather than sending a doomed reveal", () => {
@@ -276,6 +319,172 @@ describe("the secret a reveal is built from", () => {
 });
 
 /**
+ * THE SIGNATURE ITSELF, composed where it can be tested.
+ *
+ * The first draft left this composition — which arrangement, which signer, which scope, and that
+ * only the salt is replaced — inside the component. Review applied three mutations to it at once
+ * (`kind: "eoa"` forced, the signer swapped for the bidder, and the salt not replaced at all) and
+ * the suite stayed 36/36 green with `tsc` clean. That is the brief's headline test's own subject
+ * with no evidence under it, so it is a function now and `sign` is injected the way `deriveSecret`
+ * injects it.
+ */
+describe("the signature a re-derivation actually asks for", () => {
+  const wallet = privateKeyToAccount(generatePrivateKey());
+  const stranger = privateKeyToAccount(generatePrivateKey());
+  const BIDDING = wallet.address;
+
+  /** The record as the commit surface writes it for an ordinary wallet: it signed for itself. */
+  const record = (): RevealSecret => {
+    const bid = sealed({ salt: STALE_SALT, bidder: BIDDING, derivedBy: BIDDING });
+    return {
+      chainId: bid.chainId,
+      rfqId: bid.rfqId,
+      bidder: bid.bidder,
+      price: bid.price,
+      deliverySeconds: bid.deliverySeconds,
+      proposalHash: bid.proposalHash,
+      salt: bid.salt,
+      derivedBy: bid.derivedBy,
+      saltSource: bid.saltSource,
+    };
+  };
+
+  const granted = { may: true as const, derivedBy: BIDDING };
+
+  it("signs the message this bid's own scope, and replaces only the salt", async () => {
+    const seen: string[] = [];
+    const out = await rederive({
+      record: record(),
+      offer: granted,
+      registry: REGISTRY,
+      sign: (m) => {
+        seen.push(m);
+        return wallet.signMessage({ message: m });
+      },
+    });
+
+    // The message is the one `saltMessage` writes for THIS bid — this chain, this registry, this
+    // tender, this bidder. A signature over any other scope derives a different salt.
+    expect(seen).toEqual([
+      saltMessage({ registry: REGISTRY, chainId: TENDER_CHAIN, rfqId: RFQ, bidder: BIDDING }),
+    ]);
+
+    expect(out.ok).toBe(true);
+    if (!out.ok) throw new Error("the re-derivation refused");
+    const expected = saltFromSignature(await wallet.signMessage({ message: seen[0] as string }));
+    expect(out.candidate.salt).toBe(expected);
+    // ONLY the salt. The price, the delivery time and the proposal hash are the record's own, so a
+    // re-derivation cannot quietly reveal a different bid than the one that was sealed.
+    expect(out.candidate).toEqual({ ...record(), salt: expected });
+  });
+
+  /**
+   * AND THE CANDIDATE IS BUILT, NOT SPREAD. A record straight out of `localStorage` is a `SavedBid`
+   * and carries a `commitHash` and a `savedAt`; `RevealSecret` has no field for either, but a
+   * spread would carry them at runtime anyway. The type cannot say that, so this does: the
+   * candidate has exactly the nine fields the preimage is computed from.
+   */
+  it("builds the candidate from the record's fields rather than spreading what storage held", async () => {
+    const fromStorage = sealed({ salt: STALE_SALT, bidder: BIDDING, derivedBy: BIDDING });
+    expect(Object.keys(fromStorage)).toContain("commitHash");
+    const out = await rederive({
+      record: fromStorage,
+      offer: granted,
+      registry: REGISTRY,
+      sign: (m) => wallet.signMessage({ message: m }),
+    });
+    if (!out.ok) throw new Error("the re-derivation refused");
+    expect(Object.keys(out.candidate).sort()).toEqual([
+      "bidder",
+      "chainId",
+      "deliverySeconds",
+      "derivedBy",
+      "price",
+      "proposalHash",
+      "rfqId",
+      "salt",
+      "saltSource",
+    ]);
+  });
+
+  it("produces a candidate that opens the commitment, and is admitted only by that", async () => {
+    const sign = (m: string) => wallet.signMessage({ message: m });
+    const out = await rederive({ record: record(), offer: granted, registry: REGISTRY, sign });
+    if (!out.ok) throw new Error("the re-derivation refused");
+
+    // The commitment the registry would hold for a bid sealed with the re-derived salt.
+    const onChain = computeCommitment({
+      registry: REGISTRY,
+      chainId: TENDER_CHAIN,
+      rfqId: RFQ,
+      bidder: BIDDING,
+      price: 12_500_000n,
+      deliverySeconds: 1_209_600,
+      proposalHash: PROPOSAL,
+      salt: out.candidate.salt,
+    });
+    expect(revealable(out.candidate, { registry: REGISTRY, commitHash: onChain })).toBe(true);
+    expect(
+      revealPlan({
+        registry: REGISTRY,
+        commitHash: onChain,
+        candidates: { record: record(), derived: out.candidate, file: null },
+      }).use,
+    ).toEqual({ source: "signature", secret: out.candidate });
+
+    // Against any other commitment it is refused, which is the rule and not a side effect.
+    expect(revealable(out.candidate, { registry: REGISTRY, commitHash: COMMITTED })).toBe(false);
+  });
+
+  /**
+   * A record claiming a separate deriver is not a record this application wrote: `CommitBid` only
+   * ever calls `deriveSecret` with the signer equal to the bidder, and refuses a Safe the signature
+   * path entirely. So the arrangement asked for is the bidder signing for itself, and a record that
+   * says otherwise is refused in `bidSecret`'s own words rather than being handed an arrangement
+   * here that would make the mismatch pass.
+   */
+  it("refuses a record whose named deriver is not the bidding address", async () => {
+    const out = await rederive({
+      record: { ...record(), derivedBy: stranger.address },
+      offer: { may: true, derivedBy: stranger.address },
+      registry: REGISTRY,
+      sign: (m) => stranger.signMessage({ message: m }),
+    });
+    expect(out).toEqual({
+      ok: false,
+      say: "An ordinary bidding wallet derives its own secret, so the signature must come from the bidding wallet and not from another address.",
+    });
+  });
+
+  it("refuses a signature that did not come from the address the record names", async () => {
+    const out = await rederive({
+      record: record(),
+      offer: granted,
+      registry: REGISTRY,
+      // The offer names the bidding wallet; somebody else's key signs.
+      sign: (m) => stranger.signMessage({ message: m }),
+    });
+    expect(out).toEqual({
+      ok: false,
+      say: "That signature does not come from the address named as the signer.",
+    });
+  });
+
+  it("reports a wallet prompt the bidder dismissed as a refusal rather than throwing", async () => {
+    const out = await rederive({
+      record: record(),
+      offer: granted,
+      registry: REGISTRY,
+      sign: () => Promise.reject(new Error("User rejected the request.")),
+    });
+    expect(out).toEqual({
+      ok: false,
+      say: "You dismissed the signature in your wallet, so no secret was derived and nothing was sent. Nothing has been committed and you can try again.",
+    });
+  });
+});
+
+/**
  * THE ORDER, WRITTEN OUT. The record costs the bidder nothing, the signature costs them a prompt
  * and the right colleague, the file costs them finding it. Reordering would send a bidder hunting
  * for a file their own browser could already have opened the bid with.
@@ -307,10 +516,28 @@ describe("the order the three recoveries are tried in", () => {
     expect(empty.rejected).toEqual([]);
     // A signature re-derives the salt and nothing else; the price, the delivery time and the
     // proposal hash come from the record beside it, so with no record there is nothing to complete.
-    expect(mayRederive(null, DERIVER)).toEqual({
-      may: false,
-      say: "This browser holds no record of the bid, so there is nothing for a signature to complete: a signature re-derives the secret, while the price, the delivery time and the proposal hash come from the record beside it. Upload the reveal file instead.",
-    });
+    expect(mayRederive(null, DERIVER)).toEqual({ may: false, because: "no-signature-recovery" });
+  });
+
+  /**
+   * AND A FILE CANNOT OPEN THE SIGNATURE PATH, which is the real version of a claim the first draft
+   * made about the wrong argument. `revealPlan`'s `mayDerive` and `mayRederive` read the RECORD
+   * only, so a file crafted with `saltSource: "signature"` and a `derivedBy` reaches no decision at
+   * all — those two fields of a FILE are inert, and that is why tolerating them when they are
+   * missing is safe in both directions.
+   */
+  it("reaches no signature decision from an uploaded file, whatever the file claims", () => {
+    const crafted: RevealSecret = {
+      ...sealed({ salt: STALE_SALT }),
+      saltSource: "signature",
+      derivedBy: DERIVER,
+    };
+    const fromFile = plan({ file: crafted, derived: { ...crafted, salt: SEALED_SALT } });
+    // The file is tried as a candidate and refused on the recompute; the derived candidate beside
+    // it is never considered, because no record admitted a signature recovery.
+    expect(sources(fromFile)).toEqual(["file"]);
+    expect(fromFile.use).toBe(null);
+    expect(fromFile.next).toBe("file");
   });
 });
 
@@ -354,16 +581,71 @@ describe("what the chain says there is to reveal", () => {
     });
     expect(ALREADY_REVEALED_SAY).not.toBe(NO_COMMITMENT_SAY);
   });
+});
 
-  it("reads the commitment for the bid being revealed and not for whoever is connected", () => {
+/**
+ * WHOSE BID IS BEING OPENED, which review found was decidable by an uploaded file — untrusted
+ * input. A file naming a stranger made `getBid` read the stranger's bid, and a bidder with a
+ * deposit to recover could be shown "already revealed, nothing further is needed" about it. Nothing
+ * could be stolen that way; a bidder who believes it loses the deposit to the deadline anyway.
+ */
+describe("the address whose commitment is read", () => {
+  it("lets this browser's own record outrank an uploaded file, always", () => {
     const record = sealed();
-    // An owner connected to re-derive a Safe's secret must not make the surface ask about the
-    // owner: `getBid` would answer nothing and the Safe's live bid would read as absent.
-    expect(revealSubject({ record, file: null }, DERIVER)).toBe(BIDDER);
-    expect(revealSubject({ record: null, file: record }, DERIVER)).toBe(BIDDER);
-    // With neither, the connected address is the only address there is.
-    expect(revealSubject({ record: null, file: null }, DERIVER)).toBe(DERIVER);
-    expect(revealSubject({ record: null, file: null }, null)).toBe(null);
+    const strangersFile: RevealSecret = { ...sealed({ bidder: ANOTHER }) };
+    expect(revealSubject({ record, file: strangersFile }, DERIVER)).toEqual({
+      subject: BIDDER,
+      from: "record",
+    });
+    // The connected wallet does not displace the record either: for a Safe's bid the person at the
+    // keyboard may be an owner, and reading about the owner reports a live bid as absent.
+    expect(revealSubject({ record, file: null }, DERIVER)).toEqual({
+      subject: BIDDER,
+      from: "record",
+    });
+  });
+
+  it("lets a file name the bid only when this browser holds no record, and says that it did", () => {
+    const fromFile = sealed({ bidder: ANOTHER });
+    expect(revealSubject({ record: null, file: fromFile }, DERIVER)).toEqual({
+      subject: ANOTHER,
+      from: "file",
+    });
+    // `from` is the whole reason this returns a reason: the surface has to say whose bid it is
+    // reading, because the bidder has no other way to notice the file is the wrong one.
+    expect(code(REVEAL)).toContain('subjectOf.from === "file"');
+  });
+
+  it("falls back to the connected wallet, and to nobody at all", () => {
+    expect(revealSubject({ record: null, file: null }, DERIVER)).toEqual({
+      subject: DERIVER,
+      from: "connected",
+    });
+    expect(revealSubject({ record: null, file: null }, null)).toEqual({
+      subject: null,
+      from: "nobody",
+    });
+  });
+
+  it("says, in its own sentence, that the file chose the bid being read", () => {
+    expect(read(REVEAL)).toContain("{FILE_NAMES_SUBJECT_SAY}");
+    expect(read("lib/v2/bidReveal.ts")).toContain(
+      "The bid being read is the one named inside the reveal file you uploaded, and not the wallet connected now — this browser holds no record of a bid from that wallet. If the file is not this company's bid for this tender, remove it: everything on this panel is about the address the file names.",
+    );
+  });
+
+  /**
+   * And the record kept is the record FOR that subject. The subject is derived from the record while
+   * the record is loaded for the subject, so a hand-edited record whose bidder disagrees with its
+   * storage key would oscillate between two addresses on every render.
+   */
+  it("keeps only a record that really belongs to the address it was loaded for", () => {
+    const record = sealed();
+    expect(recordForSubject(record, BIDDER)).toBe(record);
+    expect(recordForSubject(record, BIDDER.toUpperCase() as `0x${string}`)).toBe(record);
+    expect(recordForSubject(record, ANOTHER)).toBe(null);
+    expect(recordForSubject(null, BIDDER)).toBe(null);
+    expect(recordForSubject(record, null)).toBe(null);
   });
 });
 
@@ -388,28 +670,14 @@ describe("the account the reveal is sent from", () => {
   });
 
   /**
-   * THE DERIVER IS NOT THE SENDER. This is the case the whole surface turns on: the colleague who
-   * can produce the secret and the account that must send the transaction are two addresses, and a
+   * THE DERIVER IS NOT THE SENDER. This is the case the whole surface turns on: the wallet that can
+   * produce the secret and the account that must send the transaction are two addresses, and a
    * surface that conflated them would send a Safe's reveal from an owner's wallet.
    */
   it("does not let the address that derived the secret send a bid it did not commit", () => {
     const record = sealed();
     expect(mayRederive(record, DERIVER).may).toBe(true);
     expect(mayRevealFrom(record, DERIVER).may).toBe(false);
-  });
-
-  /**
-   * And the arrangement the re-derivation is asked under is read off the record rather than guessed.
-   * `deriveSecret` refuses an `eoa` whose signer is not the bidder and a `contract` whose signer is,
-   * so the wrong answer here refuses the one colleague who can actually produce the secret.
-   */
-  it("asks for the signature under the arrangement the record recorded", () => {
-    expect(deriverKind(sealed())).toBe("contract");
-    expect(deriverKind({ ...sealed(), derivedBy: BIDDER })).toBe("eoa");
-    expect(deriverKind({ ...sealed(), derivedBy: BIDDER.toUpperCase() as `0x${string}` })).toBe(
-      "eoa",
-    );
-    expect(deriverKind(sealed({ saltSource: "random", derivedBy: null }))).toBe("eoa");
   });
 });
 
@@ -437,10 +705,12 @@ describe("the reveal file this browser reads back", () => {
       },
     });
     // And the parsed secret opens the commitment, which is the only claim that matters.
-    expect(revealable((parsed as { ok: true; secret: RevealSecret }).secret, {
-      registry: REGISTRY,
-      commitHash: COMMITTED,
-    })).toBe(true);
+    expect(
+      revealable((parsed as { ok: true; secret: RevealSecret }).secret, {
+        registry: REGISTRY,
+        commitHash: COMMITTED,
+      }),
+    ).toBe(true);
   });
 
   /**
@@ -487,11 +757,18 @@ describe("the reveal file this browser reads back", () => {
     const { saltSource, derivedBy, ...older } = bid;
     const parsed = readRevealFile(JSON.stringify(older));
     expect(parsed.ok).toBe(true);
-    // Random is the safe reading, exactly as `loadBid` reads an older record: it offers no
-    // re-derivation for a salt nobody can vouch for, and the file still holds the salt itself.
+    // Safe in both directions because those two fields of a FILE are inert — nothing reads them —
+    // which the test above about the signature path proves on the path the component takes.
     expect(parsed.ok && parsed.secret.saltSource).toBe("random");
     expect(parsed.ok && parsed.secret.derivedBy).toBe(null);
     expect([saltSource, derivedBy]).toHaveLength(2);
+  });
+
+  it("says, in its own sentence, that no file was chosen at all", () => {
+    expect(readRevealFile(null)).toEqual({
+      ok: false,
+      say: "No file was read, so nothing was checked. Choose the JSON file this application downloaded when the bid was sealed.",
+    });
   });
 
   it("refuses something that is not the reveal file at all", () => {
@@ -544,9 +821,7 @@ describe("the reveal file this browser reads back", () => {
   it("refuses a price written as a number, which JSON could already have rounded", () => {
     const bid = sealed();
     // The string form, which is what `buildSavedBid` writes and what survives a price past 2^53.
-    const asText = readRevealFile(
-      JSON.stringify({ ...bid, price: "123456789012345678901" }),
-    );
+    const asText = readRevealFile(JSON.stringify({ ...bid, price: "123456789012345678901" }));
     expect(asText.ok).toBe(true);
     expect(asText.ok && asText.secret.price).toBe("123456789012345678901");
 
@@ -566,17 +841,40 @@ describe("a candidate viem cannot even encode", () => {
   it("fails the check instead of throwing out of the surface offering it", () => {
     const bid = sealed();
     expect(
-      revealable({ ...bid, salt: "0xnot-a-salt" as `0x${string}` }, {
-        registry: REGISTRY,
-        commitHash: COMMITTED,
-      }),
+      revealable(
+        { ...bid, salt: "0xnot-a-salt" as `0x${string}` },
+        { registry: REGISTRY, commitHash: COMMITTED },
+      ),
     ).toBe(false);
     expect(
       revealable({ ...bid, price: "twelve" }, { registry: REGISTRY, commitHash: COMMITTED }),
     ).toBe(false);
-    expect(
-      revealable(bid, { registry: REGISTRY, commitHash: "0xnope" as `0x${string}` }),
-    ).toBe(false);
+    expect(revealable(bid, { registry: REGISTRY, commitHash: "0xnope" as `0x${string}` })).toBe(
+      false,
+    );
+  });
+});
+
+/**
+ * WHAT THE BIDDER IS TOLD THEY ARE ABOUT TO REVEAL. The one line whose job is to let them check it
+ * against what they bid, so it is exact: the first draft rounded the delivery to whole days, which
+ * reads "0 days" for eight hours and "2 days" for thirty-six.
+ */
+describe("the figures a candidate would open the bid at", () => {
+  it("states the price and the delivery time exactly", () => {
+    expect(revealFigures(sealed())).toBe("12.500000 USDC · 14 days to deliver");
+    expect(revealFigures({ ...sealed(), deliverySeconds: 30_000 })).toBe(
+      "12.500000 USDC · 30000 seconds to deliver",
+    );
+    expect(revealFigures({ ...sealed(), price: "1" })).toBe(
+      "0.000001 USDC · 14 days to deliver",
+    );
+  });
+
+  it("says a stored price it cannot read is unreadable rather than throwing", () => {
+    expect(revealFigures({ ...sealed(), price: "twelve" })).toBe(
+      "twelve (unreadable) · 14 days to deliver",
+    );
   });
 });
 
@@ -598,19 +896,19 @@ describe("the reveal standing in for the commit surface", () => {
 
   it("offers no reveal to a buyer on its own tender or a company that never registered", () => {
     for (const because of ["owner", "not-participant"] as Reason[]) {
-      expect([because, revealOffered(refused(because), { phase: "Reveal", bidMode: "sealed" })]).toEqual([
+      expect([
         because,
-        false,
-      ]);
+        revealOffered(refused(because), { phase: "Reveal", bidMode: "sealed" }),
+      ]).toEqual([because, false]);
     }
   });
 
   it("offers no reveal in a phase that is not the reveal phase, and none while bidding is open", () => {
     expect(revealOffered(refused("phase"), { phase: "Award", bidMode: "sealed" })).toBe(false);
     expect(revealOffered(refused("phase"), { phase: "Cancelled", bidMode: "sealed" })).toBe(false);
-    expect(
-      revealOffered({ can: true, warnings: [] }, { phase: "Reveal", bidMode: "sealed" }),
-    ).toBe(false);
+    expect(revealOffered({ can: true, warnings: [] }, { phase: "Reveal", bidMode: "sealed" })).toBe(
+      false,
+    );
   });
 
   it("offers no reveal for an open bid, which carried its price in the clear", () => {
@@ -619,9 +917,10 @@ describe("the reveal standing in for the commit surface", () => {
 });
 
 /**
- * THE SURFACE ASKS THE FUNCTIONS. Everything above is behaviour; these are the only checks that can
- * carry the one property a function cannot — that the shipped component and page ask it rather than
- * restating it in JSX where nothing in this suite could reach the answer.
+ * THE SURFACE ASKS THE FUNCTIONS — AND WHAT IT ASKS THEM WITH. Everything above is behaviour; these
+ * are the only checks that can carry the properties a function cannot. Review proved that asserting
+ * only that a function is CALLED is not enough: `commitHash: record?.commitHash ?? target.commitHash`
+ * replaced the oracle with the thing being judged and left the suite green.
  */
 describe("the reveal surface asks the functions rather than restating them", () => {
   it("strips comments, so the checks below count code and not prose", () => {
@@ -637,6 +936,9 @@ describe("the reveal surface asks the functions rather than restating them", () 
     expect(src).toContain("mayRevealFrom(");
     expect(src).toContain("mayRederive(");
     expect(src).toContain("revealSubject(");
+    expect(src).toContain("recordForSubject(");
+    expect(src).toContain("rederive(");
+    expect(src).toContain("revealFigures(");
     // The file goes through the parser and nowhere else: a `JSON.parse` here would be a second,
     // untested reading of the one artifact a lost deposit depends on.
     expect(src).toContain("readRevealFile(");
@@ -653,6 +955,39 @@ describe("the reveal surface asks the functions rather than restating them", () 
   });
 
   /**
+   * THE ORACLE, AT THE WIRING. `revealPlan` judges candidates against the hash it is given, so the
+   * hash it is given is the whole rule. A record is in scope at that line and is a `SavedBid`, so
+   * substituting its own `commitHash` type-checks — and that mutation was measured green.
+   */
+  it("feeds revealPlan the chain's commitment and never a candidate's own", () => {
+    const src = code(REVEAL);
+    const call = src.slice(src.indexOf("revealPlan({"), src.indexOf("const use ="));
+    expect(call.length).toBeGreaterThan(0);
+    expect(call).toContain("commitHash: target.commitHash,");
+    // Nowhere in the component is a commitment read off a record or a file. Those hashes are claims
+    // the artifacts make about themselves; the chain's is the authority.
+    expect(src).not.toMatch(/\brecord\??\.commitHash/);
+    expect(src).not.toMatch(/\bfile\??\.commitHash/);
+    expect(src).not.toMatch(/\buse\.secret\.commitHash/);
+  });
+
+  /**
+   * AND THE CHAIN IS ASKED ABOUT THE SUBJECT. `(address ?? subject)` was measured green too, and it
+   * is the mechanism behind the whole subject finding: ask about the connected wallet and a Safe's
+   * live bid reads as absent.
+   */
+  it("reads getBid about the subject rather than about whichever wallet is connected", () => {
+    const src = code(REVEAL);
+    const call = src.slice(
+      src.indexOf('functionName: "getBid"'),
+      src.indexOf("setChainBid({ ok: true"),
+    );
+    expect(call.length).toBeGreaterThan(0);
+    expect(call).toContain("args: [BigInt(rfqId), subject]");
+    expect(call).not.toContain("address");
+  });
+
+  /**
    * THE GATE. A reveal is offered only behind a candidate that opened the chain's commitment AND a
    * connected account that may send it. The two are separate conditions because they fail
    * separately: the right secret from the wrong wallet is as doomed as the wrong secret.
@@ -666,6 +1001,8 @@ describe("the reveal surface asks the functions rather than restating them", () 
     // re-asserts the sender, so a check for the name anywhere would survive the gate losing it.
     expect(gate).toContain("use !== null");
     expect(gate).toContain("sender?.may === true");
+    // And nothing is offered once a hash exists, because a second reveal can only revert.
+    expect(gate).toContain("sent === undefined");
     expect(src).toContain("const use = plan?.use");
     expect(src).toContain("mayRevealFrom(use.secret");
     expect(src).toMatch(/disabled=\{[^}]*!canReveal/);
@@ -677,8 +1014,7 @@ describe("the reveal surface asks the functions rather than restating them", () 
    */
   it("re-asserts the sender inside the call that sends the reveal", () => {
     const src = code(REVEAL);
-    const body = src.slice(src.indexOf("async function reveal("), src.indexOf("async function derive("));
-    expect(body.length).toBeGreaterThan(0);
+    const body = revealBody(src);
     expect(body).toContain("mayRevealFrom(");
     expect(body.indexOf("mayRevealFrom(")).toBeLessThan(body.indexOf("writeContractAsync("));
   });
@@ -704,10 +1040,80 @@ describe("the reveal surface asks the functions rather than restating them", () 
     expect(src).not.toContain("account: address");
   });
 
+  /**
+   * G7's SHAPE, INHERITED THIS TIME. `3348574` fixed exactly this on the commit surface one phase
+   * earlier: the hash is held when the WALLET returns it, not when the chain confirms it, because a
+   * reveal mined while the receipt wait throws otherwise left the panel saying nothing happened over
+   * a transaction that exists. The commit surface's own assertion is mirrored, and the false
+   * sentence is made unprintable once a hash exists.
+   */
+  it("holds the hash before the receipt is waited for, and never says nothing was revealed over one", () => {
+    const src = code(REVEAL);
+    const body = revealBody(src);
+    expect(body.indexOf("setSent(txHash)")).toBeGreaterThan(-1);
+    expect(body.indexOf("setSent(txHash)")).toBeLessThan(body.indexOf("waitForTransactionReceipt"));
+    // The write and the wait are in SEPARATE try blocks: one catch over both is what made a dropped
+    // receipt indistinguishable from a wallet that refused.
+    expect(body).toMatch(/catch[\s\S]{0,400}setStage\("failed"\)[\s\S]{0,400}setSent\(txHash\)/);
+    expect(src).toContain('stage === "failed" && sent === undefined');
+    expect(src).toContain('setStage("unconfirmed")');
+    // The same rule on the commit surface, so this is a mirror and not a second invention.
+    expect(code(COMMIT)).toContain("setSent(txHash)");
+    // And the three sentences this adds, written out.
+    expect(read(REVEAL)).toContain(
+      "Your wallet submitted the reveal and returned its hash, so the transaction exists — what failed is this page reading its receipt. Do not send it again: check the chain below, and if it landed the panel will say the bid is already revealed. A second reveal would revert, and sending one from a different wallet would revert too.",
+    );
+    expect(read(REVEAL)).toContain(
+      "The reveal transaction was mined and reverted, so the bid is still sealed and the gas is spent. The registry recomputes the commitment from the price, the delivery time, the proposal hash and the secret, over the account that sent it — so a revert here means one of those is not what the commitment hides. Try the next recovery below before the reveal window closes.",
+    );
+    expect(read(REVEAL)).toContain(
+      "Revealed. The registry now holds your price and your delivery time, and they are compared against the other revealed bids at award. Keep the reveal file until the tender is awarded and your deposit is settled.",
+    );
+  });
+
+  /**
+   * NO BRANCH IS A DEAD END. Every `reveal: false` answer hides the file input, and an uploaded file
+   * is one of the things that can put the wrong bid in front of those sentences — so the control
+   * that removes it is rendered BEFORE the branch, which is the only way it survives all of them.
+   */
+  it("keeps an uploaded file removable from every branch, including the ones that offer nothing", () => {
+    const src = code(REVEAL);
+    expect(src).toContain("function dropFile()");
+    const branch = src.indexOf("target === null ?");
+    expect(branch).toBeGreaterThan(-1);
+    expect(src.indexOf("onClick={dropFile}")).toBeGreaterThan(-1);
+    expect(src.indexOf("onClick={dropFile}")).toBeLessThan(branch);
+    expect(src.indexOf("{FILE_NAMES_SUBJECT_SAY}")).toBeLessThan(branch);
+    expect(read(REVEAL)).toContain(
+      "Removing the file puts this panel back to the bid your own browser and your connected wallet point at. It sends nothing and deletes nothing from your disk.",
+    );
+  });
+
+  /** A stale re-derivation must not be judged against a different bid's commitment. */
+  it("drops a re-derived secret when the bid being opened changes", () => {
+    const src = code(REVEAL);
+    const effect = src.slice(src.indexOf("useEffect(() => {"), src.indexOf("const look ="));
+    expect(effect).toContain("recordForSubject(");
+    expect(effect).toContain("setDerived(null)");
+  });
+
   it("treats a chain read that failed as an answer of its own, not as an empty commitment", () => {
     const src = code(REVEAL);
     expect(src).toContain("{ ok: false }");
     expect(src).toContain("revealTarget(");
+  });
+
+  /** The notices this surface writes for itself, asserted as the sentences they are. */
+  it("says what it is doing while it has nothing to offer yet", () => {
+    expect(read(REVEAL)).toContain(
+      "Connect a wallet to open a sealed bid. Which bid there is to open, and which account may open it, are both facts about an address rather than about your sign-in.",
+    );
+    expect(read(REVEAL)).toContain(
+      "Reading the commitment this tender holds for your bid, which is what every candidate secret is checked against.",
+    );
+    const src = code(REVEAL);
+    expect(src).toContain("{CONNECT_TO_LOOK_SAY}");
+    expect(src).toContain("{READING_COMMITMENT_SAY}");
   });
 
   /** The page renders what was decided, as its own header comment requires of it. */

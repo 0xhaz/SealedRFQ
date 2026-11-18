@@ -1,5 +1,6 @@
 import { type SavedBid, computeCommitment } from "@/lib/bidStore";
 import type { Phase } from "@/lib/rfq";
+import { deriveSecretOrRefusal } from "@/lib/v2/bidCommit";
 import type { BidEligibility } from "@/lib/v2/bidEligibility";
 import type { Hex } from "viem";
 
@@ -35,11 +36,24 @@ import type { Hex } from "viem";
  * recover from: `getBid` reports it, and the answer is that the reveal landed, not a second attempt
  * that can only revert with `AlreadyRevealed`.
  *
- * THE SENDER IS THE BIDDER AND NEVER THE DERIVER. These are two addresses and they differ in two
- * ordinary cases: a Safe's salt is signed by an owner's ordinary wallet, and an EOA's salt may have
- * been signed by whichever colleague placed the bid. `revealBid` hashes `msg.sender`, so the only
- * account that can send is the one the commitment names — `mayRevealFrom` refuses every other,
- * rather than letting a wallet submit from whatever account happens to be active.
+ * WHO HAS WHICH RECOVERY, AS THE COMMIT SURFACE ACTUALLY WROTE IT. An ordinary wallet has both: it
+ * signed for itself, so `saltSource` is `"signature"` and `derivedBy` is the bidder, and the
+ * signature can be given again. **A company Safe has the file alone.** `CommitBid` refuses the
+ * signature path outright for a Safe and seals it with a random salt, so a Safe's record is always
+ * `saltSource: "random"`, `derivedBy: null` — which is the spec amendment "a Safe gets the file
+ * alone", and it is what `revealPlan` reads off the record rather than inferring from a wallet
+ * lookup that could answer differently months later.
+ *
+ * The first draft of this file said instead that a Safe's salt is signed by an owner's ordinary
+ * wallet and called that "most of this surface". `bidSecret.ts`'s header still describes that
+ * arrangement, and its `deriveSecret` still implements it, but nothing on the commit surface ever
+ * reaches it. Documented-but-dead is how this file got written wrong, so the picture above is the
+ * shipped one and the dead branch that followed from the wrong picture has been removed.
+ *
+ * THE SENDER IS THE BIDDER, AND THAT IS STILL TWO ADDRESSES IN ONE CASE. For a Safe's bid the
+ * person at the keyboard may be connected as an owner; `revealBid` hashes `msg.sender`, so the only
+ * account that can send is the one the commitment names, and `mayRevealFrom` refuses every other
+ * rather than letting a wallet submit from whatever is active.
  *
  * WHY EVERY DECISION HERE IS A FUNCTION. There is no jsdom in this suite, so a rule inside
  * `RevealBid.tsx` could only ever be asserted as source text, and every rule above is one that
@@ -56,7 +70,9 @@ import type { Hex } from "viem";
  * of the fields beside it and still not be the commitment this tender holds. The only authority is
  * `getBid().commitHash`, so this type gives the layer below nothing else to read — a check against
  * the candidate's own hash is not a mistake that can be made here, rather than one that must be
- * remembered. `SavedBid` is assignable to it, so this browser's record needs no conversion.
+ * remembered. `SavedBid` is assignable to it, so this browser's record needs no conversion; where a
+ * candidate is BUILT here it is built field by field, so no stale hash rides along at runtime
+ * either.
  */
 export type RevealSecret = {
   chainId: number;
@@ -98,6 +114,10 @@ const ZERO_COMMITMENT = /^0x0{64}$/i;
  * read that failed is NOT folded into "no commitment": one says the chain would not answer and the
  * other says the chain answered that there is nothing, and telling a bidder with a live sealed bid
  * that they never placed one is how a deposit is abandoned on purpose.
+ *
+ * All three answer `reveal: false`, which hides the file input — so the surface that renders these
+ * has to keep an UPLOADED FILE CLEARABLE from here, because the file is one of the things that can
+ * put the wrong subject in front of these sentences. See `revealSubject`.
  */
 export function revealTarget(read: CommitmentRead): RevealTarget {
   if (!read.ok) return { reveal: false, say: REVEAL_UNREADABLE_SAY };
@@ -180,15 +200,18 @@ export type RevealPlan = {
  * is not.
  *
  * RE-DERIVATION IS OFFERED ONLY WHERE THE RECORD SAYS A SIGNATURE MADE THE SALT, and only where it
- * names the address that signed. `saltSource` is a recorded fact and not a guess: a Safe's salt is
- * random because a Safe's signature is assembled from its owners' and is not the same twice, so
- * offering a Safe a re-derivation would offer a recovery nobody can perform. A record that predates
- * the field reads as random for the same reason — `loadBid` defaults it that way — and random means
- * the file is the only recovery left.
+ * names the address that signed. `saltSource` is a recorded fact and not a guess: a Safe is sealed
+ * with a random salt, so a Safe's record says `"random"` and offering it a re-derivation would
+ * offer a recovery nobody can perform. A record that predates the field reads as random for the
+ * same reason — `loadBid` defaults it that way — and random means the file is the only recovery.
  *
  * It also needs the record's OTHER fields. A signature re-derives the salt alone; the price, the
  * delivery time and the proposal hash come from the record beside it, so with no record there is
  * nothing for a signature to complete and the file is the only thing offered.
+ *
+ * ONLY THE RECORD IS CONSULTED FOR THAT, never the file. The file's own `saltSource` and
+ * `derivedBy` reach no decision anywhere in this module, which is what makes them inert — see
+ * `readRevealFile`.
  */
 export function revealPlan(input: {
   registry: Hex;
@@ -229,51 +252,100 @@ export function revealPlan(input: {
   return { use: null, rejected, next: mayDerive && derived === null ? "signature" : "file" };
 }
 
-export const SECRET_WAS_RANDOM_SAY =
-  "This bid's secret was random, so no signature and no wallet can produce it again: the only copies that ever existed are this browser's record and the file you downloaded when you sealed the bid. Upload that file.";
-export const NO_RECORD_TO_DERIVE_SAY =
-  "This browser holds no record of the bid, so there is nothing for a signature to complete: a signature re-derives the secret, while the price, the delivery time and the proposal hash come from the record beside it. Upload the reveal file instead.";
 export const DERIVER_NOT_CONNECTED_SAY =
   "The secret for this bid was derived from the signature of the address shown above, and only that address can produce it again. The wallet connected now would sign the same message into a different secret, which would not open the commitment, so no signature is offered. Connect that address, or upload the reveal file.";
-
-export type DeriveOffer = { may: true; derivedBy: Hex } | { may: false; say: string };
 
 /**
  * Whether this connected wallet may be asked to re-derive the secret, and which address must.
  *
  * `derivedBy` IS WHY THIS CAN BE ANSWERED AT ALL. `bidSecret.ts` records it as a fact — the address
  * recovered from the signature that was actually produced — rather than assuming the bidder signed,
- * precisely so that months later this surface can name the colleague whose wallet is needed. The
- * answer is a refusal and not a dimmed button: a wallet that is not `derivedBy` signing the same
- * message produces a different secret, which recomputes to a different commitment, which would be
- * refused on the next screen having cost the bidder a wallet prompt and some confidence.
+ * precisely so that months later this surface can name the wallet that is needed. The answer is a
+ * refusal and not a dimmed button: a wallet that is not `derivedBy` signing the same message
+ * produces a different secret, which recomputes to a different commitment, which would be refused
+ * on the next screen having cost the bidder a wallet prompt and some confidence.
+ *
+ * ONE OF THE TWO REFUSALS HAS A SENTENCE AND THE OTHER DOES NOT, and that is deliberate.
+ * `no-signature-recovery` — no record, a random salt, or a record naming nobody — is not something
+ * a bidder is ever told HERE: `revealPlan` answers `next: "file"` in exactly those states and the
+ * surface asks for the file, which is the right outcome and already has its own words. The first
+ * draft gave that case two named sentences; review established that neither could ever render, so
+ * they are gone rather than left looking like refusals somebody reads.
  */
+export type DeriveOffer =
+  | { may: true; derivedBy: Hex }
+  | { may: false; because: "no-signature-recovery" }
+  | { may: false; because: "other-wallet"; say: string };
+
 export function mayRederive(record: RevealSecret | null, connected: string | null): DeriveOffer {
-  if (record === null) return { may: false, say: NO_RECORD_TO_DERIVE_SAY };
+  if (record === null) return { may: false, because: "no-signature-recovery" };
   // The recorded SOURCE decides, not the presence of an address beside it. A file may name a
   // deriver and still say the salt was random — it is a file, and anyone can write one — and random
   // means no signature reproduces it whatever address is written down.
-  if (record.saltSource !== "signature") return { may: false, say: SECRET_WAS_RANDOM_SAY };
-  if (record.derivedBy === null) return { may: false, say: SECRET_WAS_RANDOM_SAY };
+  if (record.saltSource !== "signature") return { may: false, because: "no-signature-recovery" };
+  if (record.derivedBy === null) return { may: false, because: "no-signature-recovery" };
   if (connected === null || !same(connected, record.derivedBy)) {
-    return { may: false, say: DERIVER_NOT_CONNECTED_SAY };
+    return { may: false, because: "other-wallet", say: DERIVER_NOT_CONNECTED_SAY };
   }
   return { may: true, derivedBy: record.derivedBy };
 }
 
+export type Rederived = { ok: true; candidate: RevealSecret } | { ok: false; say: string };
+
 /**
- * Which signing arrangement the record records, so `deriveSecret` is asked the same question at
- * reveal time that it was asked at commit time.
+ * Sign the message again and build the candidate it produces — nothing more.
  *
- * `deriveSecret` refuses a mismatch in either direction — an `eoa` whose signer is not the bidder,
- * a `contract` whose signer IS the bidder — because at commit time those are the two ways a salt
- * gets derived by an address that cannot derive it again. At reveal time the arrangement is not a
- * choice: the record already says who signed, so the kind is read off `derivedBy` against `bidder`
- * rather than guessed from a wallet lookup that may answer differently months later. Guess it the
- * other way and the one colleague who CAN re-derive the secret is refused the chance to.
+ * IT TAKES THE GRANTED OFFER AS A PARAMETER, so it cannot be asked about a bid that has no
+ * signature recovery: the type makes `mayRederive` a precondition rather than a thing the caller
+ * should remember to check. `sign` is injected the way `deriveSecret` injects it, which is what
+ * makes the whole composition testable in a suite with no wallet and no jsdom. The first draft left
+ * this composition inside the component, where three mutations at once — the wrong arrangement, the
+ * wrong signer, and not replacing the salt at all — left the suite green.
+ *
+ * THE ARRANGEMENT IS `"eoa"`, and that is a statement about what the commit surface writes rather
+ * than a shortcut. `CommitBid` only ever calls `deriveSecret` with `signer` equal to `bidder`, and
+ * refuses the signature path outright for a Safe — so every record with `saltSource: "signature"`
+ * has `derivedBy === bidder`. A record that says otherwise is not a record this application wrote,
+ * and `deriveSecret` refuses it in its own words (`otherSigned`) rather than being handed a
+ * `"contract"` arrangement here to make the mismatch pass. That refusal is tested below.
+ *
+ * ONLY THE SALT CHANGES. The candidate is built field by field rather than spread from the record,
+ * so the price, the delivery time and the proposal hash are the record's own and no `commitHash`
+ * rides along at runtime — a reveal re-derived against a different bid's figures is precisely the
+ * doomed transaction `revealable` exists to refuse, and there is no reason to construct one.
  */
-export function deriverKind(record: RevealSecret): "eoa" | "contract" {
-  return record.derivedBy !== null && !same(record.derivedBy, record.bidder) ? "contract" : "eoa";
+export async function rederive(args: {
+  record: RevealSecret;
+  offer: Extract<DeriveOffer, { may: true }>;
+  registry: Hex;
+  sign: (message: string) => Promise<Hex>;
+}): Promise<Rederived> {
+  const { record, offer } = args;
+  const again = await deriveSecretOrRefusal({
+    kind: "eoa",
+    registry: args.registry,
+    // The record's own scope, because that is what the message was signed over at commit time.
+    chainId: record.chainId,
+    rfqId: record.rfqId,
+    bidder: record.bidder,
+    signer: offer.derivedBy,
+    sign: args.sign,
+  });
+  if ("refused" in again) return { ok: false, say: again.say };
+  return {
+    ok: true,
+    candidate: {
+      chainId: record.chainId,
+      rfqId: record.rfqId,
+      bidder: record.bidder,
+      price: record.price,
+      deliverySeconds: record.deliverySeconds,
+      proposalHash: record.proposalHash,
+      salt: again.salt,
+      derivedBy: record.derivedBy,
+      saltSource: record.saltSource,
+    },
+  };
 }
 
 export const CONNECT_TO_REVEAL_SAY =
@@ -287,10 +359,9 @@ export type SenderVerdict = { may: true; bidder: Hex } | { may: false; say: stri
  * Whether the connected account may SEND this reveal, which is a different question from who may
  * derive its secret.
  *
- * The two differ in two ordinary cases and they are the cases this surface exists for: a Safe's
- * salt is signed by an owner's ordinary wallet while the Safe is the bidder, and an EOA's salt may
- * have been signed by whichever colleague placed the bid. `revealBid` hashes `msg.sender` into the
- * preimage, so there is exactly one account that can send and it is the one the commitment names.
+ * For a Safe's bid the person at the keyboard may well be connected as an owner. `revealBid` hashes
+ * `msg.sender` into the preimage, so there is exactly one account that can send and it is the one
+ * the commitment names.
  *
  * A function and not a disabled button, because a disabled button is a rendering decision and this
  * is the condition on the call that spends the gas and decides whether a deposit comes back.
@@ -301,24 +372,81 @@ export function mayRevealFrom(secret: RevealSecret, connected: string | null): S
   return { may: true, bidder: secret.bidder };
 }
 
+export const FILE_NAMES_SUBJECT_SAY =
+  "The bid being read is the one named inside the reveal file you uploaded, and not the wallet connected now — this browser holds no record of a bid from that wallet. If the file is not this company's bid for this tender, remove it: everything on this panel is about the address the file names.";
+
+export type RevealSubject =
+  | { subject: Hex; from: "record" | "file" | "connected" }
+  | { subject: null; from: "nobody" };
+
 /**
- * The address whose bid the chain is asked about.
+ * The address whose bid the chain is asked about, and WHY it is that address.
  *
- * The record's bidder before the file's before the connected wallet, which is the brief's own order
- * of candidates applied to the question of WHOSE commitment to read. It matters because the
- * connected wallet is not always the bidder: an owner connected to re-derive a Safe's secret would
- * otherwise make the surface read `getBid` about the owner, find nothing, and tell a company with a
- * live sealed bid that it never placed one. With no record and no file the connected address is the
- * only address there is, and asking about it is how a bidder on a fresh machine is told to upload
- * the file rather than told nothing.
+ * THE BIDDER'S OWN RECORD OUTRANKS AN UPLOADED FILE, ALWAYS. A file is untrusted input, and review
+ * found what happens when it chooses the subject: upload a file naming a stranger and `getBid` is
+ * read for the stranger, so a bidder with a deposit to recover can be shown "This bid has already
+ * been revealed… Nothing further is needed" about somebody else's bid — and since every
+ * `reveal: false` branch hides the file input, the only way back was a page reload. Nothing could be
+ * stolen that way (the chain hashes `msg.sender`, the file reaches no signature, and `getBid` is
+ * public) but a bidder who believes it stops, and the deadline takes the deposit.
+ *
+ * So the record wins. A file may still NAME the subject when this browser holds no record, because
+ * that is the lost-browser case the whole surface exists for — but then `from` says so, the surface
+ * must say whose bid it is reading, and the file must stay removable from every branch. Those two
+ * obligations are why this returns a reason and not just an address.
+ *
+ * The connected wallet is last and is the only answer that needs no artifact at all.
  */
 export function revealSubject(
   candidates: { record: RevealSecret | null; file: RevealSecret | null },
   connected: Hex | null,
-): Hex | null {
-  return candidates.record?.bidder ?? candidates.file?.bidder ?? connected;
+): RevealSubject {
+  if (candidates.record !== null) return { subject: candidates.record.bidder, from: "record" };
+  if (candidates.file !== null) return { subject: candidates.file.bidder, from: "file" };
+  if (connected !== null) return { subject: connected, from: "connected" };
+  return { subject: null, from: "nobody" };
 }
 
+/**
+ * The record this browser holds FOR THIS SUBJECT, and nothing else.
+ *
+ * `loadBid` keys storage by the bidder, so for every record this application writes the key and the
+ * record's own `bidder` agree. A hand-edited record where they disagree would otherwise oscillate:
+ * the subject is derived from the record while the record is loaded for the subject, so each render
+ * would flip between two addresses. It is refused instead, which costs a hand-edited record its
+ * shortcut and leaves the file — a legitimate recovery — untouched.
+ */
+export function recordForSubject(loaded: SavedBid | null, subject: Hex | null): SavedBid | null {
+  if (loaded === null || subject === null) return null;
+  return same(loaded.bidder, subject) ? loaded : null;
+}
+
+/** The figures a candidate would open the bid at, for the line that says what is about to be sent. */
+export function revealFigures(secret: RevealSecret): string {
+  let price: string;
+  try {
+    // 6 decimals, USDC's own scale and the scale the preimage uses.
+    const units = BigInt(secret.price);
+    const whole = units / 1_000_000n;
+    const fraction = (units % 1_000_000n).toString().padStart(6, "0");
+    price = `${whole}.${fraction} USDC`;
+  } catch {
+    // The record comes out of this browser's own storage, where a truncated value is possible and
+    // must not take down the line that explains what is about to be revealed.
+    price = `${secret.price} (unreadable)`;
+  }
+  // EXACT, not rounded to whole days. The first draft used `Math.round(seconds / 86_400)`, which
+  // reads "0 days" for eight hours and "2 days" for thirty-six — on the one line whose job is to
+  // let a bidder check that what is about to be revealed is what they bid.
+  const delivery =
+    secret.deliverySeconds % 86_400 === 0
+      ? `${secret.deliverySeconds / 86_400} days to deliver`
+      : `${secret.deliverySeconds} seconds to deliver`;
+  return `${price} · ${delivery}`;
+}
+
+export const NO_FILE_CHOSEN_SAY =
+  "No file was read, so nothing was checked. Choose the JSON file this application downloaded when the bid was sealed.";
 export const FILE_NOT_JSON_SAY =
   "That file is not the reveal file: its contents are not JSON at all. The reveal file is the one this application downloaded when the bid was sealed, named sealedrfq-bid-<tender>-<address>.json.";
 export const fileFieldSay = (field: string) =>
@@ -333,7 +461,9 @@ const DECIMAL_UNITS = /^[0-9]{1,39}$/;
 const whole = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
 /**
- * The downloaded reveal file, read into a candidate secret.
+ * The downloaded reveal file, read into a candidate secret. A null text is "no file was chosen",
+ * which is a refusal with its own sentence rather than a silent return — it lives here, where it
+ * can be tested, instead of in the component where it could not be.
  *
  * IT TAKES THE FIELDS IT NEEDS AND TOLERATES THE REST. The file is a serialised `SavedBid` and that
  * shape is going to GROW — the receipt and the reveal file are deliberately one artifact, so the
@@ -351,12 +481,21 @@ const whole = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) &
  * THE FILE'S OWN `commitHash` IS NOT READ EITHER, and `RevealSecret` has no field for it. It is the
  * file's claim about itself; the chain's is the authority, and `revealable` recomputes.
  *
+ * `saltSource` AND `derivedBy` ARE CARRIED BUT INERT, which is why a file that predates them is
+ * read as random rather than refused. Nothing consults a FILE's copy of either: `mayRederive` and
+ * `revealPlan`'s own `mayDerive` read the localStorage record and only the record, so a crafted
+ * `saltSource: "signature"` with a `derivedBy` in a file reaches no decision and can provoke no
+ * wallet prompt. They are parsed because the panel displays what the record says, and validated
+ * when present because a value that is there and unreadable is a corrupt file. That inertness — and
+ * not "random is the safer reading" — is why the degradation is safe in both directions.
+ *
  * THE PRICE MUST BE A STRING, which is the one field where tolerance would be a bug. `buildSavedBid`
  * writes it as a decimal string because JSON has no bigint, and a price in millionths of a USDC
  * passes 2^53 well inside `uint128` — so a JSON number would be parsed as a double and silently
  * rounded, giving a preimage that recomputes to a hash nothing matches. It is refused instead.
  */
-export function readRevealFile(text: string): RevealFileRead {
+export function readRevealFile(text: string | null): RevealFileRead {
+  if (text === null) return { ok: false, say: NO_FILE_CHOSEN_SAY };
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -383,10 +522,6 @@ export function readRevealFile(text: string): RevealFileRead {
   if (typeof f.salt !== "string" || !HEX_32.test(f.salt)) {
     return { ok: false, say: fileFieldSay("secret") };
   }
-  // The two display fields. A file that predates them reads as random and names nobody, exactly as
-  // `loadBid` treats a record that predates them: random offers no re-derivation, which is the safe
-  // answer, and refusing the file over a field the transaction never uses would cost the deposit it
-  // is the recovery for. A value that is PRESENT and unreadable is a corrupt file and is refused.
   let saltSource: SavedBid["saltSource"] = "random";
   if (f.saltSource !== undefined && f.saltSource !== null) {
     if (f.saltSource !== "signature" && f.saltSource !== "random") {
