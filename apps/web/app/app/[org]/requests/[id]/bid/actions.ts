@@ -1,6 +1,5 @@
 "use server";
 
-import { createHash } from "node:crypto";
 import { optionalTenant } from "@/lib/v2/tenant";
 import { putDocument } from "@sealedrfq/db/documents";
 import type { Hex } from "viem";
@@ -48,9 +47,16 @@ export const tooLargeSay = (limit: number) =>
  * `documents.sha256` already use. Those columns hold bare hex; this value crosses into viem as a
  * `Hex` for the chain, so it carries the `0x` prefix, as the manifest root and rubric hash do.
  *
+ * The hash is the one `putDocument` returns, so the store that holds the document is the single
+ * source of it. `requestId` is the route's, bound by the page with `.bind(null, requestId)`; it is
+ * never read from the form, because it decides where the record lands and a caller controls a form.
+ *
  * Every refusal that costs nothing happens before the file's bytes are read.
  */
-export async function attachProposalAction(form: FormData): Promise<ProposalResult> {
+export async function attachProposalAction(
+  requestId: string,
+  form: FormData,
+): Promise<ProposalResult> {
   const session = await optionalTenant();
   if (!session.readable) return { ok: false, say: SESSION_UNREADABLE_SAY };
   if (!session.signedIn) return { ok: false, say: SIGNED_OUT_SAY };
@@ -64,11 +70,11 @@ export async function attachProposalAction(form: FormData): Promise<ProposalResu
   if (file.size > limit) return { ok: false, say: tooLargeSay(limit) };
 
   const bytes = Buffer.from(await file.arrayBuffer());
-  const requestId = form.get("requestId");
+  let stored: Awaited<ReturnType<typeof putDocument>>;
   try {
-    await putDocument(tenant.userId, {
+    stored = await putDocument(tenant.userId, {
       orgId: tenant.orgId,
-      requestId: typeof requestId === "string" && requestId ? requestId : null,
+      requestId,
       filename: file.name,
       bytes,
     });
@@ -76,5 +82,5 @@ export async function attachProposalAction(form: FormData): Promise<ProposalResu
     console.error("a bid proposal could not be stored", e);
     return { ok: false, say: NOT_STORED_SAY };
   }
-  return { ok: true, proposalHash: `0x${createHash("sha256").update(bytes).digest("hex")}` };
+  return { ok: true, proposalHash: `0x${stored.sha256}` };
 }
