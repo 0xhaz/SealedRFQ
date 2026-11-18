@@ -2,7 +2,7 @@ import { type SavedBid, computeCommitment } from "@/lib/bidStore";
 import type { Phase } from "@/lib/rfq";
 import { deriveSecretOrRefusal } from "@/lib/v2/bidCommit";
 import type { BidEligibility } from "@/lib/v2/bidEligibility";
-import type { Hex } from "viem";
+import { type Hex, formatUnits } from "viem";
 
 /**
  * Opening a sealed bid, with the chain as the only oracle.
@@ -202,8 +202,10 @@ export type RevealPlan = {
  * RE-DERIVATION IS OFFERED ONLY WHERE THE RECORD SAYS A SIGNATURE MADE THE SALT, and only where it
  * names the address that signed. `saltSource` is a recorded fact and not a guess: a Safe is sealed
  * with a random salt, so a Safe's record says `"random"` and offering it a re-derivation would
- * offer a recovery nobody can perform. A record that predates the field reads as random for the
- * same reason — `loadBid` defaults it that way — and random means the file is the only recovery.
+ * offer a recovery nobody can perform. The two conditions are equivalent for every record this
+ * application has ever written — `derivedBy` and `saltSource` landed in the same commit, and a
+ * signature always names its signer — so what distinguishes them is a HAND-EDITED record that says
+ * one and shows the other. The recorded source wins there, which is the whole point of recording it.
  *
  * It also needs the record's OTHER fields. A signature re-derives the salt alone; the price, the
  * delivery time and the proposal hash come from the record beside it, so with no record there is
@@ -421,15 +423,20 @@ export function recordForSubject(loaded: SavedBid | null, subject: Hex | null): 
   return same(loaded.bidder, subject) ? loaded : null;
 }
 
-/** The figures a candidate would open the bid at, for the line that says what is about to be sent. */
+/**
+ * The figures a candidate would open the bid at, for the line that says what is about to be sent.
+ *
+ * `formatUnits`, NOT A SECOND IMPLEMENTATION OF IT. The first draft hand-rolled the six-decimal
+ * split and printed `12.500000 USDC` where the commit surface's own `usdc()` — `formatUnits(v, 6)`
+ * — prints `12.5 USDC`. Those two strings are the same number, and they appeared on the two lines
+ * whose entire purpose is letting a bidder check that the reveal matches what they sealed. One
+ * format, from the library function both surfaces had already imported.
+ */
 export function revealFigures(secret: RevealSecret): string {
   let price: string;
   try {
     // 6 decimals, USDC's own scale and the scale the preimage uses.
-    const units = BigInt(secret.price);
-    const whole = units / 1_000_000n;
-    const fraction = (units % 1_000_000n).toString().padStart(6, "0");
-    price = `${whole}.${fraction} USDC`;
+    price = `${formatUnits(BigInt(secret.price), 6)} USDC`;
   } catch {
     // The record comes out of this browser's own storage, where a truncated value is possible and
     // must not take down the line that explains what is about to be revealed.
@@ -443,6 +450,23 @@ export function revealFigures(secret: RevealSecret): string {
       ? `${secret.deliverySeconds / 86_400} days to deliver`
       : `${secret.deliverySeconds} seconds to deliver`;
   return `${price} · ${delivery}`;
+}
+
+/**
+ * Whether the file upload is still worth putting in front of the bidder.
+ *
+ * THE OBVIOUS ANSWER — "only while nothing has opened the commitment" — INSTRUCTS AN ACTION IT THEN
+ * FORBIDS. A reveal whose receipt comes back reverted is told, correctly, that the bid is still
+ * sealed and the next recovery should be tried; and a candidate that matched locally is still
+ * matching, so with the upload hidden there is no next recovery anywhere on screen. A revert proves
+ * that something about the attempt was wrong whatever the local recompute said, which is exactly
+ * when another file is the thing to try.
+ *
+ * So it reappears after a failed attempt, and only then — a bidder with a working candidate and a
+ * live button should not be sent looking for a file they do not need.
+ */
+export function fileStillOffered(attempt: { matched: boolean; failed: boolean }): boolean {
+  return !attempt.matched || attempt.failed;
 }
 
 export const NO_FILE_CHOSEN_SAY =
@@ -481,8 +505,8 @@ const whole = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) &
  * THE FILE'S OWN `commitHash` IS NOT READ EITHER, and `RevealSecret` has no field for it. It is the
  * file's claim about itself; the chain's is the authority, and `revealable` recomputes.
  *
- * `saltSource` AND `derivedBy` ARE CARRIED BUT INERT, which is why a file that predates them is
- * read as random rather than refused. Nothing consults a FILE's copy of either: `mayRederive` and
+ * `saltSource` AND `derivedBy` ARE CARRIED BUT INERT, which is why a file without them is read as
+ * random rather than refused. Nothing consults a FILE's copy of either: `mayRederive` and
  * `revealPlan`'s own `mayDerive` read the localStorage record and only the record, so a crafted
  * `saltSource: "signature"` with a `derivedBy` in a file reaches no decision and can provoke no
  * wallet prompt. They are parsed because the panel displays what the record says, and validated

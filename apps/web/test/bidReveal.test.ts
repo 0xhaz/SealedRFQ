@@ -12,6 +12,7 @@ import {
   RECORD_REJECTED_SAY,
   REVEAL_UNREADABLE_SAY,
   type RevealSecret,
+  fileStillOffered,
   mayRederive,
   mayRevealFrom,
   readRevealFile,
@@ -25,6 +26,7 @@ import {
   revealable,
 } from "../lib/v2/bidReveal";
 import { buildSavedBid } from "../lib/v2/bidSecret";
+import { formatUnits } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 /**
@@ -862,13 +864,28 @@ describe("a candidate viem cannot even encode", () => {
  */
 describe("the figures a candidate would open the bid at", () => {
   it("states the price and the delivery time exactly", () => {
-    expect(revealFigures(sealed())).toBe("12.500000 USDC · 14 days to deliver");
+    expect(revealFigures(sealed())).toBe("12.5 USDC · 14 days to deliver");
+    // Exact to the millionth, which is the scale the preimage itself uses. A price shown rounded
+    // on the line whose purpose is comparison is a line that cannot do its job.
+    expect(revealFigures({ ...sealed(), price: "1" })).toBe("0.000001 USDC · 14 days to deliver");
+    expect(revealFigures({ ...sealed(), price: "12500001" })).toBe(
+      "12.500001 USDC · 14 days to deliver",
+    );
+    // And the delivery time is not rounded to whole days either.
     expect(revealFigures({ ...sealed(), deliverySeconds: 30_000 })).toBe(
-      "12.500000 USDC · 30000 seconds to deliver",
+      "12.5 USDC · 30000 seconds to deliver",
     );
-    expect(revealFigures({ ...sealed(), price: "1" })).toBe(
-      "0.000001 USDC · 14 days to deliver",
-    );
+  });
+
+  /**
+   * THE SAME FORMAT THE COMMIT SURFACE USES, because these two strings meet on the one line whose
+   * entire purpose is letting a bidder check that the reveal matches what they sealed. `CommitBid`
+   * writes `formatUnits(v, 6)` + " USDC"; a second implementation of that printed `12.500000` here
+   * against `12.5` there, which is the same number in two spellings on a comparison line.
+   */
+  it("prints a price the way the commit surface prints it, from the same library function", () => {
+    expect(revealFigures(sealed()).startsWith(`${formatUnits(12_500_000n, 6)} USDC`)).toBe(true);
+    expect(read("lib/v2/bidReveal.ts")).toContain("formatUnits(BigInt(secret.price), 6)");
   });
 
   it("says a stored price it cannot read is unreadable rather than throwing", () => {
@@ -963,7 +980,13 @@ describe("the reveal surface asks the functions rather than restating them", () 
     const src = code(REVEAL);
     const call = src.slice(src.indexOf("revealPlan({"), src.indexOf("const use ="));
     expect(call.length).toBeGreaterThan(0);
-    expect(call).toContain("commitHash: target.commitHash,");
+    // `sealedCommitment` is the chain's own hash, and only while the chain still calls it sealed —
+    // the one value that is both the thing candidates are judged against and the authority on
+    // whether judging them is still worth anything.
+    expect(call).toContain("commitHash: sealedCommitment,");
+    expect(src).toContain(
+      "const sealedCommitment = target !== null && target.reveal ? target.commitHash : null;",
+    );
     // Nowhere in the component is a commitment read off a record or a file. Those hashes are claims
     // the artifacts make about themselves; the chain's is the authority.
     expect(src).not.toMatch(/\brecord\??\.commitHash/);
@@ -1001,11 +1024,44 @@ describe("the reveal surface asks the functions rather than restating them", () 
     // re-asserts the sender, so a check for the name anywhere would survive the gate losing it.
     expect(gate).toContain("use !== null");
     expect(gate).toContain("sender?.may === true");
-    // And nothing is offered once a hash exists, because a second reveal can only revert.
-    expect(gate).toContain("sent === undefined");
     expect(src).toContain("const use = plan?.use");
     expect(src).toContain("mayRevealFrom(use.secret");
     expect(src).toMatch(/disabled=\{[^}]*!canReveal/);
+  });
+
+  /**
+   * AND IT IS THE CHAIN THAT SAYS WHETHER A REVEAL IS STILL WORTH SENDING — not a count of what
+   * this tab has already tried.
+   *
+   * Round 1 ended the gate with `sent === undefined` and this test asserted that mechanism, which
+   * locked in a defect: a receipt that came back reverted leaves the bid sealed and tells the
+   * bidder to try the next recovery, and a submission this page could not confirm may never have
+   * landed — both left a live unrevealed commitment behind a dead button, with the test holding the
+   * button shut. So the assertion is pointed at the RULE: `revealTarget` turns `getBid().revealed`
+   * into "nothing to open", `sealedCommitment` is that answer, and the gate asks it. Breaking this
+   * now means breaking a statement about the chain.
+   */
+  it("asks the chain whether the bid is still sealed, and not whether this tab has tried before", () => {
+    const src = code(REVEAL);
+    const gate = src.slice(src.indexOf("const canReveal ="), src.indexOf("async function reveal("));
+    expect(gate).toContain("sealedCommitment !== null");
+    // The chain's answer and nothing else. A term about what this browser has sent would reinstate
+    // the latch, so the gate may not mention it at all.
+    expect(gate).not.toContain("sent");
+    // And `sealedCommitment` IS the chain's answer: null the moment `getBid` reports `revealed`.
+    expect(src).toContain(
+      "const sealedCommitment = target !== null && target.reveal ? target.commitHash : null;",
+    );
+    expect(revealTarget({ ok: true, commitHash: COMMITTED, revealed: true })).toEqual({
+      reveal: false,
+      say: "This bid has already been revealed, and the registry has its price and delivery time. Nothing further is needed and nothing is offered: a second reveal would only revert, and the deposit is settled with the award rather than with the reveal.",
+    });
+    // A bidder whose earlier attempt is unaccounted for is told so AND allowed to try again, which
+    // is both true statements at once. The round-1 requirement is the other half of the same note.
+    expect(src).toContain("{EARLIER_ATTEMPT_SAY}");
+    expect(read(REVEAL)).toContain(
+      "A reveal was already submitted from this page and this page does not know what became of it. The chain still reports this bid as sealed, so it is still revealable and the button below is live: if the earlier transaction lands first this one reverts and costs only its gas, which is cheaper than a reveal window that closes. Reload if you would rather read the chain fresh.",
+    );
   });
 
   /**
@@ -1059,15 +1115,56 @@ describe("the reveal surface asks the functions rather than restating them", () 
     expect(src).toContain('setStage("unconfirmed")');
     // The same rule on the commit surface, so this is a mirror and not a second invention.
     expect(code(COMMIT)).toContain("setSent(txHash)");
-    // And the three sentences this adds, written out.
     expect(read(REVEAL)).toContain(
-      "Your wallet submitted the reveal and returned its hash, so the transaction exists — what failed is this page reading its receipt. Do not send it again: check the chain below, and if it landed the panel will say the bid is already revealed. A second reveal would revert, and sending one from a different wallet would revert too.",
+      "Your wallet submitted the reveal and returned its hash, so the transaction exists — what failed is this page reading its receipt. Check the chain below before doing anything else: if it landed, the panel will say the bid is already revealed and nothing further is needed. If it did not land the reveal is offered again, because a commitment the chain still reports as sealed is still revealable, and a second transaction that arrives after the first costs only its gas.",
     );
+    expect(src).toContain("{REVEAL_UNCONFIRMED_SAY}");
+  });
+
+  /**
+   * THREE OUTCOMES AND THREE STATEMENTS. A receipt that cannot be READ and a receipt that came back
+   * REVERTED are different facts: the first leaves a transaction whose fate is unknown, the second
+   * leaves a bid that is definitely still sealed with the gas definitely spent. Folding them into
+   * one sentence is the same class of lie finding 2 was about, so each has its own branch, its own
+   * sentence and its own place on screen.
+   */
+  it("tells a reverted receipt apart from one it could not read, and from a success", () => {
+    const src = code(REVEAL);
+    const body = revealBody(src);
+    // The revert is decided from the receipt's own status, after the wait and separately from it.
+    expect(body).toContain('if (status !== "success") {');
+    expect(body).toContain("setMessage(REVEAL_REVERTED_SAY)");
+    expect(body.indexOf("setMessage(REVEAL_UNCONFIRMED_SAY)")).toBeLessThan(
+      body.indexOf("setMessage(REVEAL_REVERTED_SAY)"),
+    );
+    // Three terminal states, three different things said.
+    for (const stage of ['setStage("done")', 'setStage("unconfirmed")', 'setStage("failed")']) {
+      expect([stage, body.includes(stage)]).toEqual([stage, true]);
+    }
     expect(read(REVEAL)).toContain(
       "The reveal transaction was mined and reverted, so the bid is still sealed and the gas is spent. The registry recomputes the commitment from the price, the delivery time, the proposal hash and the secret, over the account that sent it — so a revert here means one of those is not what the commitment hides. Try the next recovery below before the reveal window closes.",
     );
     expect(read(REVEAL)).toContain(
       "Revealed. The registry now holds your price and your delivery time, and they are compared against the other revealed bids at award. Keep the reveal file until the tender is awarded and your deposit is settled.",
+    );
+    // AND BOTH ARE RENDERED. Round 1's report claimed every render site was asserted; for these two
+    // it was not, which is worse than the gap because it stops the next person looking.
+    expect(src).toContain("{REVEAL_SENT_SAY}");
+    expect(src).toContain("{message}");
+  });
+
+  /**
+   * AND A BIDDER TOLD TO TRY THE NEXT RECOVERY CAN SEE ONE. The upload used to render only while
+   * nothing had opened the commitment — so a reverted attempt whose candidate still matched locally
+   * printed "try the next recovery below" with no recovery below it and a dead button above it.
+   */
+  it("puts the file back on offer after an attempt fails, so the advice can be followed", () => {
+    expect(fileStillOffered({ matched: false, failed: false })).toBe(true);
+    expect(fileStillOffered({ matched: true, failed: false })).toBe(false);
+    expect(fileStillOffered({ matched: true, failed: true })).toBe(true);
+    expect(fileStillOffered({ matched: false, failed: true })).toBe(true);
+    expect(code(REVEAL)).toContain(
+      'fileStillOffered({ matched: use !== null, failed: stage === "failed" })',
     );
   });
 
@@ -1087,6 +1184,14 @@ describe("the reveal surface asks the functions rather than restating them", () 
     expect(read(REVEAL)).toContain(
       "Removing the file puts this panel back to the bid your own browser and your connected wallet point at. It sends nothing and deletes nothing from your disk.",
     );
+    // AND IT REALLY DOES PUT IT BACK. The subject falls back record → file → connected and the
+    // record is loaded FOR the subject, so a file naming an address this browser happens to hold a
+    // record for left that record deciding the subject after the file was gone — a reload-only
+    // state, which is the shape of defect this control exists to prevent.
+    const drop = src.slice(src.indexOf("function dropFile()"), src.indexOf("if (stage === "));
+    expect(drop).toContain("setFile(null)");
+    expect(drop).toContain("setRecord(null)");
+    expect(drop).toContain("setDerived(null)");
   });
 
   /** A stale re-derivation must not be judged against a different bid's commitment. */
@@ -1113,7 +1218,8 @@ describe("the reveal surface asks the functions rather than restating them", () 
     );
     const src = code(REVEAL);
     expect(src).toContain("{CONNECT_TO_LOOK_SAY}");
-    expect(src).toContain("{READING_COMMITMENT_SAY}");
+    // Rendered where there is nothing else to show yet, which is the only place it means anything.
+    expect(src).toMatch(/target === null \?[\s\S]{0,120}\{READING_COMMITMENT_SAY\}/);
   });
 
   /** The page renders what was decided, as its own header comment requires of it. */

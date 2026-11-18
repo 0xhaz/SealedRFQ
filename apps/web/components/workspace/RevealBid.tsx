@@ -7,6 +7,7 @@ import {
   type CommitmentRead,
   FILE_NAMES_SUBJECT_SAY,
   type RevealSecret,
+  fileStillOffered,
   mayRederive,
   mayRevealFrom,
   readRevealFile,
@@ -85,13 +86,15 @@ type Stage = "idle" | "signing" | "sending" | "done" | "unconfirmed" | "failed";
 export const REVEAL_SENT_SAY =
   "Revealed. The registry now holds your price and your delivery time, and they are compared against the other revealed bids at award. Keep the reveal file until the tender is awarded and your deposit is settled.";
 export const REVEAL_UNCONFIRMED_SAY =
-  "Your wallet submitted the reveal and returned its hash, so the transaction exists — what failed is this page reading its receipt. Do not send it again: check the chain below, and if it landed the panel will say the bid is already revealed. A second reveal would revert, and sending one from a different wallet would revert too.";
+  "Your wallet submitted the reveal and returned its hash, so the transaction exists — what failed is this page reading its receipt. Check the chain below before doing anything else: if it landed, the panel will say the bid is already revealed and nothing further is needed. If it did not land the reveal is offered again, because a commitment the chain still reports as sealed is still revealable, and a second transaction that arrives after the first costs only its gas.";
 export const REVEAL_REVERTED_SAY =
   "The reveal transaction was mined and reverted, so the bid is still sealed and the gas is spent. The registry recomputes the commitment from the price, the delivery time, the proposal hash and the secret, over the account that sent it — so a revert here means one of those is not what the commitment hides. Try the next recovery below before the reveal window closes.";
 export const CONNECT_TO_LOOK_SAY =
   "Connect a wallet to open a sealed bid. Which bid there is to open, and which account may open it, are both facts about an address rather than about your sign-in.";
 export const READING_COMMITMENT_SAY =
   "Reading the commitment this tender holds for your bid, which is what every candidate secret is checked against.";
+export const EARLIER_ATTEMPT_SAY =
+  "A reveal was already submitted from this page and this page does not know what became of it. The chain still reports this bid as sealed, so it is still revealable and the button below is live: if the earlier transaction lands first this one reverts and costs only its gas, which is cheaper than a reveal window that closes. Reload if you would rather read the chain fresh.";
 export const DROP_FILE_SAY =
   "Removing the file puts this panel back to the bid your own browser and your connected wallet point at. It sends nothing and deletes nothing from your disk.";
 
@@ -185,18 +188,26 @@ export function RevealBid({
   }, [look]);
 
   const target = chainBid === null ? null : revealTarget(chainBid);
+  /**
+   * THE COMMITMENT THE CHAIN STILL REPORTS AS SEALED, or null. This is the only thing that says
+   * whether this bid is revealable at all, and it is the authority on BOTH halves of that: which
+   * hash a candidate has to open, and whether the reveal is still worth sending. `revealTarget`
+   * answers null the moment `getBid` says `revealed`, so nothing below has to keep its own count of
+   * what this tab has already tried.
+   */
+  const sealedCommitment = target !== null && target.reveal ? target.commitHash : null;
   /** The three candidates in the one order, each admitted only by the recompute against the chain. */
   const plan =
-    target !== null && target.reveal
-      ? revealPlan({
+    sealedCommitment === null
+      ? null
+      : revealPlan({
           registry,
           // THE CHAIN'S COMMITMENT AND NOTHING ELSE. A record's or a file's own hash is its claim
           // about itself; substituting one here would replace the oracle with the thing being
           // judged, which is the single rule this surface is named for.
-          commitHash: target.commitHash,
+          commitHash: sealedCommitment,
           candidates: { record, derived, file },
-        })
-      : null;
+        });
   const use = plan?.use ?? null;
   /** Whether the connected account may SEND it, which is not whether a secret was found. */
   const sender = use === null ? null : mayRevealFrom(use.secret, address ?? null);
@@ -206,18 +217,31 @@ export function RevealBid({
   const busy = stage === "signing" || stage === "sending";
 
   /**
-   * THE GATE. A candidate that opened the chain's commitment, and an account the registry will
-   * accept as its sender. They are separate conditions because they fail separately: the right
-   * secret from the wrong wallet is exactly as doomed as the wrong secret from the right one. And
-   * nothing is offered once a hash exists, because a second reveal can only revert.
+   * THE GATE. A commitment the CHAIN still reports as sealed, a candidate that opens it, and an
+   * account the registry will accept as its sender. They are separate conditions because they fail
+   * separately: the right secret from the wrong wallet is exactly as doomed as the wrong secret
+   * from the right one.
+   *
+   * WHAT IS DELIBERATELY NOT IN HERE IS `sent`. Round 1 ended this expression with
+   * `sent === undefined` and the comment "a second reveal can only revert", which was false in the
+   * two states round 1 itself added: a receipt that came back reverted leaves the bid sealed and
+   * tells the bidder to try the next recovery, and a submission this page could not confirm may
+   * never have landed at all. Both left a live unrevealed commitment behind a dead button — the
+   * dead end this surface had already been fixed for once, recreated on the transaction half.
+   *
+   * Whether a reveal is still worth sending is a question about the chain, and `sealedCommitment`
+   * is the chain's answer: `revealTarget` turns `getBid().revealed` into null the moment the reveal
+   * lands, so nothing here needs to keep its own count of what this tab has tried. A bidder whose
+   * earlier attempt's fate is unknown is TOLD that and allowed to try again, which is both true
+   * statements at once rather than one of them.
    */
   const canReveal =
+    sealedCommitment !== null &&
     use !== null &&
     sender?.may === true &&
     isConnected &&
     !wrongChain &&
-    !busy &&
-    sent === undefined;
+    !busy;
 
   async function reveal() {
     const chosen = plan?.use ?? null;
@@ -315,9 +339,20 @@ export function RevealBid({
     setFile(parsed.secret);
   }
 
-  /** The way back out of a file that named the wrong bid. It is why no branch here is a dead end. */
+  /**
+   * The way back out of a file that named the wrong bid. It is why no branch here is a dead end.
+   *
+   * AND IT CLEARS THE RECORD WITH IT, which is not tidiness. The subject falls back record → file →
+   * connected, and the record is loaded FOR the subject — so a file that named another address for
+   * which this browser happens to hold a record left that record deciding the subject after the
+   * file was gone. Dropping both lets the subject fall back to the connected wallet and the effect
+   * reload the record for it, which is the only thing that makes this control the way back it says
+   * it is. The derivation goes too: it belongs to a record that is no longer the subject's.
+   */
   function dropFile() {
     setFile(null);
+    setRecord(null);
+    setDerived(null);
     setMessage(undefined);
   }
 
@@ -509,7 +544,7 @@ export function RevealBid({
                 </div>
               )}
 
-              {use === null && (
+              {fileStillOffered({ matched: use !== null, failed: stage === "failed" }) && (
                 <div className="panel-body">
                   <label className="field full" htmlFor="revealFile">
                     Upload the reveal file you downloaded when you sealed this bid
@@ -551,6 +586,14 @@ export function RevealBid({
                   application never holds a key.
                 </span>
               </div>
+
+              {sent !== undefined && (
+                <div className="note warn" role="alert">
+                  <b>An earlier attempt is unaccounted for.</b> {EARLIER_ATTEMPT_SAY}
+                  <br />
+                  <span className="mono-sm">{sent}</span>
+                </div>
+              )}
 
               {message && (
                 <div className="note warn" role="alert">
