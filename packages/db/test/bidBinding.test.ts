@@ -57,8 +57,18 @@ const CLOSED = "bbbbbbbb-0000-4000-8000-000000000001";
 const OPEN = "bbbbbbbb-0000-4000-8000-000000000002";
 /** Published to nobody: no `pack_versions` row at all, so there is no deadline to have passed. */
 const UNPUBLISHED = "bbbbbbbb-0000-4000-8000-000000000003";
-/** The instrument that minted the closed tender's second version; 0023 requires one above ordinal 1. */
+/**
+ * THE TENDER THAT STRADDLES `now()`: version 1 closed two days ago, version 2 closes next week.
+ *
+ * This is the only fixture that tells `max(deadline_at)` from `min(deadline_at)`, and it is the
+ * case 0038's header reasons about — an extension by addendum, which is the ordinary procurement
+ * act that produces exactly this shape. Without it the aggregate could be swapped for `min` and
+ * every test stayed green, which is the one surviving mutant review found.
+ */
+const EXTENDED = "bbbbbbbb-0000-4000-8000-000000000004";
+/** The instruments that minted the second versions; 0023 requires one above ordinal 1. */
 const AMENDMENT = "dddddddd-0000-4000-8000-000000000001";
+const EXTENSION = "dddddddd-0000-4000-8000-000000000002";
 
 /** Obviously fake hashes; nothing here is a key. Lower-case, as 0038's CHECKs require. */
 const H = (label: string) => `0x${label.repeat(64).slice(0, 64)}` as `0x${string}`;
@@ -93,21 +103,27 @@ beforeEach(async () => {
     INSERT INTO requests (id, org_id, type, status, title, description, invite_only) VALUES
       ('${CLOSED}','${ORG_BUYER}','RFQ','open','Closed tender','Bidding on this one is over.', false),
       ('${OPEN}','${ORG_BUYER}','RFQ','open','Open tender','Bidding on this one is still open.', false),
-      ('${UNPUBLISHED}','${ORG_BUYER}','RFQ','draft','Unpublished tender','No pack published yet.', true);
+      ('${UNPUBLISHED}','${ORG_BUYER}','RFQ','draft','Unpublished tender','No pack published yet.', true),
+      ('${EXTENDED}','${ORG_BUYER}','RFQ','open','Extended tender','Version 1 has closed; version 2 has not.', false);
     INSERT INTO request_invitations (request_id, org_id) VALUES
       ('${CLOSED}','${ORG_A}'), ('${CLOSED}','${ORG_B}'),
-      ('${OPEN}','${ORG_A}'), ('${OPEN}','${ORG_B}');
+      ('${OPEN}','${ORG_A}'), ('${OPEN}','${ORG_B}'),
+      ('${EXTENDED}','${ORG_A}');
     -- Two versions on the closed tender, the later one closing later: the pack's deadlines are
     -- strictly increasing, which is what checkDeadlineMove enforces and what makes
     -- max(deadline_at) and "the newest version's deadline" the same value today. The addendum is
     -- here because 0023 requires one for any ordinal above 1 — a version above the first exists
     -- only because an instrument minted it — not because this file has anything to say about it.
     INSERT INTO addenda (id, request_id, org_id, number, summary, issued_by) VALUES
-      ('${AMENDMENT}','${CLOSED}','${ORG_BUYER}',1,'Deadline extended by two days.','${BUYER}');
+      ('${AMENDMENT}','${CLOSED}','${ORG_BUYER}',1,'Deadline extended by two days.','${BUYER}'),
+      ('${EXTENSION}','${EXTENDED}','${ORG_BUYER}',1,'Deadline extended past today.','${BUYER}');
     INSERT INTO pack_versions (request_id, org_id, ordinal, manifest_root, deadline_at, rubric_hash, addendum_id) VALUES
       ('${CLOSED}','${ORG_BUYER}',1,'${V1_ROOT}', now() - interval '3 days', '${H("a")}', NULL),
       ('${CLOSED}','${ORG_BUYER}',2,'${V2_ROOT}', now() - interval '1 day',  '${H("a")}', '${AMENDMENT}'),
-      ('${OPEN}','${ORG_BUYER}',1,'${OPEN_ROOT}', now() + interval '7 days', '${H("b")}', NULL);
+      ('${OPEN}','${ORG_BUYER}',1,'${OPEN_ROOT}', now() + interval '7 days', '${H("b")}', NULL),
+      -- STRADDLING now(): one deadline behind it, one ahead. See EXTENDED.
+      ('${EXTENDED}','${ORG_BUYER}',1,'${V1_ROOT}', now() - interval '2 days', '${H("c")}', NULL),
+      ('${EXTENDED}','${ORG_BUYER}',2,'${V2_ROOT}', now() + interval '5 days', '${H("c")}', '${EXTENSION}');
     -- Seeded privileged, because writing another organisation's binding is exactly what the
     -- application role is not allowed to do. Supplier A priced the superseded version of the closed
     -- pack and Supplier B the current one, so the buyer's read has something to tell apart.
@@ -116,7 +132,8 @@ beforeEach(async () => {
       ('${CLOSED}','${ORG_B}','${V2_ROOT}','${TERMS}','0xtx-b-closed', now() - interval '36 hours'),
       ('${OPEN}','${ORG_A}','${OPEN_ROOT}','${TERMS}','0xtx-a-open', now() - interval '1 hour'),
       ('${OPEN}','${ORG_B}','${OPEN_ROOT}','${TERMS}','0xtx-b-open', now() - interval '30 minutes'),
-      ('${UNPUBLISHED}','${ORG_A}','${V1_ROOT}','${TERMS}','0xtx-a-unpub', now());
+      ('${UNPUBLISHED}','${ORG_A}','${V1_ROOT}','${TERMS}','0xtx-a-unpub', now()),
+      ('${EXTENDED}','${ORG_A}','${V1_ROOT}','${TERMS}','0xtx-a-extended', now() - interval '3 hours');
   `);
 });
 
@@ -141,16 +158,27 @@ afterEach(async () => {
     { request_id: OPEN, org_id: ORG_A, manifest_root: OPEN_ROOT },
     { request_id: OPEN, org_id: ORG_B, manifest_root: OPEN_ROOT },
     { request_id: UNPUBLISHED, org_id: ORG_A, manifest_root: V1_ROOT },
+    { request_id: EXTENDED, org_id: ORG_A, manifest_root: V1_ROOT },
   ]);
-  const deadlines = await admin.query<{ request_id: string; passed: boolean | null }>(
-    `SELECT r.id AS request_id, (max(v.deadline_at) < now()) AS passed
+  // BOTH ENDS of each pack, not only the latest: `EXTENDED` is a fixture only while its earliest
+  // deadline is behind `now()` and its latest ahead of it, and a fixture that drifted to one side
+  // would silently stop telling `max` from `min`.
+  const deadlines = await admin.query<{
+    request_id: string;
+    earliest_passed: boolean | null;
+    latest_passed: boolean | null;
+  }>(
+    `SELECT r.id AS request_id,
+            (min(v.deadline_at) < now()) AS earliest_passed,
+            (max(v.deadline_at) < now()) AS latest_passed
        FROM requests r LEFT JOIN pack_versions v ON v.request_id = r.id
       GROUP BY r.id ORDER BY r.id`,
   );
   expect(deadlines.rows).toEqual([
-    { request_id: CLOSED, passed: true },
-    { request_id: OPEN, passed: false },
-    { request_id: UNPUBLISHED, passed: null },
+    { request_id: CLOSED, earliest_passed: true, latest_passed: true },
+    { request_id: OPEN, earliest_passed: false, latest_passed: false },
+    { request_id: UNPUBLISHED, earliest_passed: null, latest_passed: null },
+    { request_id: EXTENDED, earliest_passed: true, latest_passed: false },
   ]);
 });
 
@@ -169,12 +197,15 @@ withDb("the connection itself", () => {
 withDb("a bidding company", () => {
   /** Whatever this session can see of the table, by its own policy and not through 0038's function. */
   const ownRows = (userId: string, orgId: string) =>
-    withTenant(userId, orgId, async (q) =>
-      (
-        await q.query<{ request_id: string; org_id: string; manifest_root: string }>(
-          "SELECT request_id, org_id, manifest_root FROM bid_bindings ORDER BY request_id, org_id",
-        )
-      ).rows,
+    withTenant(
+      userId,
+      orgId,
+      async (q) =>
+        (
+          await q.query<{ request_id: string; org_id: string; manifest_root: string }>(
+            "SELECT request_id, org_id, manifest_root FROM bid_bindings ORDER BY request_id, org_id",
+          )
+        ).rows,
     );
 
   it("reads its own binding and not another bidder's", async () => {
@@ -182,6 +213,7 @@ withDb("a bidding company", () => {
       { request_id: CLOSED, org_id: ORG_A, manifest_root: V1_ROOT },
       { request_id: OPEN, org_id: ORG_A, manifest_root: OPEN_ROOT },
       { request_id: UNPUBLISHED, org_id: ORG_A, manifest_root: V1_ROOT },
+      { request_id: EXTENDED, org_id: ORG_A, manifest_root: V1_ROOT },
     ]);
     // Supplier B's rows exist — `afterEach` proves it — and Supplier A sees none of them, not even
     // that they are there. On a sealed tender the count of bindings is the count of bids.
@@ -194,13 +226,16 @@ withDb("a bidding company", () => {
   it("cannot reach a rival's binding by naming it", async () => {
     // URL guessing, modelled the way `tenancy.test.ts` models it: ask for the row by key rather
     // than listing, so a policy that filters a list but not a lookup would show up.
-    const rows = await withTenant(SUP_A_USER, ORG_A, async (q) =>
-      (
-        await q.query("SELECT manifest_root FROM bid_bindings WHERE request_id = $1 AND org_id = $2", [
-          CLOSED,
-          ORG_B,
-        ])
-      ).rows,
+    const rows = await withTenant(
+      SUP_A_USER,
+      ORG_A,
+      async (q) =>
+        (
+          await q.query(
+            "SELECT manifest_root FROM bid_bindings WHERE request_id = $1 AND org_id = $2",
+            [CLOSED, ORG_B],
+          )
+        ).rows,
     );
     expect(rows).toEqual([]);
   });
@@ -216,9 +251,7 @@ withDb("a bidding company", () => {
       "SELECT manifest_root, terms_hash, commit_tx FROM bid_bindings WHERE request_id = $1 AND org_id = $2",
       [UNPUBLISHED, ORG_B],
     );
-    expect(rows).toEqual([
-      { manifest_root: V2_ROOT, terms_hash: TERMS, commit_tx: "0xcommitted" },
-    ]);
+    expect(rows).toEqual([{ manifest_root: V2_ROOT, terms_hash: TERMS, commit_tx: "0xcommitted" }]);
   });
 
   it("has its hashes stored in one spelling, so a comparison is a comparison", async () => {
@@ -247,6 +280,65 @@ withDb("a bidding company", () => {
         ),
       ),
     ).rejects.toThrow(/row-level security/i);
+  });
+
+  /**
+   * The module's own sentence for that refusal, which until this test was the one sentence in
+   * `bidBinding.ts` nothing asserted — in a module whose docstring states the rule that every
+   * sentence is asserted as a literal string. Asserted as the literal, not as the imported
+   * constant: an imported constant only proves the module agrees with itself.
+   *
+   * REACHED BY NAMING AN ORGANISATION THE SESSION IS NOT IN, which is the only way to reach it,
+   * because the accessor writes the session's own `orgId` and never a caller's: `app.active_org()`
+   * is then NULL, the INSERT policy refuses, and Postgres's 42501 carries no "permission denied",
+   * so the mapping separates it from a missing grant.
+   */
+  it("says so in its own words when the organisation named is not one this session acts for", async () => {
+    await expect(
+      recordBidBinding(SUP_A_USER, ORG_B, {
+        requestId: UNPUBLISHED,
+        manifestRoot: V2_ROOT,
+        termsHash: TERMS,
+        commitTx: "0xforged",
+      }),
+    ).rejects.toThrow(
+      "a bid binding is recorded in your own organisation's name, and that one is not it",
+    );
+    // Non-vacuous: nothing was written, and the same call for the organisation the session IS in
+    // succeeds — so the refusal is about the naming and not about the row.
+    expect(
+      (
+        await admin.query("SELECT 1 FROM bid_bindings WHERE request_id = $1 AND org_id = $2", [
+          UNPUBLISHED,
+          ORG_B,
+        ])
+      ).rowCount,
+    ).toBe(0);
+    await expect(
+      recordBidBinding(SUP_B_USER, ORG_B, {
+        requestId: UNPUBLISHED,
+        manifestRoot: V2_ROOT,
+        termsHash: TERMS,
+        commitTx: "0xmine",
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("has its commit transaction stored as it is validated, with no surrounding space", async () => {
+    // The CHECK bounds `btrim(commit_tx)`, so an untrimmed value would be validated on one string
+    // and stored as another — the inconsistency the two hashes beside it do not have, since they
+    // are normalised before the write.
+    await recordBidBinding(SUP_B_USER, ORG_B, {
+      requestId: UNPUBLISHED,
+      manifestRoot: V2_ROOT,
+      termsHash: TERMS,
+      commitTx: "  0xpadded\n",
+    });
+    const { rows } = await admin.query(
+      "SELECT commit_tx FROM bid_bindings WHERE request_id = $1 AND org_id = $2",
+      [UNPUBLISHED, ORG_B],
+    );
+    expect(rows).toEqual([{ commit_tx: "0xpadded" }]);
   });
 
   it("cannot rewrite what it already recorded, because that is a fact and not a draft", async () => {
@@ -313,6 +405,116 @@ withDb("the buyer, while bidding is still open", () => {
     );
     expect(rows[0].n).toBe("1");
   });
+
+  /**
+   * THE AGGREGATE IS `max` AND NOT `min`, which is the judgement 0038's header argues hardest for
+   * and the one nothing else in this file pins.
+   *
+   * An extension by addendum produces exactly this pack: version 1's deadline is behind us and
+   * version 2's is not, so a read keyed on the earliest deadline would open at the moment the pack
+   * was superseded rather than at the moment bidding ends — handing the buyer every rival's priced
+   * version while the tender they extended is still taking bids. Every other fixture has all its
+   * deadlines on one side of `now()`, so `min` would answer identically for all of them.
+   */
+  it("is refused them on a tender whose earliest deadline has passed but whose latest has not", async () => {
+    expect(await bindingsForOpening(BUYER, ORG_BUYER, EXTENDED)).toEqual([]);
+
+    // Non-vacuous: the binding is there, and the pack really does straddle `now()` — one deadline
+    // behind it, one ahead. Without this read a dropped fixture would look like the rule holding.
+    const { rows } = await admin.query<{
+      n: string;
+      earliest_passed: boolean;
+      latest_passed: boolean;
+    }>(
+      `SELECT (SELECT count(*)::text FROM bid_bindings WHERE request_id = $1) AS n,
+              (min(v.deadline_at) < now()) AS earliest_passed,
+              (max(v.deadline_at) < now()) AS latest_passed
+         FROM pack_versions v WHERE v.request_id = $1`,
+      [EXTENDED],
+    );
+    expect(rows).toEqual([{ n: "1", earliest_passed: true, latest_passed: false }]);
+  });
+});
+
+withDb("the instant the deadline falls on", () => {
+  /**
+   * `deadline_at = now()` READS AS CLOSED, and that is deliberate rather than incidental.
+   *
+   * 0038 compares `v_closes > pg_catalog.now()`, so equality is not "still open". That agrees with
+   * the chain, which is the only authority on when bidding ends:
+   * `contracts/src/rfq/RFQBase.sol:50` is `if (block.timestamp < r.bidDeadline) return
+   * Phase.Bidding;` — at the instant the timestamp equals the deadline the tender is no longer in
+   * `Phase.Bidding`, so `commitBid` is already refused and there is no bid left to protect.
+   * `>=` here would withhold the bindings for one second longer than the contract accepts a bid,
+   * which is a disagreement between the record and the thing the record is about.
+   *
+   * IT IS TESTED INSIDE ONE TRANSACTION because that is the only way to hit the instant: `now()`
+   * is the transaction's start time and is therefore the same value in the UPDATE below and inside
+   * the function. The transaction is rolled back, so the fixture the rest of the file reasons about
+   * is untouched — `afterEach` checks that.
+   */
+  it("is the closed side of the line, which is the side the contract puts it on", async () => {
+    const c = await admin.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("SELECT set_config('app.current_user_id', $1, true)", [BUYER]);
+      await c.query("SELECT set_config('app.current_org_id', $1, true)", [ORG_BUYER]);
+      // The open tender's one deadline moved to exactly this transaction's `now()`.
+      await c.query("UPDATE pack_versions SET deadline_at = now() WHERE request_id = $1", [OPEN]);
+      const atTheInstant = await c.query<{ equal: boolean }>(
+        "SELECT max(deadline_at) = now() AS equal FROM pack_versions WHERE request_id = $1",
+        [OPEN],
+      );
+      // The premise of the test, asserted and not assumed: the deadline IS the current instant.
+      expect(atTheInstant.rows).toEqual([{ equal: true }]);
+
+      const seen = await c.query("SELECT org_id FROM app.bid_bindings_at_opening($1)", [OPEN]);
+      expect(seen.rows).toEqual([{ org_id: ORG_A }, { org_id: ORG_B }]);
+    } finally {
+      await c.query("ROLLBACK");
+      c.release();
+    }
+  });
+});
+
+withDb("the function called directly, as a grantee that is not this module", () => {
+  /**
+   * A LITERAL NULL, through the privileged pool, because `bindingsForOpening` cannot send one: its
+   * uuid guard refuses `null` before any query. `EXECUTE` is granted to a ROLE and not to this
+   * file, so the SQL boundary has to fail closed on its own — the next caller may be a route, a
+   * psql session, or a view.
+   *
+   * WHAT THIS TEST DOES AND DOES NOT PIN, said plainly because the distinction cost a review
+   * finding. It pins the ANSWER: a NULL request discloses nothing. It does NOT pin the
+   * `p_request IS NULL OR` term, and no behavioural test can — `app.owns_request(NULL)` is
+   * `EXISTS (… WHERE r.id = NULL)`, which is `false` and never NULL, so the ownership branch
+   * already refuses a NULL on its own, and `max(deadline_at)` over no rows is NULL, so the deadline
+   * branch refuses it a second time. The term is defence at the boundary that does not depend on
+   * either of those internals staying true, and the catalogue assertion below ("holds the buyer's
+   * read in a pinned SECURITY DEFINER function") is what holds it in place.
+   */
+  it("discloses nothing for a NULL request", async () => {
+    const c = await admin.connect();
+    try {
+      // In a transaction, as `withTenant` does it: `set_config(…, true)` is transaction-local, and
+      // outside one every statement is its own transaction, so the session would be unset again by
+      // the time the function ran. A session-level setting would instead ride the pooled connection
+      // into whatever borrowed it next.
+      await c.query("BEGIN");
+      await c.query("SELECT set_config('app.current_user_id', $1, true)", [BUYER]);
+      await c.query("SELECT set_config('app.current_org_id', $1, true)", [ORG_BUYER]);
+      const nothing = await c.query("SELECT org_id FROM app.bid_bindings_at_opening(NULL)");
+      expect(nothing.rows).toEqual([]);
+      // Non-vacuous on the same connection, with the same session: a real closed tender answers.
+      const something = await c.query("SELECT org_id FROM app.bid_bindings_at_opening($1)", [
+        CLOSED,
+      ]);
+      expect(something.rows).toEqual([{ org_id: ORG_A }, { org_id: ORG_B }]);
+    } finally {
+      await c.query("ROLLBACK");
+      c.release();
+    }
+  });
 });
 
 withDb("the buyer, once bidding has closed", () => {
@@ -342,9 +544,9 @@ withDb("the buyer, once bidding has closed", () => {
   it("gets nothing for a tender that does not exist, and says no more than that", async () => {
     // Same answer as "not yours", by design: a caller holding a uuid must not be able to tell a
     // tender that exists from one that does not.
-    expect(await bindingsForOpening(BUYER, ORG_BUYER, "cccccccc-0000-4000-8000-00000000ffff")).toEqual(
-      [],
-    );
+    expect(
+      await bindingsForOpening(BUYER, ORG_BUYER, "cccccccc-0000-4000-8000-00000000ffff"),
+    ).toEqual([]);
   });
 
   it("is refused an id that is not a tender id at all", async () => {
@@ -398,9 +600,19 @@ withDb("what the database will not store", () => {
     await expect(insertAs(V2_ROOT, "0xnope", "0xtx")).rejects.toThrow(
       /bid_bindings_terms_hash_prefixed/,
     );
-    await expect(insertAs(V2_ROOT, TERMS, "   ")).rejects.toThrow(
+    await expect(insertAs(V2_ROOT, TERMS, "   ")).rejects.toThrow(/bid_bindings_commit_tx_present/);
+  });
+
+  it("refuses a commit transaction longer than the bound, which is the other end of the same CHECK", async () => {
+    // BOTH ends of `BETWEEN 1 AND 128`, because the blank case above would pass with the upper
+    // bound deleted. 129 characters: one past, so the assertion is about the bound and not about
+    // some much larger number.
+    await expect(insertAs(V2_ROOT, TERMS, "0".repeat(129))).rejects.toThrow(
       /bid_bindings_commit_tx_present/,
     );
+    // Non-vacuous: 128 is accepted, so the refusal above is the bound and not the column refusing
+    // long strings generally.
+    await expect(insertAs(V2_ROOT, TERMS, "0".repeat(128))).resolves.toBeTruthy();
   });
 
   it("names each refused shape in its own sentence through the module", async () => {
@@ -509,6 +721,47 @@ withDb("the schema this depends on", () => {
     ]);
   });
 
+  /**
+   * BOTH CASCADES, which 0038's header argues at length and nothing tested.
+   *
+   * The claim being pinned is narrow and worth restating, because the grants above make the
+   * opposite-sounding one: a binding cannot be *rewritten*, and it is deliberately not claimed that
+   * it cannot *disappear*. It goes with the tender and it goes with the company, which is the right
+   * answer for a tenant that no longer exists and for a draft thrown away — and `RESTRICT` would
+   * instead make this table the thing that refuses to let a company be removed.
+   *
+   * Each runs in a rolled-back transaction, so the fixture the rest of the file reasons about is
+   * untouched and `afterEach` can still assert it. Through the privileged pool, because neither
+   * delete is reachable from the application role: `organizations` has no DELETE policy at all, and
+   * the published-pack protection (0022) is what stands between a buyer and the other one.
+   */
+  const cascade = async (sql: string, params: string[], remaining: string) => {
+    const c = await admin.connect();
+    try {
+      await c.query("BEGIN");
+      // The premise first: there is something here to lose.
+      const before = await c.query<{ n: string }>("SELECT count(*)::text AS n FROM bid_bindings");
+      expect(before.rows[0].n).toBe("6");
+      await c.query(sql, params);
+      const after = await c.query<{ n: string }>("SELECT count(*)::text AS n FROM bid_bindings");
+      expect(after.rows[0].n).toBe(remaining);
+    } finally {
+      await c.query("ROLLBACK");
+      c.release();
+    }
+  };
+
+  it("lets a binding go with the tender it is about", async () => {
+    // The unpublished tender, because `pack_versions.request_id` is ON DELETE RESTRICT: a published
+    // tender cannot be deleted at all, which is 0022's protection and not this table's.
+    await cascade("DELETE FROM requests WHERE id = $1", [UNPUBLISHED], "5");
+  });
+
+  it("lets a binding go with the company that recorded it", async () => {
+    // Supplier A holds four of the six: one on each tender.
+    await cascade("DELETE FROM organizations WHERE id = $1", [ORG_A], "2");
+  });
+
   it("keys a binding on the tender and the bidding company together", async () => {
     const { rows } = await admin.query(
       `SELECT conname, pg_get_constraintdef(oid) AS def
@@ -537,6 +790,17 @@ withDb("the schema this depends on", () => {
     // `pack_versions` under a pinned path would resolve through `pg_temp` first, which is the forged
     // temp table 0019 was written for.
     expect(rows[0].src).toMatch(/app\.owns_request\(p_request\)/);
+    // The NULL term, pinned HERE because no behavioural test can pin it: both branches already
+    // refuse a NULL on their own, so it is defence at the SQL boundary that survives either of
+    // them changing. See "discloses nothing for a NULL request" for the argument in full.
+    expect(rows[0].src).toMatch(/p_request IS NULL OR NOT app\.owns_request\(p_request\)/);
+    // The aggregate, pinned here as well as behaviourally by the straddling fixture: `min` would
+    // open the read at the moment a pack was superseded instead of at the moment bidding ends.
+    expect(rows[0].src).toMatch(/pg_catalog\.max\(v\.deadline_at\)/);
+    expect(rows[0].src).not.toMatch(/pg_catalog\.min\(/);
+    // `>` and not `>=`: the instant the deadline falls on is the closed side, as the contract has
+    // it (`contracts/src/rfq/RFQBase.sol:50`). Asserted so the tightening reads as a change.
+    expect(rows[0].src).toMatch(/v_closes > pg_catalog\.now\(\)/);
     expect(rows[0].src).toMatch(/public\.pack_versions/);
     expect(rows[0].src).toMatch(/public\.bid_bindings/);
     // Named tables rather than a generic "any unqualified FROM", because the body's own prose

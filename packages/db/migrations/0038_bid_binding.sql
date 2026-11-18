@@ -133,6 +133,29 @@ CREATE POLICY bid_bindings_records_own ON bid_bindings FOR INSERT WITH CHECK (
 -- not-yet-closed branch on NULL — so it is tested explicitly. An unpublished tender therefore
 -- discloses nothing through here, which matters because a draft's bindings would be rows about a
 -- tender no supplier has seen.
+--
+-- WHICH SIDE OF THE INSTANT THE DEADLINE FALLS ON: `>` and not `>=`, so `deadline_at = now()` reads
+-- as CLOSED and the bindings are disclosed. That is the permissive direction of the comparison, so
+-- it needs a reason, and the reason is that the chain is the only authority on when bidding ends:
+-- `contracts/src/rfq/RFQBase.sol:50` is `if (block.timestamp < r.bidDeadline) return
+-- Phase.Bidding;`. At the instant the timestamp equals the deadline the tender is already out of
+-- `Phase.Bidding` and `commitBid` is already refused, so there is no bid left for the signal to
+-- influence. `>=` would hold the record back for one second after the contract had stopped taking
+-- bids, which is the record disagreeing with the thing it is a record of. Tightening this to `>=`
+-- therefore looks like hardening and is a divergence; `test/bidBinding.test.ts` pins the instant
+-- inside one transaction, where `now()` is fixed, because no fixture can otherwise sit on it.
+--
+-- WHAT THIS CONDITION DOES NOT DO, because as stated above it implies more than it delivers.
+-- Nothing refuses an addendum after the bid deadline has passed, and `checkDeadlineMove` permits a
+-- strictly later deadline — so a buyer can read every binding the moment bidding closes and THEN
+-- extend, holding exactly the signal this condition exists to withhold while the tender takes bids
+-- again. That is consistent with this system's stated posture rather than a hole in it:
+-- sub-project 2's spec offers "after-the-fact re-checkability rather than enforcement", and
+-- reopening a closed tender is a public, versioned, attributable act — a numbered instrument, a new
+-- manifest root, a notification to every downloader. So this condition withholds the signal from a
+-- buyer who behaves ordinarily, and records rather than prevents the act of a buyer who does not.
+-- A gate on amending a closed tender would be a different instrument, in the migration that
+-- introduces closing as a state.
 CREATE OR REPLACE FUNCTION app.bid_bindings_at_opening(p_request uuid)
   RETURNS TABLE (org_id uuid, manifest_root text, terms_hash text, committed_at timestamptz)
   LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS

@@ -135,13 +135,19 @@ export async function recordBidBinding(
   // what a manifest root looks like, and it answers through `asBidBindingError` below.
   const manifestRoot = input.manifestRoot.toLowerCase();
   const termsHash = input.termsHash.toLowerCase();
+  // Trimmed, so the value stored is the value validated: 0038's CHECK bounds `btrim(commit_tx)`,
+  // and writing the untrimmed string would mean the column was checked on one string and holds
+  // another. It is the same normalise-then-write the two hashes above get, and the reason is the
+  // same — a transaction id with a stray newline is the same transaction, and a reader comparing
+  // this against a chain's own spelling would find it was not.
+  const commitTx = input.commitTx.trim();
 
   try {
     await withTenant(userId, orgId, async (q) => {
       await q.query(
         `INSERT INTO bid_bindings (request_id, org_id, manifest_root, terms_hash, commit_tx)
          VALUES ($1, $2, $3, $4, $5)`,
-        [input.requestId, orgId, manifestRoot, termsHash, input.commitTx],
+        [input.requestId, orgId, manifestRoot, termsHash, commitTx],
       );
     });
   } catch (e) {
@@ -215,7 +221,8 @@ function asBidBindingError(e: unknown): Error {
   };
   // 23514 check_violation: 0038's three CHECKs, each its own fact about its own value.
   if (code === "23514") {
-    if (constraint === "bid_bindings_manifest_root_prefixed") return new BidBindingError(NOT_A_ROOT);
+    if (constraint === "bid_bindings_manifest_root_prefixed")
+      return new BidBindingError(NOT_A_ROOT);
     if (constraint === "bid_bindings_terms_hash_prefixed") {
       return new BidBindingError(NOT_A_TERMS_HASH);
     }
