@@ -122,3 +122,7 @@ export * from "./qualificationBinding.js";
 // cycle: its callers are the two Concordium routes, which already import from here, and it is the
 // question they must ask before a seat is claimed for an address.
 export * from "./orgWallet.js";
+// What a bid answered — the pack version priced and the terms accepted — from the root for the same
+// reason and with the same cycle. Its readers are the bid surface and the buyer's opening view,
+// which is where `describeBinding` finally gets something to compare.
+export * from "./bidBinding.js";
