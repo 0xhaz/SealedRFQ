@@ -1,7 +1,9 @@
 import { AttachProposal } from "@/components/workspace/AttachProposal";
 import { CommitBid } from "@/components/workspace/CommitBid";
+import { RevealBid } from "@/components/workspace/RevealBid";
 import { chain } from "@/lib/chain";
 import { type TenderFacts, eligibilityWithoutBidder } from "@/lib/v2/bidCommit";
+import { revealOffered } from "@/lib/v2/bidReveal";
 import { readBidTender } from "@/lib/v2/bidTender";
 import { requireOrg } from "@/lib/v2/tenant";
 import { documentsForRequest } from "@sealedrfq/db/documents";
@@ -129,6 +131,22 @@ export default async function BidPage({
   const verdict = eligibilityWithoutBidder(facts);
 
   if (!verdict.can) {
+    // The reveal phase is not a refusal, it is the other half of the same bid. `revealOffered` is
+    // the decision — asked of the VERDICT, so a buyer on its own tender and a company that never
+    // registered are still refused, because `bidEligibility` rules on both before it looks at the
+    // phase at all.
+    if (revealOffered(verdict, facts)) {
+      return (
+        <>
+          {head}
+          <RevealBid
+            rfqId={Number(tender.rfqId)}
+            registry={tender.registry}
+            chainId={tender.chainId}
+          />
+        </>
+      );
+    }
     return (
       <>
         {head}
