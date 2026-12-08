@@ -14,11 +14,51 @@ cd "$(dirname "$0")/.."
 # tables the Clerk webhook populates — and sharing one database silently deletes a developer's own
 # workspace every time the tests run.
 DB=${DB:-sealedrfq}
-C="docker exec -i sealedrfq-pg psql -U sealedrfq -d $DB -q -v ON_ERROR_STOP=1"
+
+# Where to apply them. Two shapes, because there are two kinds of database this runs against.
+#
+# Unset, it is the local container, which is every developer and the test suite — unchanged.
+#
+# `ADMIN_DATABASE_URL` points it at a managed Postgres instead: Supabase, RDS, anything reachable
+# with `psql`. The URL carries the superuser credentials and is read from the environment and never
+# an argument, because an argument lands in shell history and in the process list where every other
+# user on the host can read it with `ps`.
+#
+# IT MUST BE A SESSION CONNECTION AND NOT A TRANSACTION POOLER. The loop below hands psql whole
+# files under `--single-transaction`, and this script creates a role — a transaction pooler assigns
+# a different backend per transaction and refuses or silently misplaces both. On Supabase that is
+# the direct connection or the session pooler (port 5432), never port 6543. The application uses
+# the transaction pooler; this does not.
+if [ -n "${ADMIN_DATABASE_URL:-}" ]; then
+  C="psql ${ADMIN_DATABASE_URL} -q -v ON_ERROR_STOP=1"
+  WHERE="${ADMIN_DATABASE_URL##*@}"   # host and database only; the credentials are not echoed
+else
+  C="docker exec -i sealedrfq-pg psql -U sealedrfq -d $DB -q -v ON_ERROR_STOP=1"
+  WHERE="$DB"
+fi
+
+# The password the application's own role will use. Locally a known string; anywhere else it has to
+# come from the environment, and a managed database must not be left on the local default.
 APP_PASSWORD=${APP_DB_PASSWORD:-localdev}
+if [ -n "${ADMIN_DATABASE_URL:-}" ] && [ "$APP_PASSWORD" = "localdev" ]; then
+  echo "refusing: set APP_DB_PASSWORD to something other than the local default before migrating a" >&2
+  echo "remote database. That password is what the deployed application authenticates with." >&2
+  exit 1
+fi
 
 if [ "${1:-}" = "--reset" ]; then
-  echo "resetting schema in $DB"
+  # NOT AGAINST A REMOTE, EVER, AND NOT BEHIND A FLAG EITHER. `--reset` drops the public schema and
+  # the application role; against a managed database that is the deployment's data and the
+  # credential the running application authenticates with, gone, with no undo and no prompt. There
+  # is no legitimate reason to reach for it there — a hosted database is re-created from the
+  # provider's console if it truly has to be — so this refuses rather than asking.
+  if [ -n "${ADMIN_DATABASE_URL:-}" ]; then
+    echo "refusing: --reset drops the public schema and the sealedrfq_app role, and" >&2
+    echo "ADMIN_DATABASE_URL points at a database outside this machine. Reset the local container" >&2
+    echo "instead, or re-create the remote database from your provider's console." >&2
+    exit 1
+  fi
+  echo "resetting schema in $WHERE"
   $C -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public; DROP SCHEMA IF EXISTS app CASCADE;" >/dev/null
   $C -c "DROP ROLE IF EXISTS sealedrfq_app;" >/dev/null
 fi
@@ -83,4 +123,4 @@ done
 # LOGIN is granted after the migrations so the application's connection owns nothing and cannot
 # bypass row-level security. Connecting as the table owner would disable every policy silently.
 $C -c "ALTER ROLE sealedrfq_app LOGIN PASSWORD '${APP_PASSWORD}';" >/dev/null
-echo "app role ready (sealedrfq_app) on $DB"
+echo "app role ready (sealedrfq_app) on $WHERE"
