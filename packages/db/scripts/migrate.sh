@@ -15,6 +15,46 @@ cd "$(dirname "$0")/.."
 # workspace every time the tests run.
 DB=${DB:-sealedrfq}
 
+# THE TWO REMOTE SETTINGS MAY BE WRITTEN DOWN RATHER THAN EXPORTED. Migrating a managed database
+# needs `ADMIN_DATABASE_URL` and `APP_DB_PASSWORD`, and typing both `export` lines at a prompt puts
+# a superuser URL and a fresh credential into shell history. So they are also read from
+# `.env.local` and then `.env` at the repository root — both gitignored — and an exported
+# environment variable always wins over the file, so `DB=... ADMIN_DATABASE_URL=... ./migrate.sh`
+# still means what it says.
+#
+# THE FILE IS PARSED, NOT SOURCED, and that is the whole reason for the loop below. `source .env`
+# runs the file as shell, so a password containing `$`, a backtick or `;` is expanded or executed:
+# `p@ss$word` silently becomes `p@ss`, the role is created with a password nobody can reproduce,
+# and the symptom arrives later as a deployed application that cannot authenticate. Reading
+# `KEY=VALUE` and assigning it keeps every byte that was written down. Nothing in the file is
+# executed, which also means a dotfile cannot run commands as the person migrating.
+#
+# ONLY THOSE TWO KEYS ARE TAKEN. `DB` deliberately is not: which database gets migrated stays an
+# explicit choice on the command line rather than something a stale line in a dotfile can redirect.
+ROOT=$(cd ../.. && pwd)
+for envfile in "$ROOT/.env.local" "$ROOT/.env"; do
+  [ -f "$envfile" ] || continue
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%$'\r'}        # a file last edited on Windows ends every line with a carriage return
+    line=${line#export }      # `export KEY=VALUE` is how these get written down by hand
+    case "$line" in
+      ADMIN_DATABASE_URL=*|APP_DB_PASSWORD=*) ;;
+      *) continue ;;
+    esac
+    key=${line%%=*}
+    value=${line#*=}
+    # One layer of surrounding quotes: a value containing a space or a `#` needs them in the file
+    # and must not keep them once it is a variable.
+    case "$value" in
+      \"*\") value=${value#\"}; value=${value%\"} ;;
+      \'*\') value=${value#\'}; value=${value%\'} ;;
+    esac
+    if [ -n "${!key:-}" ]; then continue; fi
+    export "$key=$value"
+    echo "  read    $key from ${envfile##*/}"   # the name only; the value is a credential
+  done <"$envfile"
+done
+
 # Where to apply them. Two shapes, because there are two kinds of database this runs against.
 #
 # Unset, it is the local container, which is every developer and the test suite — unchanged.
