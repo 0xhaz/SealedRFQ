@@ -1,9 +1,4 @@
-import {
-  AwardTender,
-  CancelTender,
-  CloseNoAward,
-  SettleDeposits,
-} from "@/components/workspace/AwardControls";
+import { CancelTender, CloseNoAward, SettleDeposits } from "@/components/workspace/AwardControls";
 import { countdown } from "@/lib/rfq";
 import { type OpenedBid, depositsHeld, readOpening, recommendationOf } from "@/lib/v2/opening";
 import { type OpeningOffer, type OpeningShow, openingPlan } from "@/lib/v2/openingPlan";
@@ -13,6 +8,7 @@ import { getRequest } from "@sealedrfq/db/workspace";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { formatUnits } from "viem";
+import { AwardStagingPanel } from "./AwardStagingPanel";
 import { RequestEvaluation } from "./OpeningControls";
 
 export const dynamic = "force-dynamic";
@@ -575,21 +571,48 @@ export default async function OpeningPage({
             </div>
           )}
 
-          {offers("award") && o.evaluation.winner && o.evaluation.payloadHash && (
-            <div className="panel">
-              <div className="head">
-                Award this tender<span className="hint">your signature</span>
-              </div>
-              <AwardTender
-                rfqId={o.rfqId.toString()}
-                registry={o.registry}
-                buyer={o.buyer}
-                winner={o.evaluation.winner}
-                evaluationHash={o.evaluation.payloadHash}
-                rubricHash={o.rubricHash}
-                price={formatUnits(BigInt(o.evaluation.memo?.decision?.amount ?? "0"), 6)}
-              />
-            </div>
+          {/*
+            THE AWARD IS STAGED AND NO LONGER A BUTTON. `RFQRegistry.award()` decides, binds and pays
+            in one transaction, so on chain there is no moment between "we have chosen" and "the
+            money has moved" — the research names that conflation as the defect and the chain already
+            holds the cure, because `award()` refuses without an anchored AWARD_RECOMMENDATION for
+            exactly this winner. Nothing used the first half.
+
+            So this panel walks the sequence instead: declare the standstill, record a named
+            scenario, send every participant their assessment summary, announce the decision — which
+            is the commitment moment, not the award — answer any objection, and then send the
+            transaction. `AwardTender` still exists and is rendered by that panel, at the one point
+            where the record says there is nothing left to refuse.
+
+            IT IS RENDERED IN THE AWARD PHASE AND AFTERWARDS. `offers("award")` is false once a
+            tender reads Awarded, and the staged decision still has a final state to show and a
+            delivery to link to — so the condition is the phase, not the offer.
+          */}
+          {(o.phase === "Award" || o.phase === "Awarded") && (
+            <AwardStagingPanel
+              userId={userId}
+              orgId={orgId}
+              orgSegment={orgSegment}
+              requestId={request.id}
+              isOwner={true}
+              tender={{
+                rfqId: o.rfqId.toString(),
+                registry: o.registry,
+                buyer: o.buyer,
+                rubricHash: o.rubricHash,
+                awardDeadline: o.awardDeadline,
+                chainNow: o.chainNow,
+                recommendation:
+                  rec === "winner" && o.evaluation.winner && o.evaluation.payloadHash
+                    ? {
+                        winner: o.evaluation.winner,
+                        evaluationHash: o.evaluation.payloadHash,
+                        price: o.evaluation.memo?.decision?.amount ?? "0",
+                        tx: o.evaluation.tx ?? null,
+                      }
+                    : null,
+              }}
+            />
           )}
 
           {offers("close-no-award") && (

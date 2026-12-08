@@ -126,3 +126,4 @@ export * from "./orgWallet.js";
 // reason and with the same cycle. Its readers are the bid surface and the buyer's opening view,
 // which is where `describeBinding` finally gets something to compare.
 export * from "./bidBinding.js";
+export * from "./awardStaging.js";

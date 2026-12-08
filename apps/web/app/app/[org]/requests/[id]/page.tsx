@@ -1,3 +1,4 @@
+import { AwardStagingPanel } from "@/app/app/[org]/requests/[id]/opening/AwardStagingPanel";
 import { ChainTenderLinks } from "@/components/workspace/ChainTenderLinks";
 import { RequestActions } from "@/components/workspace/RequestActions";
 import { phaseSays, readTenderPhase } from "@/lib/v2/opening";
@@ -268,6 +269,28 @@ export default async function RequestPage({
                 {tender && <span className="under-button">{phaseSays(tender, false)}</span>}
               </div>
             </div>
+          )}
+          {/*
+            THE ANNOUNCED DECISION, AND THE ONE CONTROL A BIDDER HAS OVER IT.
+            
+            The standstill exists so an unsuccessful bidder can object while an objection is still
+            cheap — and a decision they cannot read is a standstill they cannot use. The opening page
+            is the buyer's alone (a supplier reaching it gets notFound, because the opened prices of
+            a rival's bids are the most valuable thing here to a bidder), so the participant's half
+            of the staging lives on the request page instead.
+            
+            It renders nothing until a decision has been ANNOUNCED: the policy on `award_decisions`
+            admits a participant only once `notice_sent_at` is set, so a draft is invisible here by
+            the database's own answer rather than by this condition.
+          */}
+          {!isOwner && chainLinks.length > 0 && (
+            <AwardStagingPanel
+              userId={userId}
+              orgId={orgId}
+              orgSegment={orgSegment}
+              requestId={request.id}
+              isOwner={false}
+            />
           )}
           {isOwner && request.type === "RFI" && responses.length > 0 && (
             <div className="panel">

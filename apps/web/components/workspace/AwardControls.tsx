@@ -1,5 +1,6 @@
 "use client";
 
+import { recordAwardSent } from "@/app/app/[org]/requests/[id]/opening/stagingActions";
 import { Outcome, WalletGate, useSend, wrongAccount } from "@/components/workspace/txSend";
 import { chain } from "@/lib/chain";
 import { RFQRegistryAbi } from "@sealedrfq/shared";
@@ -57,6 +58,7 @@ export function AwardTender({
   evaluationHash,
   rubricHash,
   price,
+  recordTo,
 }: {
   rfqId: string;
   registry: Hex;
@@ -66,6 +68,19 @@ export function AwardTender({
   rubricHash: Hex;
   /** The recommended price, for the confirmation sentence. Display only; the chain reads the bid. */
   price: string;
+  /**
+   * The staged decision this award executes, so the record can be closed once the chain accepts it.
+   *
+   * WHY THIS COMPONENT KNOWS ABOUT THE RECORD AT ALL. The decision is the point of staging the
+   * award — draft, announced, then done — and an award that lands without being written back leaves
+   * that record stuck at "announced" forever, which is the one state a reader would take to mean
+   * the money has not moved. The hash exists only here, for the moment between the wallet returning
+   * it and the page reloading, so this is the only place the write can be made from.
+   *
+   * It is attempted AFTER the receipt is confirmed and its failure is NOT reported as a failed
+   * award, because the award happened: the sentence names the record and not the transaction.
+   */
+  recordTo?: { requestId: string; decisionId: string };
 }) {
   const { state, send, walletBlocked } = useSend();
   const { address } = useAccount();
@@ -123,10 +138,23 @@ export function AwardTender({
               args: [BigInt(rfqId), winner, evaluationHash, rubricHash],
               chainId: chain.id as never,
             },
-            () =>
-              "Awarded. Your unspent budget has been credited back to you, and the price, your " +
-              "stake and the winner's deposit have moved into the escrow as their performance " +
-              "stake. The engagement has started and its milestones are now the live record.",
+            async (hash) => {
+              const awarded =
+                "Awarded. Your unspent budget has been credited back to you, and the price, your " +
+                "stake and the winner's deposit have moved into the escrow as their performance " +
+                "stake. The engagement has started and its milestones are now the live record.";
+              if (!recordTo) return awarded;
+              const written = await recordAwardSent(recordTo.requestId, {
+                decisionId: recordTo.decisionId,
+                awardTx: hash,
+              });
+              // THE AWARD HAPPENED EITHER WAY. A failed write-back is a gap in the workspace's
+              // record, not a failed transaction, and telling a buyer their award failed because a
+              // row did not save would be the worse of the two mistakes by a long way.
+              return written.ok
+                ? awarded
+                : `${awarded} This workspace could not close the decision record against it (${written.error}) — the award is on chain regardless; reload the page.`;
+            },
           )
         }
       >

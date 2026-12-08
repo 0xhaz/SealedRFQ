@@ -56,8 +56,15 @@ export function useSend() {
   const send = useCallback(
     async (
       request: Parameters<typeof writeContractAsync>[0],
-      /** What to say once the chain has accepted it. */
-      done: (hash: Hex) => string,
+      /**
+       * What to say once the chain has accepted it.
+       *
+       * ASYNC IS PERMITTED, so a caller can write a record back before reporting success — the
+       * award closing its staged decision is the case. It runs only after the receipt confirms,
+       * never on a revert, and anything it throws is reported as the unknown-receipt state below
+       * rather than as a failed transaction, because by then the transaction has succeeded.
+       */
+      done: (hash: Hex) => string | Promise<string>,
     ) => {
       setState({ busy: true, message: null, hash: null });
       let hash: Hex;
@@ -83,7 +90,7 @@ export function useSend() {
           });
           return;
         }
-        setState({ busy: false, message: done(hash), hash });
+        setState({ busy: false, message: await done(hash), hash });
       } catch {
         // THE TRANSACTION WAS SENT. Whatever happened to our reading of the receipt, it is on its
         // way or already in a block, and telling the reader it failed would be worse than saying
