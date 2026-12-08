@@ -14,14 +14,40 @@ import { PostgresChallengeStore } from "../src/presentationChallenges.js";
 const store = new PostgresChallengeStore();
 const admin = new Pool({
   connectionString:
-    process.env.ADMIN_DATABASE_URL ?? "postgres://sealedrfq:localdev@localhost:5433/sealedrfq",
+    process.env.ADMIN_DATABASE_URL ?? "postgres://sealedrfq:localdev@localhost:5433/sealedrfq_test",
 });
+
+/*
+ * SKIP WITHOUT A DATABASE, THE PATTERN EVERY OTHER SUITE IN THIS PACKAGE ALREADY USES.
+ *
+ * This was the one file that did not, and it is why `@sealedrfq/db#test` failed on the first CI run
+ * that ever reached `pnpm test`: the workflow runs no Postgres service, so six tests died on
+ * `ECONNREFUSED 127.0.0.1:5433` while the other twenty-four skipped cleanly. It had been that way
+ * all along and nothing could see it, because CI failed earlier in the pipeline — on `biome check`
+ * since September, then on `pnpm build` — so the test step had never run.
+ *
+ * SKIPPING IS NOT THE SAME AS PASSING, and the warning says so out loud. The properties this file
+ * tests cannot be checked in memory: that the application role cannot touch the table directly, and
+ * that two presentations racing the same challenge cannot both win. A green CI run means the suite
+ * was skipped, not that the race is safe — run it against a real Postgres before trusting either.
+ */
+const reachable = await admin
+  .query("SELECT 1")
+  .then(() => true)
+  .catch(() => false);
+if (!reachable) {
+  console.warn(
+    "\n  skipping presentation challenge tests: no database at localhost:5433." +
+      "\n  The single-statement race and the role's lack of direct access are NOT covered by this run.\n",
+  );
+}
+const withDb = reachable ? describe : describe.skip;
 
 afterAll(async () => {
   await admin.end();
 });
 
-describe("the presentation challenge store", () => {
+withDb("the presentation challenge store", () => {
   it("round-trips a challenge", async () => {
     const c = newChallenge("tender:1:bid", 300);
     await store.issue(c);
