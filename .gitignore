@@ -49,3 +49,4 @@ demo-script.md
 # only has to stop it being added by accident. A trimmed architecture document is published at
 # submission instead; the RFC itself lives beside the repo, not in it.
 docs/architecture_sealedRFQ_V2.md
+.vercel
