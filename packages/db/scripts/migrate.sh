@@ -60,9 +60,15 @@ done
 # Unset, it is the local container, which is every developer and the test suite — unchanged.
 #
 # `ADMIN_DATABASE_URL` points it at a managed Postgres instead: Supabase, RDS, anything reachable
-# with `psql`. The URL carries the superuser credentials and is read from the environment and never
-# an argument, because an argument lands in shell history and in the process list where every other
-# user on the host can read it with `ps`.
+# with `psql`. The URL carries the superuser credentials, so it is taken from the environment or
+# from a gitignored dotfile and never from an argument to this script — an argument would be kept
+# in shell history for anyone who later reads the file.
+#
+# THAT IS NOT THE SAME AS SECRET. The URL is handed to psql on ITS command line below, so while a
+# migration runs the password is visible to anything that can read the process list — `ps` for
+# another user on the same host, or anyone at all on a host with `hidepid` off. This is written for
+# a developer's own machine, where that set is only you. On a shared or multi-tenant host, give
+# psql a `~/.pgpass` entry or PG* environment variables instead of putting the password here.
 #
 # IT MUST BE A SESSION CONNECTION AND NOT A TRANSACTION POOLER. The loop below hands psql whole
 # files under `--single-transaction`, and this script creates a role — a transaction pooler assigns
@@ -70,7 +76,48 @@ done
 # the direct connection or the session pooler (port 5432), never port 6543. The application uses
 # the transaction pooler; this does not.
 if [ -n "${ADMIN_DATABASE_URL:-}" ]; then
-  C="psql ${ADMIN_DATABASE_URL} -q -v ON_ERROR_STOP=1"
+  # FIND A psql, because the remote path is the only one that needs one on this machine. The local
+  # path runs psql INSIDE the container, so a developer can have migrated this schema for months
+  # without ever installing a client — and then meets `psql: command not found` on the one run that
+  # talks to production. Homebrew makes that likelier rather than less: `postgresql@16` and `libpq`
+  # are both keg-only, so a perfectly good client sits in /opt/homebrew/opt/... and never reaches
+  # PATH. Searching those locations is two seconds here against a confusing failure there.
+  #
+  # Set PSQL to override — a specific version, or a client somewhere this list does not guess.
+  if [ -n "${PSQL:-}" ]; then
+    # An explicit PSQL that is not there would otherwise fail as `command not found` at the first
+    # query — the same unhelpful ending this whole block exists to replace.
+    if [ ! -x "$PSQL" ]; then
+      echo "refusing: PSQL is set to '$PSQL', which is not an executable file." >&2
+      exit 1
+    fi
+  else
+    PSQL=$(command -v psql || true)
+  fi
+  if [ -z "$PSQL" ]; then
+    # libpq first: it is the client-only package, so it is the one deliberately installed for this.
+    # The `postgresql@*` globs expand in version order and may match several; any of them can speak
+    # to any server version this schema targets, so the first hit is good enough.
+    for candidate in \
+      /opt/homebrew/opt/libpq/bin/psql /usr/local/opt/libpq/bin/psql \
+      /opt/homebrew/opt/postgresql@*/bin/psql /usr/local/opt/postgresql@*/bin/psql \
+      /Applications/Postgres.app/Contents/Versions/*/bin/psql
+    do
+      if [ -x "$candidate" ]; then
+        PSQL=$candidate
+        break
+      fi
+    done
+  fi
+  if [ -z "$PSQL" ]; then
+    echo "refusing: ADMIN_DATABASE_URL is set, which needs a psql client on this machine, and none" >&2
+    echo "was found on PATH or in the usual Homebrew locations. Install one with:" >&2
+    echo "    brew install libpq" >&2
+    echo "or point PSQL at a client you already have, e.g." >&2
+    echo "    PSQL=/opt/homebrew/opt/postgresql@16/bin/psql ./scripts/migrate.sh" >&2
+    exit 1
+  fi
+  C="$PSQL ${ADMIN_DATABASE_URL} -q -v ON_ERROR_STOP=1"
   WHERE="${ADMIN_DATABASE_URL##*@}"   # host and database only; the credentials are not echoed
 else
   C="docker exec -i sealedrfq-pg psql -U sealedrfq -d $DB -q -v ON_ERROR_STOP=1"
