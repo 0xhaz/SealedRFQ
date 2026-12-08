@@ -1,5 +1,6 @@
 import { ChainTenderLinks } from "@/components/workspace/ChainTenderLinks";
 import { RequestActions } from "@/components/workspace/RequestActions";
+import { phaseSays, readTenderPhase } from "@/lib/v2/opening";
 import { publishable } from "@/lib/v2/publishParams";
 import { requireOrg } from "@/lib/v2/tenant";
 import { auth } from "@clerk/nextjs/server";
@@ -23,7 +24,7 @@ export default async function RequestPage({
   const request = await getRequest(userId, orgId, id);
   if (!request) notFound();
 
-  const [orgs, responses, suppliers, chainLinks] = await Promise.all([
+  const [orgs, responses, suppliers, chainLinks, tender] = await Promise.all([
     myOrganizations(userId),
     responsesFor(userId, orgId, id),
     // Organisations that chose to be listed. Not every organisation: being findable is opt-in.
@@ -31,6 +32,15 @@ export default async function RequestPage({
     // Visible to the owner and to an invited supplier: the policy decides, not this page. An
     // invited supplier needs to reach the escrow and the gate for the tender it was invited to.
     chainTendersForRequest(userId, orgId, id),
+    /*
+     * THE LIVE PHASE, AND THE REASON IT IS READ HERE AT ALL. `requests.status` is
+     * draft/open/closed/converted/cancelled and nothing else; Bidding, Reveal, Award, Awarded,
+     * NoAward and Cancelled are derived from `block.timestamp` by `RFQBase._phase` and exist
+     * nowhere in Postgres. So a tender awarded last week read "open" on this page, which is true
+     * of the request and badly misleading about the tender. `readTenderPhase` is three reads with
+     * no event scan, and answers null — showing nothing — for every state that is not a phase.
+     */
+    readTenderPhase(userId, orgId, id),
   ]);
   // Against the organization acted as, not every organization the user belongs to: acting as A on
   // a request owned by their other organization B must not show B's buyer controls.
@@ -56,6 +66,11 @@ export default async function RequestPage({
         <p className="desk-head-sub">
           {request.type} from {request.org_name ?? "an organisation not shared with you"},{" "}
           {request.status}
+          {tender && (
+            <span className={`badge badge-inline p-${tender.phase.toLowerCase()}`}>
+              {tender.phase}
+            </span>
+          )}
           {request.parent_rfi_id && (
             <>
               {" · converted from "}
@@ -140,6 +155,58 @@ export default async function RequestPage({
                 : "The buyer has not published this request as an on-chain RFQ, or has not recorded which one it became. Either way there is no tender here for you to check."
             }
           />
+          {/*
+            THE OPENING, OFFERED IN EVERY PHASE AND NOT ONLY AFTER THE BIDS ARE OPEN. It is
+            informative throughout — in Bidding it says how many commitments exist and that nobody
+            can read them, and in NoAward-with-status-Open it is the only place in this application
+            from which the escrow can be released. Gated on owning the tender, because the opened
+            prices of a rival's bids are the most valuable thing here to a bidder, and gated on a
+            recorded tender, because with no RFQ number there is nothing to read.
+          */}
+          {isOwner && tender && (
+            <div className="panel">
+              <div className="head">
+                The opening
+                <span className={`badge p-${tender.phase.toLowerCase()}`}>{tender.phase}</span>
+              </div>
+              <div className="panel-body">
+                <Link className="btn" href={`/app/${orgSegment}/requests/${request.id}/opening`}>
+                  Open the bids
+                </Link>
+                <span className="under-button">{phaseSays(tender, true)}</span>
+              </div>
+            </div>
+          )}
+          {/*
+            THE DELIVERY SURFACE, OFFERED TO BOTH SIDES AND GATED ON THE AWARD. An engagement
+            begins in the award transaction itself — the registry hands the price and both stakes to
+            the settlement adapter there — so phase Awarded is exactly when there is something to
+            show, and `readTenderPhase` already answers that in three reads.
+
+            Not gated on owning the tender, deliberately. The supplier has to reach it: they are the
+            one who submits the delivery, and after a rejection they are the only account that can
+            contest it. The workspace cannot tell which participant holds the winning wallet — that
+            would need the reverse address-to-company lookup this schema refuses — so the gate is
+            participation, and the page itself says which account each control needs. Nothing on it
+            is private: the winner, the price and both stakes are public views on the registry.
+          */}
+          {tender?.phase === "Awarded" && (
+            <div className="panel">
+              <div className="head">
+                Delivery<span className="hint">milestones and payment</span>
+              </div>
+              <div className="panel-body">
+                <Link className="btn" href={`/app/${orgSegment}/requests/${request.id}/delivery`}>
+                  Open the engagement
+                </Link>
+                <span className="under-button">
+                  {isOwner
+                    ? "One escrowed job per milestone, opened in turn. You accept or reject each delivery against a reason that is recorded, and if you say nothing the payment releases without you — silence cannot withhold it."
+                    : "If you won this tender, this is where you submit each milestone and where the money is released. A delivery is recorded as a hash you produce; the contract never sees the thing itself."}
+                </span>
+              </div>
+            </div>
+          )}
           {canPublish && chainLinks.length === 0 && (
             <div className="panel">
               <div className="head">
@@ -192,6 +259,13 @@ export default async function RequestPage({
                   downloaded before any transaction is offered. A sealed bid that is never revealed
                   forfeits its deposit, so the file is a gate and not a reminder.
                 </span>
+                {/*
+                  The phase in the supplier's own terms. `phaseSays(…, false)` says what is at stake
+                  for them rather than for the buyer — the Reveal window is a wait for one and a
+                  deadline with a forfeit behind it for the other, and the same sentence cannot
+                  serve both.
+                */}
+                {tender && <span className="under-button">{phaseSays(tender, false)}</span>}
               </div>
             </div>
           )}

@@ -71,7 +71,7 @@ export type BidTenderRead = { ok: true; tender: BidTender } | { ok: false; say: 
  * `recordChainTender` documents as how a mistaken row is superseded. The newest recording is
  * therefore the live one, and `chainTendersForRequest` returns them oldest first.
  */
-function liveLink<T>(links: ReadonlyArray<T>): T | undefined {
+export function liveLink<T>(links: ReadonlyArray<T>): T | undefined {
   return links[links.length - 1];
 }
 
