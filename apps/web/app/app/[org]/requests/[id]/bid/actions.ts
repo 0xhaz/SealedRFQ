@@ -11,7 +11,7 @@ import {
 import { QUALIFICATION_UNREADABLE_SAY, bidderQualified, readBidTender } from "@/lib/v2/bidTender";
 import { bidderAccountType } from "@/lib/v2/bidderWallet";
 import { optionalTenant } from "@/lib/v2/tenant";
-import { BidBindingError, recordBidBinding } from "@sealedrfq/db";
+import { BidBindingError, EnvelopeError, recordBidBinding, registerProposal } from "@sealedrfq/db";
 import { putDocument } from "@sealedrfq/db/documents";
 import { packVersions } from "@sealedrfq/db/packs";
 import { listSigners } from "@sealedrfq/db/signers";
@@ -34,6 +34,8 @@ export const SESSION_UNREADABLE_SAY =
 export const BAD_REQUEST_ID_SAY =
   "this page passed a tender id that is not a valid id, so the proposal was not attached; this is a fault in the page, not in your file";
 export const NO_FILE_SAY = "choose the proposal file to attach to this bid";
+export const NOT_SEALED_SAY =
+  "the proposal was stored but could not be sealed, so it was not attached: an unsealed proposal would be readable by the buyer before bidding closes, which is the one thing attaching it must not do";
 export const EMPTY_FILE_SAY =
   "that proposal file is empty, and a bid cannot commit to a document with nothing in it";
 export const NOT_STORED_SAY =
@@ -58,8 +60,22 @@ export const tooLargeSay = (limit: number) =>
  *
  * It goes into the PRIVATE `documents` store, not the content-addressed pack store. The pack store
  * holds files meant to be read by anyone admitted to a tender; a bidder's proposal is the opposite
- * kind of object. It is sealed until sub-project 2's named unseal, and that seal is row-level
- * security, which stops the buyer's session through the application and not database access.
+ * kind of object. It is sealed until the named unseal, and that seal is row-level security, which
+ * stops the buyer's session through the application and not database access.
+ *
+ * THE SEAL IS REAL AS OF 0042 AND WAS NOT BEFORE IT, which this comment used to assert in the
+ * future tense while the policy said otherwise. `documents_owner_or_buyer` admitted
+ * `app.owns_request(request_id)`, so the buyer could read every proposal from the moment it was
+ * uploaded — during the bidding window, before any reveal. That policy was right about what 0002
+ * wrote it for, an RFI response reaching the person who asked for it; a sealed bid's proposal
+ * inherited it by sharing a table. 0042 narrows the buyer's term with `app.document_unsealed`, and
+ * the registration below is what tells that function this document is an envelope.
+ *
+ * REGISTERING IS PART OF STORING AND NOT PART OF COMMITTING. The proposal must be final before the
+ * commit transaction because `revealBid` binds its hash, so a registration deferred to commit time
+ * would be registering a document the bidder could still have swapped. It is also what makes the
+ * seal apply: an unregistered document is not an envelope, which is exactly how ordinary response
+ * attachments keep reaching the buyer immediately.
  *
  * The hash is sha256 of the uploaded bytes, the algorithm `pack_documents.content_sha256` and
  * `documents.sha256` already use. Those columns hold bare hex; this value crosses into viem as a
@@ -101,6 +117,28 @@ export async function attachProposalAction(
     console.error("a bid proposal could not be stored", e);
     return { ok: false, say: NOT_STORED_SAY };
   }
+  /*
+   * REGISTER IT AS THE QUALITY ENVELOPE, and treat a failure here as a failure of the whole
+   * attachment. The alternative — returning the hash with no registration — would hand the bidder a
+   * hash they could commit to while leaving the document UNSEALED, readable by the buyer during the
+   * bidding window. That is the precise leak 0042 exists to close, so the refusal is better than
+   * the success: nothing is lost but an upload, and the bidder can attach again.
+   *
+   * A SECOND ATTACHMENT IS A REFUSAL, by 0042's primary key, and the sentence says which. The
+   * proposal is final before the commitment binds its hash, so a second one is a different promise.
+   */
+  try {
+    await registerProposal(tenant.userId, tenant.orgId, {
+      requestId,
+      documentId: stored.id,
+      sha256: stored.sha256,
+    });
+  } catch (e) {
+    if (e instanceof EnvelopeError) return { ok: false, say: e.message };
+    console.error("a bid proposal could not be registered as a sealed envelope", e);
+    return { ok: false, say: NOT_SEALED_SAY };
+  }
+
   return { ok: true, proposalHash: `0x${stored.sha256}` };
 }
 

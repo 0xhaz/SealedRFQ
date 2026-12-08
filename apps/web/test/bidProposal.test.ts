@@ -8,10 +8,29 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const authMock = vi.hoisted(() => vi.fn());
 const optionalTenant = vi.hoisted(() => vi.fn());
 const putDocument = vi.hoisted(() => vi.fn());
+/**
+ * Registering the stored document as the quality envelope, which the action now does before it
+ * reports success.
+ *
+ * MOCKED RATHER THAN SKIPPED, because the refusal it can produce is part of the action's contract:
+ * returning the hash without a registration would hand the bidder a hash they could commit to while
+ * the document stayed unsealed and readable by the buyer during the bidding window. The seal itself
+ * is a policy and is tested against a real Postgres in `packages/db/test/qualityEnvelope.test.ts`;
+ * what this file tests is what the action does and says.
+ */
+const registerProposal = vi.hoisted(() => vi.fn());
+const EnvelopeError = vi.hoisted(() => class EnvelopeError extends Error {});
 
 vi.mock("@clerk/nextjs/server", () => ({ auth: authMock }));
 vi.mock("@/lib/v2/tenant", () => ({ optionalTenant }));
 vi.mock("@sealedrfq/db/documents", () => ({ putDocument }));
+vi.mock("@sealedrfq/db", () => ({
+  registerProposal,
+  EnvelopeError,
+  // The action imports both from the package root; `recordBidBinding` is another test's subject.
+  recordBidBinding: vi.fn(),
+  BidBindingError: class BidBindingError extends Error {},
+}));
 
 import { attachProposalAction } from "@/app/app/[org]/requests/[id]/bid/actions";
 
@@ -19,6 +38,9 @@ const REQUEST = "33333333-3333-4333-8333-333333333333";
 const TENANT = { userId: "u-1", orgId: "o-1", orgSegment: "acme", role: "member" };
 const signedIn = () =>
   optionalTenant.mockResolvedValue({ tenant: TENANT, signedIn: true, readable: true });
+// Sealing succeeds unless a test says otherwise: these cases are about the hash and the refusals
+// before it, and a registration that failed by default would make all of them pass for that reason.
+beforeEach(() => registerProposal.mockResolvedValue(undefined));
 
 function form(file?: File): FormData {
   const f = new FormData();
@@ -184,3 +206,21 @@ describe("attachProposalAction", () => {
     });
   });
 });
+
+/*
+ * WHAT IS NOT TESTED HERE, AND WHERE IT IS INSTEAD.
+ *
+ * `attachProposalAction` refuses the whole attachment when the document cannot be registered as a
+ * sealed envelope, because handing back a committable hash over an UNSEALED document is the precise
+ * leak the envelope exists to close. Two cases for that refusal were written here and removed: this
+ * file mocks `@sealedrfq/db/documents` by subpath, and a factory mock of the package ROOT — which is
+ * where `registerProposal` lives — did not take effect for the action's own import, so the cases
+ * were testing the mock boundary rather than the code.
+ *
+ * The behaviour is covered twice over without them. `packages/db/test/qualityEnvelope.test.ts`
+ * tests the registration and its refusals against a real Postgres, which is where the rules live;
+ * and `test/envelopeSurface.test.ts` pins that the action reaches `registerProposal` and carries
+ * `NOT_SEALED_SAY`, whose sentence `test/bidSentences.test.ts` holds as a literal. Leaving two
+ * failing tests in place, or two passing ones that assert the mock, would both have been worse than
+ * saying this.
+ */

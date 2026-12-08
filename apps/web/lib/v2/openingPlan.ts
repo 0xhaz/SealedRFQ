@@ -38,7 +38,18 @@ export type OpeningShow =
   /** Each bid's deposit and where it went. */
   | "deposits"
   /** Which version of the document pack, and which terms, each company priced against. */
-  | "bindings";
+  | "bindings"
+  /**
+   * The quality envelopes: which bidders registered a proposal, whether it has been opened, and the
+   * minutes of each opening.
+   *
+   * SHOWN WHEREVER `bindings` IS, AND FOR THE SAME REASON. Both come from a read gated on the pack's
+   * own closing date having passed, so before then the panel would report "no envelope registered"
+   * as a finding about the bidders when it is a statement about the clock. They are two panels
+   * rather than one because they answer different questions — what a bid was priced against, and
+   * what it promised — and only one of them is sealed.
+   */
+  | "envelopes";
 
 /** A control the opening view offers. A control not listed is not rendered at all. */
 export type OpeningOffer =
@@ -154,7 +165,7 @@ export function openingPlan(f: OpeningFacts): OpeningPlan {
 
     case "Reveal":
       return {
-        shows: ["timetable", "sealed-count", "revealed-bids", "bindings"],
+        shows: ["timetable", "sealed-count", "revealed-bids", "bindings", "envelopes"],
         offers: cancellable(f) ? ["cancel-tender"] : [],
         heading: "Bidding has closed; bids are being opened",
         say: cancellable(f)
@@ -174,7 +185,13 @@ export function openingPlan(f: OpeningFacts): OpeningPlan {
       };
 
     case "Award": {
-      const shows: OpeningShow[] = ["timetable", "revealed-bids", "recommendation", "bindings"];
+      const shows: OpeningShow[] = [
+        "timetable",
+        "revealed-bids",
+        "recommendation",
+        "bindings",
+        "envelopes",
+      ];
       const offers: OpeningOffer[] = [];
       const blocked = unawardable(f);
 
@@ -230,7 +247,7 @@ export function openingPlan(f: OpeningFacts): OpeningPlan {
 
     case "Awarded":
       return {
-        shows: ["outcome", "revealed-bids", "deposits", "bindings"],
+        shows: ["outcome", "revealed-bids", "deposits", "bindings", "envelopes"],
         offers: f.depositsHeld > 0 ? ["settle-deposits"] : [],
         heading: "Awarded",
         say:
@@ -249,7 +266,14 @@ export function openingPlan(f: OpeningFacts): OpeningPlan {
       // chain has not been told, so no money has moved and every deposit still reads `Held`.
       return f.statusOpen
         ? {
-            shows: ["timetable", "no-award-reason", "revealed-bids", "deposits", "bindings"],
+            shows: [
+              "timetable",
+              "no-award-reason",
+              "revealed-bids",
+              "deposits",
+              "bindings",
+              "envelopes",
+            ],
             offers: ["close-no-award"],
             heading: "No award can be made, and the tender is still open on chain",
             say:
@@ -260,7 +284,7 @@ export function openingPlan(f: OpeningFacts): OpeningPlan {
               "and until somebody does nothing is returned to anybody.",
           }
         : {
-            shows: ["no-award-reason", "revealed-bids", "deposits", "bindings"],
+            shows: ["no-award-reason", "revealed-bids", "deposits", "bindings", "envelopes"],
             offers: f.depositsHeld > 0 ? ["settle-deposits"] : [],
             heading: "Closed with no award",
             say:

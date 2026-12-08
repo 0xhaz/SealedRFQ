@@ -1,9 +1,11 @@
 import { CancelTender, CloseNoAward, SettleDeposits } from "@/components/workspace/AwardControls";
+import { LockScoring, OpenEnvelopes } from "@/components/workspace/EnvelopeControls";
 import { countdown } from "@/lib/rfq";
 import { type OpenedBid, depositsHeld, readOpening, recommendationOf } from "@/lib/v2/opening";
 import { type OpeningOffer, type OpeningShow, openingPlan } from "@/lib/v2/openingPlan";
 import { tenderExplorer } from "@/lib/v2/publishLinks";
 import { requireOrg } from "@/lib/v2/tenant";
+import { openingsFor, proposalsAtOpening } from "@sealedrfq/db";
 import { getRequest } from "@sealedrfq/db/workspace";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -61,6 +63,23 @@ export default async function OpeningPage({
   if (request.org_id !== orgId) notFound();
 
   const read = await readOpening(userId, orgId, id);
+  /*
+   * THE QUALITY ENVELOPES AND THE MINUTES OF ANY OPENING HELD OVER THEM.
+   *
+   * Read here rather than inside `readOpening` because they are a different subject with a different
+   * cost: `readOpening` is a chain read with an event scan, and these are two statements from
+   * Postgres. Both answer empty for every state that is not "here they are" — a tender this
+   * organisation does not own, one with no published pack, one still open for bidding — by the same
+   * time condition `bid_bindings_at_opening` carries, so neither can fail this page.
+   */
+  const [envelopes, openings] = await Promise.all([
+    proposalsAtOpening(userId, orgId, id).catch(() => []),
+    openingsFor(userId, orgId, id).catch(() => []),
+  ]);
+  // Which envelopes no opening has unsealed yet. The set rather than the list, because an envelope
+  // can legitimately appear in more than one opening's scope over a staged process.
+  const unsealedOrgs = new Set(openings.flatMap((o) => o.unsealed));
+  const stillSealed = envelopes.filter((e) => !unsealedOrgs.has(e.orgId));
 
   const head = (
     <section className="desk-head">
@@ -370,6 +389,150 @@ export default async function OpeningPage({
                   )}
                 </>
               )}
+            </div>
+          )}
+
+          {/*
+            THE QUALITY ENVELOPE, AND THE CEREMONY THAT OPENS IT.
+            
+            A bid has two envelopes and only one of them is the chain's. The price is sealed by the
+            commitment hash — stronger than any policy, because during Bidding only `commitHash` is
+            on chain and nobody can read a price, including whoever operates this workspace. The
+            proposal is off chain by necessity, since the chain holds only `proposalHash`, so its
+            seal is row-level security: it stops this application showing the buyer the document, and
+            it never stopped anyone with database access. 0042 says that plainly and so does this
+            panel.
+            
+            IT WAS NOT SEALED AT ALL UNTIL 0042. `documents_owner_or_buyer` admitted
+            `app.owns_request(request_id)`, so the buyer could read every proposal from the moment it
+            was uploaded — during the bidding window, before any reveal. The policy was right about
+            what 0002 wrote it for, an RFI response reaching the person who asked for it; a sealed
+            bid's proposal inherited it by sharing a table.
+          */}
+          {shows("envelopes") && (
+            <div className="panel">
+              <div className="head">
+                Quality envelopes
+                <span className="hint">
+                  {envelopes.length === 0
+                    ? "none registered"
+                    : `${envelopes.length - stillSealed.length} of ${envelopes.length} opened`}
+                </span>
+              </div>
+              {envelopes.length === 0 ? (
+                <div className="note">
+                  No bidder has registered a proposal document on this tender. That is a statement
+                  about the record and not a finding about anybody: only a bid placed through this
+                  application registers one, and a price-only RFQ asks for no proposal at all — the
+                  registry refuses a bid without one only where the tender set{" "}
+                  <span className="mono">requiresProposal</span>.
+                </div>
+              ) : (
+                <table className="ledger">
+                  <thead>
+                    <tr>
+                      <th>Bidder</th>
+                      <th>Document</th>
+                      <th>Submitted</th>
+                      <th>Envelope</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {envelopes.map((e) => (
+                      <tr key={e.orgId}>
+                        <td>
+                          <b className="mono">{e.orgId.slice(0, 8)}</b>
+                        </td>
+                        <td className="mono">{e.sha256.slice(0, 12)}…</td>
+                        <td>{instant(Date.parse(e.submittedAt) / 1000)}</td>
+                        <td>
+                          {unsealedOrgs.has(e.orgId) ? (
+                            "opened"
+                          ) : (
+                            <span className="muted">sealed</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              {envelopes.length > 0 && (
+                <OpenEnvelopes
+                  requestId={request.id}
+                  sealed={stillSealed.map((e) => ({
+                    orgId: e.orgId,
+                    // No name: `users` and the membership projection carry no display names — those
+                    // live in Clerk — and there is no reader here for another organisation's name
+                    // that row-level security would admit. The organisation id is what the unseal is
+                    // performed against, so it is what is shown rather than a label invented for it.
+                    name: null,
+                    sha256: e.sha256,
+                  }))}
+                  // Naming additional evaluators needs the Clerk membership list, which is a read
+                  // this page does not make. The officer is always recorded as `opened_by`, so the
+                  // minutes are complete about who held the ceremony either way.
+                  colleagues={[]}
+                />
+              )}
+              <div className="note">
+                The document released at an opening is provably the one submitted: its hash is bound
+                into the bid's commitment on chain, so changing a byte makes it no longer match.
+                That holds against you, against the bidder and against whoever operates this
+                workspace, and it needs no new trust — the seal is what this application adds, and
+                the evidence was already there.
+              </div>
+            </div>
+          )}
+
+          {shows("envelopes") && openings.length > 0 && (
+            <div className="panel">
+              <div className="head">
+                Minutes of the opening<span className="hint">append-only</span>
+              </div>
+              {openings.map((o) => (
+                <div key={o.id}>
+                  <div className="kv">
+                    <span>Opened</span>
+                    <b>{instant(Date.parse(o.openedAt) / 1000)}</b>
+                  </div>
+                  <div className="kv">
+                    <span>Envelopes opened</span>
+                    <b className="num">{o.unsealed.length}</b>
+                  </div>
+                  <div className="kv">
+                    <span>Granted access</span>
+                    <b className="num">{o.evaluators.length + 1}</b>
+                  </div>
+                  <div className="kv">
+                    <span>Bid validity</span>
+                    <b>{o.bidValidityDays} days</b>
+                  </div>
+                  <div className="kv">
+                    <span>Scoring locked</span>
+                    <b>
+                      {o.scoresLockedAt === null
+                        ? "not locked"
+                        : instant(Date.parse(o.scoresLockedAt) / 1000)}
+                    </b>
+                  </div>
+                  {o.note && <div className="note">{o.note}</div>}
+                  {o.scoresLockedAt === null && (
+                    <LockScoring requestId={request.id} openingId={o.id} />
+                  )}
+                </div>
+              ))}
+              <div className="note">
+                These minutes cannot be edited or removed, by this application or by the role that
+                owns the schema. A ceremony whose minutes can be rewritten is not a ceremony — the
+                same reason an addendum is a numbered instrument.
+                <br />
+                <br />
+                <b>Late bids have no row here, by construction.</b> Both commit paths require the
+                Bidding phase, so a late submission is refused by the registry and never arrives.
+                The usual record of "late bids held unopened, with a decision" has nothing to record
+                on this tender, which is an improvement on paper procurement rather than a gap.
+              </div>
             </div>
           )}
 

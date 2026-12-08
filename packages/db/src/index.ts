@@ -127,3 +127,4 @@ export * from "./orgWallet.js";
 // which is where `describeBinding` finally gets something to compare.
 export * from "./bidBinding.js";
 export * from "./awardStaging.js";
+export * from "./qualityEnvelope.js";

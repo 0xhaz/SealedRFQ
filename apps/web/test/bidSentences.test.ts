@@ -91,6 +91,16 @@ const SAYS: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, stri
         "that proposal file is empty, and a bid cannot commit to a document with nothing in it",
       ],
       ["NOT_STORED_SAY", "the proposal could not be stored, so nothing was attached; try again"],
+      /*
+       * THE SEAL IS PART OF ATTACHING, so its failure is its own sentence rather than a reuse of
+       * "could not be stored". The two send a bidder to different places: one is a storage fault to
+       * retry, the other says the document exists and is NOT sealed, which is the one state in which
+       * handing back a committable hash would leak the proposal to the buyer during bidding.
+       */
+      [
+        "NOT_SEALED_SAY",
+        "the proposal was stored but could not be sealed, so it was not attached: an unsealed proposal would be readable by the buyer before bidding closes, which is the one thing attaching it must not do",
+      ],
       // The seven a bidder reads when the session dies between the transaction and the record. Every
       // one of them has to leave the bid itself unquestioned: the deposit has already been taken.
       [
@@ -173,14 +183,14 @@ describe("the sentences the rest of the bid surface shows a bidder", () => {
 
   /**
    * The count, written out, so that moving a sentence from one of these files into another does not
-   * quietly shrink what this suite watches. Eighteen had no literal anywhere; seven already had one
-   * in `test/bidProposal.test.ts`; twenty-five is the whole of what these three files declare.
+   * quietly shrink what this suite watches. Nineteen had no literal anywhere; seven already had one
+   * in `test/bidProposal.test.ts`; twenty-six is the whole of what these three files declare.
    */
-  it("watches all twenty-five of them, and knows how many that is", () => {
-    expect(SAYS.flatMap(([, rows]) => rows).length).toBe(25);
+  it("watches all twenty-six of them, and knows how many that is", () => {
+    expect(SAYS.flatMap(([, rows]) => rows).length).toBe(26);
     expect(SAYS.map(([file, rows]) => [file, rows.length])).toEqual([
       [TENDER, 4],
-      [ACTIONS, 20],
+      [ACTIONS, 21],
       [BID_PAGE, 1],
     ]);
   });
