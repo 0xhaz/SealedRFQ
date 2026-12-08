@@ -528,6 +528,15 @@ withDb("the buyer, once bidding has closed", () => {
     // the row `describeBinding` is handed, so its fields have to arrive.
     expect(seen.every((b) => b.termsHash === TERMS)).toBe(true);
     expect(seen.every((b) => Number.isFinite(Date.parse(b.committedAt)))).toBe(true);
+    /*
+     * AND THE TRANSACTION EACH COMMITMENT TRAVELLED IN (0039), which is the one field whose absence
+     * was invisible: 0038 stored `commit_tx` and granted SELECT on it, and then left it out of the
+     * buyer's function — so the column existed, was readable in principle, and could not be reached
+     * by the only caller it was recorded for. The opening view joins a binding to a bid through it,
+     * by asking the chain who sent the transaction, which is what keeps this schema free of a
+     * reverse address-to-company index.
+     */
+    expect(seen.map((b) => b.commitTx)).toEqual(["0xtx-a-closed", "0xtx-b-closed"]);
   });
 
   it("gets nothing on a tender it does not own, however long ago it closed", async () => {

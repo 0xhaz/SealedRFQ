@@ -66,6 +66,20 @@ export type BidBinding = {
   manifestRoot: Hex;
   /** The hash of the terms the bidder accepted, lower-cased. */
   termsHash: Hex;
+  /**
+   * The transaction that carried the bid commitment, as the bidder gave it.
+   *
+   * THE JOIN FROM A BINDING TO A BID, and the reason 0039 exists. A bid is an address and a binding
+   * is an organisation; this transaction has one sender, and that sender is the address. So a buyer
+   * resolves the two by asking the chain, and nothing in this schema holds a reverse
+   * address-to-company index — `orgWallet.ts`'s rule, intact.
+   *
+   * IT IS THE BIDDER'S CLAIM AND NOT A PROOF. Nothing here checks that this transaction exists, is
+   * on the right chain, or commits on this tender; a reader who wants that follows the hash. A
+   * bidder who names somebody else's transaction loses their own binding to that address, which is
+   * a statement against their own interest.
+   */
+  commitTx: string;
   /** When the binding was recorded, ISO 8601. The database's statement, not the bidder's. */
   committedAt: string;
 };
@@ -168,6 +182,11 @@ export async function recordBidBinding(
  * The caller that matters is the opening view, which pairs each row with `describeBinding` to say
  * current / stale / unknown. A bid with no row here is `describeBinding`'s "absent", which is a
  * statement about the bid and not about this read — which is why nothing here invents a row.
+ *
+ * EACH ROW NAMES ITS TRANSACTION (0039), which is how the opening view joins a binding to a bid
+ * without this schema holding an address-to-company index: the transaction's sender is the bidder.
+ * Resolving it is the caller's work and happens on the chain, not here — a database that followed
+ * a transaction hash would be a database with an RPC client in it.
  */
 export async function bindingsForOpening(
   userId: string,
@@ -184,9 +203,10 @@ export async function bindingsForOpening(
         org_id: string;
         manifest_root: string;
         terms_hash: string;
+        commit_tx: string;
         committed_at: Date;
       }>(
-        `SELECT org_id, manifest_root, terms_hash, committed_at
+        `SELECT org_id, manifest_root, terms_hash, commit_tx, committed_at
            FROM app.bid_bindings_at_opening($1)`,
         [requestId],
       );
@@ -194,6 +214,7 @@ export async function bindingsForOpening(
         orgId: r.org_id,
         manifestRoot: r.manifest_root as Hex,
         termsHash: r.terms_hash as Hex,
+        commitTx: r.commit_tx,
         // `timestamptz` arrives as a Date through pg; ISO 8601 so a caller serialising this to a
         // client does not depend on the driver's parse settings for the wire format.
         committedAt: new Date(r.committed_at).toISOString(),
