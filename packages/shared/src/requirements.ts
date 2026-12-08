@@ -1,5 +1,5 @@
-import { describeWindow } from "./windows.js";
 import { z } from "zod";
+import { describeWindow } from "./windows.js";
 
 /**
  * Buyer requirements that a revealed bid can be screened against.

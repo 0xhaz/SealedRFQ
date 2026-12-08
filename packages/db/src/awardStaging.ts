@@ -94,8 +94,10 @@ const BODY_REQUIRED = "there is nothing written here to send";
 const NOT_YOURS = "that award decision belongs to another organisation";
 const ALREADY_LIVE =
   "this tender already has an award decision that has been announced or made, and a second one cannot be";
-const ALREADY_SUMMARISED = "this organisation has already been sent an assessment summary for this decision";
-const NOT_FORWARD = "an award decision does not move backwards, and an announced one is not rewritten";
+const ALREADY_SUMMARISED =
+  "this organisation has already been sent an assessment summary for this decision";
+const NOT_FORWARD =
+  "an award decision does not move backwards, and an announced one is not rewritten";
 const SUMMARIES_FIRST =
   "every participant is sent their assessment summary before the award notice goes out, because a summary that arrives after the standstill has started is a summary nobody can act on";
 const STANDSTILL_RUNNING =
@@ -630,7 +632,9 @@ export async function decisionDetail(
   if (typeof decisionId !== "string" || !UUID.test(decisionId)) return null;
   try {
     return await withTenant(userId, orgId, async (q) => {
-      const { rows } = await q.query<DecisionRow>(`${DECISION_COLUMNS} WHERE id = $1`, [decisionId]);
+      const { rows } = await q.query<DecisionRow>(`${DECISION_COLUMNS} WHERE id = $1`, [
+        decisionId,
+      ]);
       const row = rows[0];
       if (!row) return null;
       /*
@@ -807,7 +811,9 @@ function asStagingError(e: unknown): Error {
   // policy refusing a row written in another organisation's name, and a GRANT never applied. One
   // sends a reader to the session, the other to the migration.
   if (code === "42501") {
-    return new AwardStagingError(/permission denied/i.test(message ?? "") ? UNAVAILABLE : NOT_YOURS);
+    return new AwardStagingError(
+      /permission denied/i.test(message ?? "") ? UNAVAILABLE : NOT_YOURS,
+    );
   }
   // 42883 / 42P01 / 42703: 0041 has not been applied here at all.
   if (code === "42883" || code === "42P01" || code === "42703") {

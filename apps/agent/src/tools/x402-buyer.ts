@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 /**
  * The other half of x402: an agent that pays.
  *
@@ -15,8 +17,6 @@
  *   node dist/tools/x402-buyer.js withdraw 0.5
  */
 import { GatewayClient } from "@circle-fin/x402-batching/client";
-import { writeFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 import { type Hex, formatUnits } from "viem";
 
 const CHAINS: Record<number, "arc" | "arcTestnet"> = { 5042: "arc", 5042002: "arcTestnet" };
@@ -27,8 +27,7 @@ const chainId = Number(process.env.ARC_CHAIN_ID ?? 5042002);
  * `curl`, and getting them confused silently aims this at localhost instead of failing.
  */
 const agentUrl = (
-  process.env.AGENT_URL ??
-  (process.env.AGENT ? `${process.env.AGENT}` : "http://127.0.0.1:4020")
+  process.env.AGENT_URL ?? (process.env.AGENT ? `${process.env.AGENT}` : "http://127.0.0.1:4020")
 ).replace(/\/$/, "");
 // A dedicated key is allowed so the payer need not be the buyer persona, but the buyer is the
 // honest default: it is the party that wants an RFQ scored.
@@ -61,7 +60,9 @@ async function balances() {
   );
   // Printed here because `balances` never calls the agent — it reads the chain and the Gateway —
   // so a wrong or unset URL looks perfectly healthy until `pay` fails with `fetch failed`.
-  console.log(`agent      ${agentUrl}${process.env.AGENT_URL ? "" : "  (default — AGENT_URL unset)"}`);
+  console.log(
+    `agent      ${agentUrl}${process.env.AGENT_URL ? "" : "  (default — AGENT_URL unset)"}`,
+  );
   if (b.gateway.available === 0n) {
     console.log("\nnothing deposited yet, so a paid call would be refused: run `deposit 1` first.");
   }

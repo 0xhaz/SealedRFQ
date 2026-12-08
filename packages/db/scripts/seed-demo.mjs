@@ -34,33 +34,26 @@
  * carries between stages in `seed-demo-state.json` beside this file.
  */
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { AttestationLogAbi, RFQRegistryAbi, hashScoringRubric } from "@sealedrfq/shared";
-import {
-  createPublicClient,
-  createWalletClient,
-  defineChain,
-  http,
-  fallback,
-  toHex,
-} from "viem";
+import { http, createPublicClient, createWalletClient, defineChain, fallback, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 import { pool, withTenant, withUser } from "@sealedrfq/db";
+import { recordChainTender } from "@sealedrfq/db/chainTenders";
 import { upsertOrganization, upsertUser } from "@sealedrfq/db/identity";
-import { createRequest, invite, setStatus } from "@sealedrfq/db/requests";
-import { addPackDocument, issueAddendum, publishPack } from "@sealedrfq/db/packs";
-import { registerInterest } from "@sealedrfq/db/participation";
 import { acknowledgePack, recordDownload } from "@sealedrfq/db/packAccess";
 import {
   answerClarification,
   askClarification,
   publishClarifications,
 } from "@sealedrfq/db/packClarifications";
-import { recordChainTender } from "@sealedrfq/db/chainTenders";
+import { addPackDocument, issueAddendum, publishPack } from "@sealedrfq/db/packs";
+import { registerInterest } from "@sealedrfq/db/participation";
+import { createRequest, invite, setStatus } from "@sealedrfq/db/requests";
 import { setListing, updateCompanyProfile } from "@sealedrfq/db/workspace";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -494,7 +487,7 @@ async function stageDb() {
 
     // Invitations first: a supplier must be invited before it can acknowledge or ask anything.
     for (const s of suppliers) await invite(userId, buyer, req.id, s);
-    log(`   invited both supplier organisations`);
+    log("   invited both supplier organisations");
 
     if (t.pack !== false) {
       for (const d of docsFor(t)) {
@@ -650,7 +643,7 @@ async function stageDb() {
     log(
       `   ${t.key}: addendum ${res.number} issued, pack v${res.ordinal}, root ${res.manifestRoot}`,
     );
-    log(`   (the on-chain tender still commits to v1, which is the superseded-pack warning)`);
+    log("   (the on-chain tender still commits to v1, which is the superseded-pack warning)");
   }
 
   log("\n── download log");
@@ -985,8 +978,7 @@ async function stageCommit() {
       }
       const wallet = createWalletClient({ account, chain: arcTestnet, transport });
       const bid = BIDS[who];
-      const proposal =
-        t.type === "RFP" ? proposalFor(r.rfqId, who) : `0x${"00".repeat(32)}`;
+      const proposal = t.type === "RFP" ? proposalFor(r.rfqId, who) : `0x${"00".repeat(32)}`;
       const commitHash = await publicClient.readContract({
         address: REGISTRY,
         abi: RFQRegistryAbi,
@@ -1060,8 +1052,7 @@ async function stageReveal() {
       }
       const wallet = createWalletClient({ account, chain: arcTestnet, transport });
       const b = BIDS[who];
-      const proposal =
-        t.type === "RFP" ? proposalFor(r.rfqId, who) : `0x${"00".repeat(32)}`;
+      const proposal = t.type === "RFP" ? proposalFor(r.rfqId, who) : `0x${"00".repeat(32)}`;
       await send(
         wallet,
         {
@@ -1433,9 +1424,7 @@ async function stageStatus() {
       continue;
     }
     const phase = r.rfqId ? await phaseOf(r.rfqId) : "—";
-    log(
-      `${t.key.padEnd(10)} ${String(r.rfqId ?? "—").padEnd(4)} ${phase.padEnd(10)} ${t.want}`,
-    );
+    log(`${t.key.padEnd(10)} ${String(r.rfqId ?? "—").padEnd(4)} ${phase.padEnd(10)} ${t.want}`);
   }
   for (const t of OFF_CHAIN) {
     log(`${t.key.padEnd(10)}  —    (db only)  ${t.want}`);

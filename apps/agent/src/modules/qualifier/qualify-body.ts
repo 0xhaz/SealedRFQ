@@ -17,9 +17,7 @@ export type QualifyArgs = {
   synthetic: boolean;
 };
 
-export type QualifyBodyResult =
-  | { ok: true; args: QualifyArgs }
-  | { ok: false; message: string };
+export type QualifyBodyResult = { ok: true; args: QualifyArgs } | { ok: false; message: string };
 
 /** Generous for a DID or an organisation id, and small enough that the value cannot be abused as a payload. */
 export const MAX_SUBJECT_LENGTH = 256;
@@ -55,8 +53,7 @@ export const ALLOW_CREDENTIAL_SUBJECT = "QUALIFICATION_ALLOW_CREDENTIAL_SUBJECT"
  * an operator has to change. Sharing the wording would also make the two indistinguishable to any
  * test, so deleting this guard would leave a test of it green.
  */
-const CREDENTIAL_NAMESPACE_CLOSED =
-  `this service does not record qualifications against a credential: the subject of a qualification is the organisation, and the credential kind is a separate seat space that no production caller writes. Set ${ALLOW_CREDENTIAL_SUBJECT} on the agent if you genuinely need it reopened`;
+const CREDENTIAL_NAMESPACE_CLOSED = `this service does not record qualifications against a credential: the subject of a qualification is the organisation, and the credential kind is a separate seat space that no production caller writes. Set ${ALLOW_CREDENTIAL_SUBJECT} on the agent if you genuinely need it reopened`;
 
 /** Whether this deployment has reopened the credential namespace. Unset, empty, "0" and "false" are all off. */
 function credentialSubjectAllowed(): boolean {

@@ -180,13 +180,15 @@ withDb("the summaries go out before the notice", () => {
    */
   it("refuses to anchor until every invited participant has one", async () => {
     const d = await scenario();
-    await expect(anchor(BUYER, ORG_BUYER, { decisionId: d.id, recommendationTx: REC_TX })).rejects
-      .toThrow(/before the award notice goes out/);
+    await expect(
+      anchor(BUYER, ORG_BUYER, { decisionId: d.id, recommendationTx: REC_TX }),
+    ).rejects.toThrow(/before the award notice goes out/);
 
     // One of the two is not enough, which is the case a loop over the wrong list would pass.
     await sendSummary(BUYER, ORG_BUYER, { decisionId: d.id, toOrgId: ORG_A, body: "Scored 72." });
-    await expect(anchor(BUYER, ORG_BUYER, { decisionId: d.id, recommendationTx: REC_TX })).rejects
-      .toThrow(/before the award notice goes out/);
+    await expect(
+      anchor(BUYER, ORG_BUYER, { decisionId: d.id, recommendationTx: REC_TX }),
+    ).rejects.toThrow(/before the award notice goes out/);
 
     await sendSummary(BUYER, ORG_BUYER, { decisionId: d.id, toOrgId: ORG_B, body: "Scored 61." });
     const anchored = await anchor(BUYER, ORG_BUYER, { decisionId: d.id, recommendationTx: REC_TX });
@@ -227,16 +229,18 @@ withDb("the decision only moves forward", () => {
     // The partial unique index. Several drafts are fine; a second pending is not.
     await sendSummary(BUYER, ORG_BUYER, { decisionId: second.id, toOrgId: ORG_A, body: "x" });
     await sendSummary(BUYER, ORG_BUYER, { decisionId: second.id, toOrgId: ORG_B, body: "y" });
-    await expect(anchor(BUYER, ORG_BUYER, { decisionId: second.id, recommendationTx: REC_TX }))
-      .rejects.toThrow(/already has an award decision that has been announced/);
+    await expect(
+      anchor(BUYER, ORG_BUYER, { decisionId: second.id, recommendationTx: REC_TX }),
+    ).rejects.toThrow(/already has an award decision that has been announced/);
   });
 
   it("refuses to anchor a decision that has already been announced", async () => {
     const d = await scenario();
     await summariseEveryone(d.id);
     await anchor(BUYER, ORG_BUYER, { decisionId: d.id, recommendationTx: REC_TX });
-    await expect(anchor(BUYER, ORG_BUYER, { decisionId: d.id, recommendationTx: AWARD_TX })).rejects
-      .toThrow(/does not move backwards/);
+    await expect(
+      anchor(BUYER, ORG_BUYER, { decisionId: d.id, recommendationTx: AWARD_TX }),
+    ).rejects.toThrow(/does not move backwards/);
   });
 
   /**
@@ -267,9 +271,9 @@ withDb("the decision only moves forward", () => {
 
   it("is never deleted, by anyone", async () => {
     const d = await scenario();
-    await expect(
-      admin.query("DELETE FROM award_decisions WHERE id = $1", [d.id]),
-    ).rejects.toThrow(/is a record and is not deleted/);
+    await expect(admin.query("DELETE FROM award_decisions WHERE id = $1", [d.id])).rejects.toThrow(
+      /is a record and is not deleted/,
+    );
   });
 
   it("records the award once and refuses to record it twice", async () => {
@@ -281,8 +285,9 @@ withDb("the decision only moves forward", () => {
     expect(final.awardTx).toBe(AWARD_TX);
     // The transaction is on chain either way, so this refuses to write the record twice rather
     // than refusing the award — and the caller must not read it as "send it again".
-    await expect(recordAward(BUYER, ORG_BUYER, { decisionId: d.id, awardTx: AWARD_TX })).rejects
-      .toThrow(/does not move backwards/);
+    await expect(
+      recordAward(BUYER, ORG_BUYER, { decisionId: d.id, awardTx: AWARD_TX }),
+    ).rejects.toThrow(/does not move backwards/);
   });
 });
 
@@ -412,9 +417,13 @@ withDb("sign-off", () => {
     await summariseEveryone(d.id);
     await anchor(BUYER, ORG_BUYER, { decisionId: d.id, recommendationTx: REC_TX });
 
-    expect(await awardBlockedBecause(BUYER, ORG_BUYER, d.id)).toMatch(/only one officer has signed/);
+    expect(await awardBlockedBecause(BUYER, ORG_BUYER, d.id)).toMatch(
+      /only one officer has signed/,
+    );
     await signOff(BUYER, ORG_BUYER, d.id);
-    expect(await awardBlockedBecause(BUYER, ORG_BUYER, d.id)).toMatch(/only one officer has signed/);
+    expect(await awardBlockedBecause(BUYER, ORG_BUYER, d.id)).toMatch(
+      /only one officer has signed/,
+    );
     await signOff(COLLEAGUE, ORG_BUYER, d.id);
     expect(await awardBlockedBecause(BUYER, ORG_BUYER, d.id)).toBe(null);
   });
@@ -428,7 +437,9 @@ withDb("sign-off", () => {
     await anchor(BUYER, ORG_BUYER, { decisionId: d.id, recommendationTx: REC_TX });
     await signOff(BUYER, ORG_BUYER, d.id);
     await expect(signOff(BUYER, ORG_BUYER, d.id)).rejects.toThrow(/already signed this decision/);
-    expect(await awardBlockedBecause(BUYER, ORG_BUYER, d.id)).toMatch(/only one officer has signed/);
+    expect(await awardBlockedBecause(BUYER, ORG_BUYER, d.id)).toMatch(
+      /only one officer has signed/,
+    );
   });
 });
 
@@ -461,8 +472,9 @@ withDb("abandoning a tender", () => {
     await summariseEveryone(d.id);
     await anchor(BUYER, ORG_BUYER, { decisionId: d.id, recommendationTx: REC_TX });
     await abandon(BUYER, ORG_BUYER, { decisionId: d.id, reason: "The winner withdrew." });
-    await expect(recordAward(BUYER, ORG_BUYER, { decisionId: d.id, awardTx: AWARD_TX })).rejects
-      .toThrow(/does not move backwards/);
+    await expect(
+      recordAward(BUYER, ORG_BUYER, { decisionId: d.id, awardTx: AWARD_TX }),
+    ).rejects.toThrow(/does not move backwards/);
   });
 });
 

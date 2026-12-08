@@ -1,7 +1,7 @@
+import type { ChainTenderLink } from "./chainTenders.js";
 import { withTenant } from "./index.js";
 import { type Addendum, type PackVersion, selectAddenda, selectVersions } from "./packs.js";
 import type { RequestStatus, RequestType } from "./requests.js";
-import type { ChainTenderLink } from "./chainTenders.js";
 
 /**
  * Every read in this system that happens without an account. All of them, and only these.

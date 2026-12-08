@@ -119,9 +119,10 @@ afterAll(async () => {
 /** What the buyer's own session can read out of `documents`, by id. */
 const buyerSees = (docId: string) =>
   withTenant(BUYER, ORG_BUYER, async (q) => {
-    const { rows } = await q.query("SELECT id, filename, storage_key FROM documents WHERE id = $1", [
-      docId,
-    ]);
+    const { rows } = await q.query(
+      "SELECT id, filename, storage_key FROM documents WHERE id = $1",
+      [docId],
+    );
     return rows.length;
   });
 

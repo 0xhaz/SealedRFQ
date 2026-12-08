@@ -294,7 +294,6 @@ describe("evaluator scoring", () => {
     expect(again.memo.scores.map((x) => x.bidder)).toEqual(first.memo.scores.map((x) => x.bidder));
   });
 
-
   it("refuses to anchor a recommendation while bids can still be revealed", async () => {
     // The paid endpoint is the only way to obtain a memo early, and a memo is what makes an award
     // possible. Without this a buyer could wait for their preferred supplier plus one weak bid to

@@ -100,9 +100,7 @@ export class StatsService {
         total: milestones.length,
         accepted: milestones.filter((m) => m.state === "Accepted").length,
         acceptedValue: sum(
-          milestones
-            .filter((m) => m.state === "Accepted")
-            .map((m) => ({ v: m.jobBudget })),
+          milestones.filter((m) => m.state === "Accepted").map((m) => ({ v: m.jobBudget })),
         ),
         rejected: milestones.filter((m) => m.state === "Rejected").length,
         automatic: milestones.filter((m) => m.automatic).length,

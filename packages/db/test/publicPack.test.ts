@@ -40,7 +40,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 process.env.DOCUMENT_DIR = mkdtempSync(join(tmpdir(), "public-pack-"));
 
 const { publicAddenda, publicChainTenders, publicPackVersions, publicTender } = await import(
-  "../src/publicPack.js",
+  "../src/publicPack.js"
 );
 const { PackError, addendaFor, effectivePackDocuments, packDocumentBytes, packVersions } =
   await import("../src/packs.js");
@@ -355,12 +355,12 @@ withDb("what a reader with no account sees of an openly advertised, published te
    */
   it("carries a uint256 rfq id without rounding it onto its neighbour", async () => {
     const big = (1n << 200n) + 1n;
-    await admin.query(
-      `UPDATE chain_tenders SET rfq_id = $1 WHERE request_id = $2`,
-      [big.toString(), OPEN],
-    );
+    await admin.query("UPDATE chain_tenders SET rfq_id = $1 WHERE request_id = $2", [
+      big.toString(),
+      OPEN,
+    ]);
     expect((await publicChainTenders(OPEN))[0].rfqId).toBe(big);
-    await admin.query(`UPDATE chain_tenders SET rfq_id = 7 WHERE request_id = $1`, [OPEN]);
+    await admin.query("UPDATE chain_tenders SET rfq_id = 7 WHERE request_id = $1", [OPEN]);
   });
 
   /**

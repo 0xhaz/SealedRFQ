@@ -57,9 +57,7 @@ const ACCEPTED = new Set(["", "mock", "rubric", DETERMINISTIC]);
 const RAW = process.env.LLM_PROVIDER ?? "";
 if (!ACCEPTED.has(RAW)) {
   throw new Error(
-    `LLM_PROVIDER="${RAW}" names a provider that is not implemented. The evaluator scores ` +
-      "deterministically and calls no model, so recording that name in an attestation would be " +
-      `false. Unset it, or use "rubric".`,
+    `LLM_PROVIDER="${RAW}" names a provider that is not implemented. The evaluator scores deterministically and calls no model, so recording that name in an attestation would be false. Unset it, or use "rubric".`,
   );
 }
 const MODEL = DETERMINISTIC;
@@ -343,8 +341,7 @@ export class EvaluatorService {
     const now = Math.floor(Date.now() / 1000);
     if (row.revealDeadline > now) {
       throw new Error(
-        `RFQ ${rfqId} is still revealing: bids can be revealed for another ${row.revealDeadline - now}s. ` +
-          "A recommendation anchored now would not have seen every bid, so it is refused.",
+        `RFQ ${rfqId} is still revealing: bids can be revealed for another ${row.revealDeadline - now}s. A recommendation anchored now would not have seen every bid, so it is refused.`,
       );
     }
 

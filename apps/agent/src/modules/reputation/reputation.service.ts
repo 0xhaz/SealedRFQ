@@ -89,8 +89,7 @@ function median(samples: number[]): Latency {
   if (samples.length === 0) return { n: 0, medianHours: null };
   const sorted = [...samples].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  const seconds =
-    sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  const seconds = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
   return { n: sorted.length, medianHours: Math.round((seconds / 3600) * 10) / 10 };
 }
 
@@ -193,8 +192,9 @@ export class ReputationService {
         rfqsPosted: rfqsAsBuyer.length,
         rfqsAwarded: rfqsAsBuyer.filter((r) => r.winner).length,
         // Bids were committed and nothing came of it. A tender nobody bid on is the column below.
-        rfqsClosedWithoutAward: rfqsAsBuyer.filter((r) => over(r) && (bidsPerRfq.get(r.id) ?? 0) > 0)
-          .length,
+        rfqsClosedWithoutAward: rfqsAsBuyer.filter(
+          (r) => over(r) && (bidsPerRfq.get(r.id) ?? 0) > 0,
+        ).length,
         rfqsNobodyBidOn: rfqsAsBuyer.filter((r) => over(r) && (bidsPerRfq.get(r.id) ?? 0) === 0)
           .length,
         milestonesAcceptedOnTime: acceptedByMe.length,
@@ -210,8 +210,9 @@ export class ReputationService {
           .from(schema.deliveryExtensions)
           .all()
           .filter((e) => boughtRfqIds.has(e.rfqId)).length,
-        rejectionsDisputed: myMilestones.filter((m) => m.state === "Rejected" && disputed.has(m.rfqId))
-          .length,
+        rejectionsDisputed: myMilestones.filter(
+          (m) => m.state === "Rejected" && disputed.has(m.rfqId),
+        ).length,
         rejectionsUnchallenged: myMilestones.filter(
           (m) => m.state === "Rejected" && !disputed.has(m.rfqId),
         ).length,

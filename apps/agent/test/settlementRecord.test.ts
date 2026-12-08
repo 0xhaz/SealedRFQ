@@ -53,8 +53,12 @@ const T0 = 1_700_000_000;
 const hour = 3600;
 
 /** A decoded log, in the shape `parseEventLogs` hands the handlers. */
-const log = (eventName: string, args: Record<string, unknown>, block = 100, tx = `0x${eventName}`) =>
-  ({ eventName, args, blockNumber: BigInt(block), transactionHash: tx }) as never;
+const log = (
+  eventName: string,
+  args: Record<string, unknown>,
+  block = 100,
+  tx = `0x${eventName}`,
+) => ({ eventName, args, blockNumber: BigInt(block), transactionHash: tx }) as never;
 
 /** The adapter handler, with the block timestamp `readRange` resolves before writing anything. */
 const adapter = (eventName: string, args: Record<string, unknown>, at: number, tx?: string) =>
@@ -119,7 +123,11 @@ describe("the clock it did not have", () => {
    */
   it("records the block timestamp beside the block number on every row it writes", () => {
     awardedTender();
-    adapter("MilestoneSubmitted", { rfqId: 1n, index: 0, jobId: 7n, deliverable: "0xd" }, T0 + hour);
+    adapter(
+      "MilestoneSubmitted",
+      { rfqId: 1n, index: 0, jobId: 7n, deliverable: "0xd" },
+      T0 + hour,
+    );
 
     expect(engagement().startedAt).toBe(T0);
     expect(engagement().startedBlock).toBe(100);
@@ -225,7 +233,12 @@ describe("the five events it could not see", () => {
 
   it("records each extension the buyer granted, and where the deadline ended up", () => {
     awardedTender();
-    adapter("DeliveryExtended", { rfqId: 1n, milestone: 0, newDeadline: BigInt(T0 + 20 * hour) }, T0, "0xe1");
+    adapter(
+      "DeliveryExtended",
+      { rfqId: 1n, milestone: 0, newDeadline: BigInt(T0 + 20 * hour) },
+      T0,
+      "0xe1",
+    );
     adapter(
       "DeliveryExtended",
       { rfqId: 1n, milestone: 0, newDeadline: BigInt(T0 + 30 * hour) },
@@ -325,19 +338,35 @@ describe("the index is a cache, not a source", () => {
   /** The whole event sequence of a tender that completed, in the order a chain would emit it. */
   const replay = () => {
     awardedTender();
-    adapter("MilestoneSubmitted", { rfqId: 1n, index: 0, jobId: 7n, deliverable: "0xd" }, T0 + hour);
-    adapter("ReceiptConfirmed", { rfqId: 1n, milestone: 0, at: BigInt(T0 + 2 * hour) }, T0 + 2 * hour);
-    adapter("DeliveryExtended", { rfqId: 1n, milestone: 0, newDeadline: BigInt(T0 + 20 * hour) }, T0, "0xe1");
+    adapter(
+      "MilestoneSubmitted",
+      { rfqId: 1n, index: 0, jobId: 7n, deliverable: "0xd" },
+      T0 + hour,
+    );
+    adapter(
+      "ReceiptConfirmed",
+      { rfqId: 1n, milestone: 0, at: BigInt(T0 + 2 * hour) },
+      T0 + 2 * hour,
+    );
+    adapter(
+      "DeliveryExtended",
+      { rfqId: 1n, milestone: 0, newDeadline: BigInt(T0 + 20 * hour) },
+      T0,
+      "0xe1",
+    );
     adapter(
       "MilestoneAccepted",
       { rfqId: 1n, index: 0, jobId: 7n, reason: "0xok", by: BUYER, automatic: false },
       T0 + 3 * hour,
     );
-    adapter("EngagementCompleted", { rfqId: 1n, toSupplier: 95_000n, toBuyer: 50_000n }, T0 + 4 * hour);
+    adapter(
+      "EngagementCompleted",
+      { rfqId: 1n, toSupplier: 95_000n, toBuyer: 50_000n },
+      T0 + 4 * hour,
+    );
   };
 
-  const snapshot = () =>
-    JSON.stringify(TABLES.map((t) => db.select().from(schema[t]).all()));
+  const snapshot = () => JSON.stringify(TABLES.map((t) => db.select().from(schema[t]).all()));
 
   /**
    * REBUILDABLE FROM GENESIS, which is the spec's requirement and the reason this record needs no

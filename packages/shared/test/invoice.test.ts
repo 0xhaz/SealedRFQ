@@ -78,6 +78,15 @@ describe("renderInvoice", () => {
 });
 
 describe("buildProforma", () => {
+  /*
+   * The one line item, named, so the customs test below can extend it without a non-null assertion.
+   *
+   * `ProformaInput.lines` is optional, so `input.lines![0]` was the only way to reach it — and an
+   * assertion there is worse than it looks: spreading an undefined `lines[0]` would have been legal
+   * and would have produced a line with no description, so the test would have gone on passing while
+   * asserting nothing about a real line item.
+   */
+  const LINE = { description: "Barcode scanner, 2D, USB-C", quantity: 500, unit: "ea" };
   const input: ProformaInput = {
     rfqId: 5,
     seller: { name: "Acme Instruments", address: "0xC6FD…851D", country: "MY" },
@@ -87,7 +96,7 @@ describe("buildProforma", () => {
     namedPlace: "Port Klang",
     issuedAt: "2026-09-24",
     validUntil: "2026-10-24",
-    lines: [{ description: "Barcode scanner, 2D, USB-C", quantity: 500, unit: "ea" }],
+    lines: [LINE],
     milestones: [
       { index: 1, label: "Deposit against production", amount: "840000" },
       { index: 2, label: "Balance against shipping documents", amount: "1960000" },
@@ -127,7 +136,7 @@ describe("buildProforma", () => {
   it("stops warning once the seller supplies them", () => {
     const withCustoms = buildProforma({
       ...input,
-      lines: [{ ...input.lines![0], hsCode: "8471.60", countryOfOrigin: "CN" }],
+      lines: [{ ...LINE, hsCode: "8471.60", countryOfOrigin: "CN" }],
     });
     const text = renderProforma(withCustoms);
     expect(text).toContain("HS 8471.60");

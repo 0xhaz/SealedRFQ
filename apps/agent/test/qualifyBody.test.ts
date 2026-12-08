@@ -63,7 +63,7 @@ describe("qualifyBody", () => {
   it("refuses the credential namespace by default, in words of its own", () => {
     const message = refusal({ ...good, subjectKind: "credential" });
     expect(message).toBe(
-      'this service does not record qualifications against a credential: the subject of a qualification is the organisation, and the credential kind is a separate seat space that no production caller writes. Set QUALIFICATION_ALLOW_CREDENTIAL_SUBJECT on the agent if you genuinely need it reopened',
+      "this service does not record qualifications against a credential: the subject of a qualification is the organisation, and the credential kind is a separate seat space that no production caller writes. Set QUALIFICATION_ALLOW_CREDENTIAL_SUBJECT on the agent if you genuinely need it reopened",
     );
     expect(message).not.toBe('subjectKind must be "credential" or "organisation"');
     // The variable is named in the sentence, because the only person who can act on this is an
@@ -120,7 +120,25 @@ describe("qualifyBody", () => {
   });
 
   it("refuses a tender id that names no tender, rather than coercing it", () => {
-    for (const t of ["", " ", false, true, [], {}, 0, "0", -1, "-1", "0x10", "1.5", 1.5, "3x", "12345678901234567", null, Number.NaN]) {
+    for (const t of [
+      "",
+      " ",
+      false,
+      true,
+      [],
+      {},
+      0,
+      "0",
+      -1,
+      "-1",
+      "0x10",
+      "1.5",
+      1.5,
+      "3x",
+      "12345678901234567",
+      null,
+      Number.NaN,
+    ]) {
       expect(refusal({ ...good, tenderId: t }), JSON.stringify(t)).toMatch(/tenderId|required/);
     }
   });

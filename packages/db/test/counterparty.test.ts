@@ -94,7 +94,7 @@ withDb("a tender between two organizations that share nothing else", () => {
   it("tells neither party about an organization they have no tender with", async () => {
     // The widening is to a counterparty only. `discoverable` keeps meaning what it meant.
     const { rows } = await admin.query(
-      `SELECT app.shares_a_request_with_active_org($1) AS shares`,
+      "SELECT app.shares_a_request_with_active_org($1) AS shares",
       [STRANGER_ORG],
     );
     expect(rows[0].shares).toBe(false);
