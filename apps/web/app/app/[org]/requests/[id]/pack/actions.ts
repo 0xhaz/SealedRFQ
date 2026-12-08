@@ -1,12 +1,15 @@
 "use server";
 
 import { PackFormError, packDeadlineFromForm, packDocumentFromForm } from "@/lib/v2/packForm";
+import { RubricCommitmentError, tenderRubricHash } from "@/lib/v2/rubricCommitment";
 import { sessionTenant } from "@/lib/v2/tenant";
 import { auth } from "@clerk/nextjs/server";
+import { TenderRubricStoreError, setTenderRubric } from "@sealedrfq/db";
 import { answerClarification, publishClarifications } from "@sealedrfq/db/packClarifications";
 import { PackError, addPackDocument, issueAddendum, publishPack } from "@sealedrfq/db/packs";
+import { getRequest } from "@sealedrfq/db/workspace";
 import { type ChangeTier, STANDARD_RUBRIC, hashScoringRubric } from "@sealedrfq/shared";
-import { RubricCommitmentError, tenderRubricHash } from "@/lib/v2/rubricCommitment";
+import { TenderRubricError, checkPublishable, rubricFromWeights } from "@sealedrfq/shared";
 import { revalidatePath } from "next/cache";
 
 export type PackResult = { ok: true } | { ok: false; error: string };
@@ -315,5 +318,80 @@ export async function publishClarificationsAction(form: FormData): Promise<Discl
   } catch (e) {
     if (e instanceof PackError) return { ok: false, error: e.message };
     return { ok: false, error: "we could not disclose that register" };
+  }
+}
+
+export type RubricResult = { ok: true } | { ok: false; error: string };
+
+/**
+ * Set the weights this tender's bids will be scored against, before the pack is published.
+ *
+ * WEIGHTS AND NOT CRITERIA, which is the honest shape of the offer. The evaluator reads a revealed
+ * bid and this deployment's own completed engagements; it cannot read a proposal or form a view. A
+ * form that accepted free-text criteria would let a buyer commit the tender to something no
+ * evaluation can apply — and a rubric hash is a commitment, so the discovery would come after the
+ * bids were in. `rubricFromWeights` builds the document and `checkPublishable` refuses anything
+ * else; this action only carries the numbers.
+ *
+ * WHOLE PERCENTAGES, MULTIPLIED TO BASIS POINTS HERE. `rubric.v2` scores in integers end to end
+ * because the document is hashed, and 33.33% would have to be rounded somewhere — two callers
+ * rounding differently produce two hashes for one intention. So the form collects integers and this
+ * is where they become the units the schema uses.
+ *
+ * CLEARING IT IS A REAL CHOICE AND NOT A RESET. Null restores the standard weights, which is what
+ * every tender published so far committed to and what a tender with no rubric still commits to.
+ *
+ * REFUSED AFTER PUBLICATION BY THE DATABASE, not by a check here. 0045's trigger holds it, because
+ * the pack's root commits the rubric and the tender's `rubricHash` is in contract storage where
+ * nothing can change it. A guard in this layer would be a second rule in front of the real one.
+ */
+export async function setRubricAction(
+  requestId: string,
+  weights: { price: number; delivery: number; quality: number } | null,
+): Promise<RubricResult> {
+  const { has } = await auth();
+  if (!has({ role: "org:admin" })) {
+    return { ok: false, error: "only an administrator of this organisation can set the rubric" };
+  }
+  const tenant = await sessionTenant();
+  if (!tenant) return { ok: false, error: "that session is not acting for an organisation" };
+
+  const request = await getRequest(tenant.userId, tenant.orgId, requestId);
+  if (!request || request.org_id !== tenant.orgId) {
+    return { ok: false, error: "that is not a tender this organisation called" };
+  }
+
+  try {
+    if (weights === null) {
+      await setTenderRubric(tenant.userId, tenant.orgId, requestId, null);
+    } else {
+      for (const [name, value] of Object.entries(weights)) {
+        if (!Number.isInteger(value) || value < 0 || value > 100) {
+          return { ok: false, error: `"${name}" must be a whole percentage between 0 and 100` };
+        }
+      }
+      // Built and validated before it is stored, so a rubric that could not be published cannot be
+      // saved either — the publish path refuses one, and discovering that at publication would be
+      // discovering it with the closing date already chosen.
+      const rubric = checkPublishable(
+        rubricFromWeights({
+          price: weights.price * 100,
+          delivery: weights.delivery * 100,
+          quality: weights.quality * 100,
+        }),
+      );
+      await setTenderRubric(tenant.userId, tenant.orgId, requestId, rubric);
+    }
+    revalidatePack(tenant.orgSegment, requestId);
+    return { ok: true };
+  } catch (e) {
+    // The database's and the schema's own sentences, passed through: they name the rule that
+    // refused — a published pack, a total that is not 100%, a criterion nothing can score — and
+    // anything written over them would say less.
+    if (e instanceof TenderRubricStoreError || e instanceof TenderRubricError) {
+      return { ok: false, error: e.message };
+    }
+    console.error("a tender rubric could not be set", e);
+    return { ok: false, error: "we could not set that rubric" };
   }
 }

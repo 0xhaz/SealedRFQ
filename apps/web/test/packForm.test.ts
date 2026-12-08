@@ -21,11 +21,14 @@ const addPackDocument = vi.hoisted(() => vi.fn());
 const publishPack = vi.hoisted(() => vi.fn());
 const revalidatePath = vi.hoisted(() => vi.fn());
 const tenderRubric = vi.hoisted(() => vi.fn());
+const setTenderRubric = vi.hoisted(() => vi.fn());
+const getRequest = vi.hoisted(() => vi.fn());
 
 const FakePackError = vi.hoisted(() => class PackError extends Error {});
 
 vi.mock("@clerk/nextjs/server", () => ({ auth: authMock }));
 vi.mock("@/lib/v2/tenant", () => ({ sessionTenant }));
+vi.mock("@sealedrfq/db/workspace", () => ({ getRequest }));
 vi.mock("@sealedrfq/db/packs", () => ({
   addPackDocument,
   publishPack,
@@ -39,11 +42,16 @@ vi.mock("next/cache", () => ({ revalidatePath }));
  * tender published so far does, and it keeps the case below asserting what it always asserted: the
  * hash comes from this build's own weights and never from the form.
  */
-vi.mock("@sealedrfq/db", () => ({ tenderRubric }));
+vi.mock("@sealedrfq/db", () => ({
+  tenderRubric,
+  setTenderRubric,
+  TenderRubricStoreError: class TenderRubricStoreError extends Error {},
+}));
 
 import {
   addPackDocumentAction,
   publishPackAction,
+  setRubricAction,
 } from "@/app/app/[org]/requests/[id]/pack/actions";
 import {
   MAX_PACK_DOCUMENT_BYTES,
@@ -496,5 +504,81 @@ describe("publishing a pack", () => {
     const paths = revalidatePath.mock.calls.map((c) => c[0]);
     expect(paths).toContain(`/app/acme/requests/${REQUEST}/pack`);
     expect(paths).toContain(`/app/acme/requests/${REQUEST}`);
+  });
+});
+
+describe("setting the weights bids are scored against", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sessionTenant.mockResolvedValue({
+      userId: USER,
+      orgId: ORG,
+      orgSegment: "acme",
+      role: "admin",
+    });
+    authMock.mockResolvedValue({ has: () => true });
+    getRequest.mockResolvedValue({ id: REQUEST, org_id: ORG });
+    setTenderRubric.mockResolvedValue(undefined);
+  });
+
+  /**
+   * WHOLE PERCENTAGES IN, BASIS POINTS OUT. `rubric.v2` scores in integers end to end because the
+   * document is hashed — 33.33% would have to be rounded somewhere, and two callers rounding
+   * differently produce two hashes for one intention.
+   */
+  it("stores the weights as a v2 rubric in basis points", async () => {
+    const out = await setRubricAction(REQUEST, { price: 70, delivery: 20, quality: 10 });
+    expect(out).toEqual({ ok: true });
+    const [, , , stored] = setTenderRubric.mock.calls[0];
+    expect(stored.schema).toBe("sealedrfq.rubric.v2");
+    expect(stored.criteria.find((c: { id: string }) => c.id === "price").weightBps).toBe(7000);
+  });
+
+  it("refuses weights that do not total 100, rather than scaling them", async () => {
+    // Normalising would publish criteria the buyer did not choose, with a hash that matches them
+    // perfectly — which is the one outcome worse than refusing.
+    const out = await setRubricAction(REQUEST, { price: 70, delivery: 20, quality: 20 });
+    expect(out.ok).toBe(false);
+    expect(setTenderRubric).not.toHaveBeenCalled();
+  });
+
+  it("refuses a weight that is not a whole percentage", async () => {
+    expect((await setRubricAction(REQUEST, { price: 50.5, delivery: 30, quality: 20 })).ok).toBe(
+      false,
+    );
+    expect((await setRubricAction(REQUEST, { price: -10, delivery: 60, quality: 50 })).ok).toBe(
+      false,
+    );
+    expect(setTenderRubric).not.toHaveBeenCalled();
+  });
+
+  it("keeps a zero weight rather than dropping the criterion", async () => {
+    // The published rubric then says "this tender considered delivery and gave it no weight",
+    // which a bidder can read, instead of leaving them to guess whether it was considered at all.
+    await setRubricAction(REQUEST, { price: 100, delivery: 0, quality: 0 });
+    const [, , , stored] = setTenderRubric.mock.calls[0];
+    expect(stored.criteria).toHaveLength(3);
+    expect(stored.criteria.find((c: { id: string }) => c.id === "delivery").weightBps).toBe(0);
+  });
+
+  it("clears back to the standard weights with null", async () => {
+    await setRubricAction(REQUEST, null);
+    expect(setTenderRubric).toHaveBeenCalledWith(USER, ORG, REQUEST, null);
+  });
+
+  it("is refused for a member who is not an administrator", async () => {
+    authMock.mockResolvedValue({ has: () => false });
+    expect((await setRubricAction(REQUEST, { price: 50, delivery: 30, quality: 20 })).ok).toBe(
+      false,
+    );
+    expect(setTenderRubric).not.toHaveBeenCalled();
+  });
+
+  it("is refused on a tender this organisation does not own", async () => {
+    getRequest.mockResolvedValue({ id: REQUEST, org_id: "someone-else" });
+    expect((await setRubricAction(REQUEST, { price: 50, delivery: 30, quality: 20 })).ok).toBe(
+      false,
+    );
+    expect(setTenderRubric).not.toHaveBeenCalled();
   });
 });

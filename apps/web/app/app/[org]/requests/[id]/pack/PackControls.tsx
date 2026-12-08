@@ -7,7 +7,12 @@ import {
 } from "@/lib/v2/packForm";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { type PackResult, addPackDocumentAction, publishPackAction } from "./actions";
+import {
+  type PackResult,
+  addPackDocumentAction,
+  publishPackAction,
+  setRubricAction,
+} from "./actions";
 
 /**
  * The controls that change a pack, and only the ones the pack's own state admits.
@@ -203,5 +208,126 @@ export function PublishPack({
         </div>
       )}
     </form>
+  );
+}
+
+/**
+ * The weights this tender's bids are scored against, before the pack fixes them.
+ *
+ * WEIGHTS AND NOT CRITERIA, and the form says so rather than offering a text field that would be
+ * refused later. The evaluator reads a revealed bid and this deployment's own completed
+ * engagements; it cannot read a proposal or form a view. A rubric hash is a commitment, so a
+ * criterion nothing can measure is a promise the award path cannot keep — and the discovery would
+ * come after the bids were in.
+ *
+ * WHOLE PERCENTAGES THAT MUST TOTAL 100, checked here so the buyer sees it immediately and checked
+ * again by `parseRubric` on the way to the hash. The duplication is deliberate and narrow: this one
+ * is a running total under the inputs, which is interface, and the other is the rule. "A rubric
+ * that does not add up scores every bid against a different denominator."
+ *
+ * IT IS NOT RENDERED FOR A PUBLISHED PACK. The page draws the committed weights read-only instead,
+ * because 0045's trigger refuses a change once any version exists and a control whose only outcome
+ * is a refusal is a defect rather than a safety net — the same argument the two controls above make
+ * for themselves.
+ */
+export function RubricWeights({
+  requestId,
+  initial,
+}: {
+  requestId: string;
+  /** The weights already set, or null for the standard ones this tender would otherwise commit. */
+  initial: { price: number; delivery: number; quality: number } | null;
+}) {
+  const router = useRouter();
+  const [weights, setWeights] = useState(initial ?? { price: 50, delivery: 30, quality: 20 });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+
+  const total = weights.price + weights.delivery + weights.quality;
+  const balanced = total === 100;
+
+  const run = async (next: typeof weights | null) => {
+    setBusy(true);
+    setError(null);
+    setSaved(null);
+    const out = await setRubricAction(requestId, next);
+    setBusy(false);
+    if (!out.ok) {
+      setError(out.error);
+      return;
+    }
+    setSaved(
+      next === null
+        ? "Cleared. This tender will commit to the standard weights, which is what it would have committed to anyway."
+        : "Saved. This tender will commit to these weights when the pack is published, and they cannot change after that.",
+    );
+    router.refresh();
+  };
+
+  const field = (id: "price" | "delivery" | "quality", label: string, measuredBy: string) => (
+    <div className="field" key={id}>
+      <label htmlFor={`rubric-${id}`}>
+        {label}
+        <span className="hint"> · {measuredBy}</span>
+      </label>
+      <input
+        id={`rubric-${id}`}
+        type="number"
+        min={0}
+        max={100}
+        step={1}
+        value={weights[id]}
+        disabled={busy}
+        onChange={(e) => setWeights({ ...weights, [id]: Math.round(Number(e.target.value) || 0) })}
+      />
+    </div>
+  );
+
+  return (
+    <div className="panel-body">
+      {field("price", "Price", "the revealed price, against the lowest on this tender")}
+      {field("delivery", "Delivery time", "the window the bid offered, against the shortest")}
+      {field(
+        "quality",
+        "Track record",
+        "engagements completed on this deployment — a count of events on a public chain",
+      )}
+
+      <div className="kv">
+        <span>Total</span>
+        <b className={balanced ? "num" : "num warn"}>{total}%</b>
+      </div>
+      {!balanced && (
+        <div className="note warn">
+          The weights total {total}% and must total exactly 100%. A rubric that does not add up
+          scores every bid against a different denominator, so this is refused rather than
+          normalised — scaling them for you would publish criteria you did not choose.
+        </div>
+      )}
+
+      <div className="button-row">
+        <button
+          type="button"
+          className="btn-primary"
+          disabled={busy || !balanced}
+          onClick={() => run(weights)}
+        >
+          {busy ? "Saving…" : "Set these weights"}
+        </button>
+        <button type="button" className="btn" disabled={busy} onClick={() => run(null)}>
+          Use the standard weights
+        </button>
+      </div>
+      <span className="under-button">
+        A zero is kept rather than dropped: a criterion weighted zero still appears in the published
+        rubric, so a bidder reads "this tender considered delivery and gave it no weight" instead of
+        guessing whether it was considered at all. These become part of the pack's hash at
+        publication and cannot be changed afterwards — the tender's rubric hash goes into contract
+        storage, where nothing can move it.
+      </span>
+      {error && <div className="note warn">{error}</div>}
+      {saved && <div className="note">{saved}</div>}
+    </div>
   );
 }

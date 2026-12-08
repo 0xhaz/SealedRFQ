@@ -1,15 +1,21 @@
 import { requireOrgAdmin } from "@/lib/v2/tenant";
+import { tenderRubric } from "@sealedrfq/db";
 import { chainTendersForRequest } from "@sealedrfq/db/chainTenders";
 import { downloadersFor } from "@sealedrfq/db/packAccess";
 import { clarificationsFor } from "@sealedrfq/db/packClarifications";
 import { addendaFor, effectivePackDocuments, packVersions } from "@sealedrfq/db/packs";
 import { getRequest } from "@sealedrfq/db/workspace";
-import { STANDARD_RUBRIC, hashScoringRubric } from "@sealedrfq/shared";
+import {
+  STANDARD_RUBRIC,
+  checkPublishable,
+  hashRubric,
+  hashScoringRubric,
+} from "@sealedrfq/shared";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { IssueAddendum } from "./AddendumControls";
 import { ClarificationRegister } from "./ClarificationControls";
-import { AddPackDocument, PublishPack } from "./PackControls";
+import { AddPackDocument, PublishPack, RubricWeights } from "./PackControls";
 
 export const dynamic = "force-dynamic";
 
@@ -65,21 +71,28 @@ export default async function Page({
    * withdraws `SELECT (issued_by)` on that table from this role, so naming the column here would
    * fail closed with a `42501`. The same rows reach the public page through `publicAddenda`.
    */
-  const [documents, versions, register, downloaders, addenda, chainLinks] = await Promise.all([
-    effectivePackDocuments(userId, orgId, id),
-    packVersions(userId, orgId, id),
-    clarificationsFor(userId, orgId, id),
-    downloadersFor(userId, orgId, id),
-    addendaFor(userId, orgId, id),
-    /*
-     * The sixth read, and it is here to keep a refusal from being a surprise. `issueAddendum`
-     * refuses a deadline move once a `chain_tenders` row exists, because the registry fixes
-     * `bidDeadline` at creation and an extension the contract will not honour is a false statement
-     * to every supplier. The data layer is the authority — hiding a control is not enforcement —
-     * and the form uses this to say so before the buyer types a date it cannot have.
-     */
-    chainTendersForRequest(userId, orgId, id),
-  ]);
+  const [documents, versions, register, downloaders, addenda, chainLinks, rubric] =
+    await Promise.all([
+      effectivePackDocuments(userId, orgId, id),
+      packVersions(userId, orgId, id),
+      clarificationsFor(userId, orgId, id),
+      downloadersFor(userId, orgId, id),
+      addendaFor(userId, orgId, id),
+      /*
+       * The sixth read, and it is here to keep a refusal from being a surprise. `issueAddendum`
+       * refuses a deadline move once a `chain_tenders` row exists, because the registry fixes
+       * `bidDeadline` at creation and an extension the contract will not honour is a false statement
+       * to every supplier. The data layer is the authority — hiding a control is not enforcement —
+       * and the form uses this to say so before the buyer types a date it cannot have.
+       */
+      chainTendersForRequest(userId, orgId, id),
+      /*
+       * The seventh, and the reason the rubric line below can state a fact rather than a default.
+       * Null is "this tender carries no rubric of its own", which is what every tender published
+       * before 0045 committed to and what this one will commit to unless the buyer says otherwise.
+       */
+      tenderRubric(userId, orgId, id),
+    ]);
 
   /*
    * A row in `pack_versions` exists only because somebody published, so "has a version" *is* "is
@@ -91,7 +104,26 @@ export default async function Page({
     null,
   );
   const published = latest !== null;
-  const rubricHash = hashScoringRubric(STANDARD_RUBRIC);
+  /*
+   * THE HASH THIS PACK WILL COMMIT, resolved the way publication resolves it rather than assumed.
+   * It used to be `hashScoringRubric(STANDARD_RUBRIC)` unconditionally, which was true of every
+   * tender and is no longer true of one that carries its own weights — and a page that showed the
+   * standard hash beside a custom rubric would be showing a value the pack is not going to commit.
+   *
+   * A rubric that cannot be published shows as null rather than throwing the page: the publish
+   * control refuses it with the reason, which is a better place to meet that than a crashed pack
+   * page.
+   */
+  const weights = weightsOf(rubric);
+  const rubricHash = (() => {
+    try {
+      return rubric === null
+        ? hashScoringRubric(STANDARD_RUBRIC)
+        : hashRubric(checkPublishable(rubric));
+    } catch {
+      return null;
+    }
+  })();
 
   return (
     <>
@@ -159,6 +191,9 @@ export default async function Page({
                 Issue an addendum<span className="hint">one instrument only</span>
               </div>
               <div className="note">
+                {weights === null
+                  ? "Bids on this tender are scored against the standard weights — price 50, delivery 30, quality 20 — whose hash is committed in each version below. "
+                  : `Bids on this tender are scored against its own weights — price ${weights.price}, delivery ${weights.delivery}, track record ${weights.quality} — whose hash is committed in each version below. `}
                 <b>This pack is published, so an addendum is the only thing that changes it.</b> It
                 carries the documents, may move the deadline, says in prose what changed, and mints
                 the version whose root covers the result — one numbered record, so that "I priced
@@ -318,6 +353,14 @@ export default async function Page({
                   <b>{instant(v.publishedAt)}</b>
                   <span>Bidding closes</span>
                   <b>{instant(v.deadlineAt)}</b>
+                  {/*
+                    THE RUBRIC HASH THIS VERSION COMMITTED, shown per version because an addendum
+                    mints a new one and may carry a different rubric. It is the value the evaluator
+                    checks its scoring against and the value `checkAward` compares, so it belongs
+                    beside the root rather than in prose elsewhere.
+                  */}
+                  <span>Scored against</span>
+                  <b className="mono">{v.rubricHash}</b>
                 </div>
               ))
             )}
@@ -354,11 +397,23 @@ export default async function Page({
                 Nothing here unpublishes it.
               </div>
               <div className="note">
-                <b>Bids are scored against the standard rubric</b> — price 50, delivery 30, quality
-                20 — and this pack commits to its hash,{" "}
-                <span className="mono-sm">{short(rubricHash)}</span>. You cannot set criteria per
-                tender yet, so this is said rather than implied: the weights are not yours to choose
-                here, and every pack published carries these.
+                {weights === null ? (
+                  <>
+                    <b>Bids are scored against the standard weights</b> — price 50, delivery 30,
+                    quality 20 — and this pack commits to their hash,{" "}
+                    <span className="mono-sm">{rubricHash === null ? "—" : short(rubricHash)}</span>
+                    . Set your own below if those are not the right balance for this tender.
+                  </>
+                ) : (
+                  <>
+                    <b>Bids are scored against this tender's own weights</b> — price {weights.price}
+                    , delivery {weights.delivery}, track record {weights.quality} — and this pack
+                    commits to their hash,{" "}
+                    <span className="mono-sm">{rubricHash === null ? "—" : short(rubricHash)}</span>
+                    . Anyone can recompute that hash from the published criteria and check this
+                    tender was scored against what it said it would be.
+                  </>
+                )}
               </div>
               {documents.length === 0 ? (
                 <div className="note warn">
@@ -368,6 +423,32 @@ export default async function Page({
               ) : (
                 <PublishPack requestId={request.id} documentCount={documents.length} />
               )}
+            </div>
+          )}
+
+          {/*
+            THE WEIGHTS, SETTABLE ONLY WHILE THE PACK IS UNPUBLISHED.
+            
+            Publication hashes the documents, the closing date and the rubric into one root, and
+            0045's trigger refuses a change to the rubric from the moment any version exists — so
+            after publication this is a record and not a control. Drawing a form whose only outcome
+            is a refusal is a defect rather than a safety net, which is the argument the two controls
+            above already make for themselves.
+          */}
+          {!published && (
+            <div className="panel">
+              <div className="head">
+                How bids will be scored<span className="hint">fixed at publication</span>
+              </div>
+              <div className="note">
+                You set the balance; you do not invent the criteria. The evaluator reads a revealed
+                bid and this deployment's own completed engagements — it does not read proposals and
+                has no opinion it could not show its working for. A rubric's hash is a commitment
+                the award is checked against, so a criterion nothing can measure would be a promise
+                nobody could keep, and it is refused here rather than discovered after the bids are
+                in.
+              </div>
+              <RubricWeights requestId={request.id} initial={weights} />
             </div>
           )}
 
@@ -386,4 +467,27 @@ export default async function Page({
       </div>
     </>
   );
+}
+
+/**
+ * A stored rubric as the three whole percentages the form edits, or null for the standard weights.
+ *
+ * NULL FOR ANYTHING UNEXPECTED, including a rubric that is well-formed but names criteria this
+ * deployment cannot score. The page then shows the standard weights and the publish control refuses
+ * with the reason — which is a better place to meet that than a form pre-filled from a document
+ * that cannot be published.
+ *
+ * Basis points back to percentages, which is exact in this direction: the form only ever produces
+ * whole percentages, so every weight it stored is a multiple of 100 bps.
+ */
+function weightsOf(value: unknown): { price: number; delivery: number; quality: number } | null {
+  if (value === null || value === undefined) return null;
+  try {
+    const rubric = checkPublishable(value);
+    const bps = (id: string) =>
+      Math.round((rubric.criteria.find((c) => c.id === id)?.weightBps ?? 0) / 100);
+    return { price: bps("price"), delivery: bps("delivery"), quality: bps("quality") };
+  } catch {
+    return null;
+  }
 }
