@@ -14,9 +14,80 @@ import pg from "pg";
  */
 const DEFAULT_URL = "postgres://sealedrfq_app:localdev@localhost:5433/sealedrfq";
 
+/**
+ * TLS for a managed Postgres whose certificate chains to a private CA.
+ *
+ * WHY THIS IS NEEDED AT ALL. A hosted provider often signs its database certificates with its own
+ * root rather than a public one — Supabase's pooler presents `CN=*.pooler.supabase.com` issued by
+ * "Supabase Root 2021 CA", which is in no system trust store. Node then rejects the connection
+ * with "self-signed certificate in certificate chain", and the application cannot reach its
+ * database at all.
+ *
+ * WHY NOT JUST TURN VERIFICATION OFF. `sslmode=no-verify` makes that error disappear in one
+ * character and is the usual advice, but it accepts ANY certificate: the connection is still
+ * encrypted and no longer authenticated, so whatever terminates the TCP session reads every query
+ * and every row. This connection carries sealed bids before their opening time and the decrypted
+ * contents of private tender documents, which is the one thing this whole system exists to keep
+ * from being read early. Encryption without authentication is the wrong trade here.
+ *
+ * SO THE CA IS PINNED INSTEAD. `DATABASE_CA_CERT` holds the provider's root certificate as PEM —
+ * public data, not a secret, obtained out of band from the provider rather than from the
+ * connection being authenticated. With it, verification is fully on and this deployment trusts
+ * exactly one more CA than the system does.
+ *
+ * It is an inline PEM rather than a file path deliberately: on a serverless host a file only
+ * exists if it was traced into the bundle, and a missing one would reappear as the same TLS error
+ * in the one environment hardest to debug. An environment variable is always there or clearly not.
+ *
+ * Unset, nothing changes: the connection string decides, which is what local development and CI
+ * want, since a Postgres on localhost uses no TLS at all.
+ */
+const caCert = process.env.DATABASE_CA_CERT?.trim();
+
+/** Hosts where there is no network to eavesdrop on, so plaintext is the honest default. */
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "::1", "[::1]", ""]);
+
+/**
+ * Decide TLS from where the connection is going and what CA was supplied.
+ *
+ * THE RULE IS "OFF THIS MACHINE MEANS VERIFIED", and it is a rule rather than a default because
+ * the failure it prevents is silent. A pooler will happily accept an unencrypted connection —
+ * Supabase's does, which was found by connecting without TLS configured and being let straight in
+ * — so a missing `DATABASE_CA_CERT` would not announce itself. Nothing errors, nothing logs, and
+ * sealed bids and decrypted document contents cross the public internet in the clear. Returning a
+ * verifying config for every non-loopback host turns that into a connection error naming the
+ * certificate, which is noticed immediately.
+ *
+ * `undefined` for loopback, and that distinction matters to `pg`: an `ssl` key present but falsy
+ * is not the same as no `ssl` key, and only the absent one leaves the connection string's own
+ * `sslmode` in charge — which is what the local container and CI want, neither having TLS at all.
+ */
+export function tlsFor(url: string, ca: string | undefined): pg.PoolConfig["ssl"] | undefined {
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    // An unparseable URL is `pg`'s to complain about, with a better message than this would give.
+    return ca ? { ca, rejectUnauthorized: true } : undefined;
+  }
+  if (ca) return { ca, rejectUnauthorized: true };
+  if (LOOPBACK.has(host)) return undefined;
+  /*
+   * Remote, with no CA named. Verification stays ON against the system trust store: a provider
+   * using a public certificate simply works, and one using a private CA — Supabase's "Supabase
+   * Root 2021 CA" is in no trust store — fails saying exactly that, which is the operator's cue to
+   * set DATABASE_CA_CERT. Refusing loudly beats connecting in the clear.
+   */
+  return { rejectUnauthorized: true };
+}
+
+const CONNECTION_URL = process.env.APP_DATABASE_URL ?? DEFAULT_URL;
+const ssl = tlsFor(CONNECTION_URL, caCert);
+
 export const pool = new pg.Pool({
-  connectionString: process.env.APP_DATABASE_URL ?? DEFAULT_URL,
+  connectionString: CONNECTION_URL,
   max: Number(process.env.PG_POOL_MAX ?? 10),
+  ...(ssl ? { ssl } : {}),
 });
 
 /** A uuid, or the queries below would interpolate whatever they were handed into a SET. */
