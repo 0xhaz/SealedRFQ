@@ -45,15 +45,28 @@ import { X402Middleware } from "./modules/x402/x402.middleware.js";
 })
 export class AppModule implements NestModule {
   /**
-   * Only the endpoint that spends inference is metered. `GET /rfqs/:id/evaluation` and
-   * `GET /audit/:id` are left open on purpose: a bidder checking why they lost must never have to
-   * pay to see it, and the scheduler scores on its own anyway, so the paid route is genuinely a
-   * "score this now" service rather than a toll on reading the outcome.
+   * NOTHING IS METERED, AND THE EVALUATOR LEAST OF ALL.
+   *
+   * `POST /rfqs/:id/evaluate` used to be behind the x402 paywall, and it is the one endpoint the
+   * architecture says must never be: ADR-019 is titled "Concordium x402 only for opt-in tool
+   * commerce; **evaluator is not paywalled**", and §8.1 states "No compulsory x402 fee on this
+   * path. The core evaluator runs as a platform procurement function." The audit of the gates found
+   * exactly that inversion — "the one endpoint that must never be metered is the only one that is".
+   *
+   * The reasoning behind it is the project's own argument, not a policy detail. A losing bidder
+   * must be able to find out why they lost without anyone's permission, and an evaluation is what
+   * produces that reasoning. Charging for the scoring while leaving the memo free still puts a price
+   * on whether the reasoning gets made at all.
+   *
+   * SO `configure` APPLIES THE MIDDLEWARE TO NO ROUTE. It is deliberately not "apply it to a cheaper
+   * list": there is no opt-in tool-commerce endpoint in this service yet, and the rail that is
+   * supposed to carry one is Concordium's, which does not exist here. See `x402.config.ts` for why
+   * the Arc stack cannot be switched on either.
    */
-  configure(consumer: MiddlewareConsumer) {
-    consumer
-      .apply(X402Middleware)
-      .forRoutes({ path: "rfqs/:id/evaluate", method: RequestMethod.POST });
+  configure(_consumer: MiddlewareConsumer) {
+    // Intentionally empty. See above: metering the evaluator contradicts ADR-019, and no other
+    // route is a paid service. `X402Middleware` stays a provider so `GET /meta` can report that
+    // metering is off rather than omitting the subject.
   }
 }
 
