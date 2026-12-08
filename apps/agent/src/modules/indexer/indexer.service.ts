@@ -231,16 +231,55 @@ export class IndexerService implements OnModuleInit {
       this.logsFor(this.chain.attestationLog, fromBlock, toBlock),
     ]);
 
-    for (const l of registryLogs) this.applyRegistry(l);
-    for (const l of adapterLogs) this.applyAdapter(l);
-    for (const l of attestLogs) this.applyAttestation(l);
+    /*
+     * THE BLOCK TIMESTAMPS, FETCHED BEFORE ANY ROW IS WRITTEN. A log carries its height and not its
+     * time, and every duration this record exists to report is a subtraction of two times. Events
+     * are sparse — a 5,000-block chunk usually holds a handful — so this is a few `eth_getBlock`
+     * calls per chunk, not one per block.
+     *
+     * IT THROWS RATHER THAN WRITING A ROW WITH NO TIME. `readRange`'s caller does not advance the
+     * cursor when it throws, so the chunk is retried and the record stays complete. The alternative
+     * — writing the row and leaving the timestamp null — would advance past a block whose events are
+     * permanently timeless, and the gap would be invisible afterwards.
+     */
+    const times = await this.blockTimes([...registryLogs, ...adapterLogs, ...attestLogs]);
+    const at = (l: { blockNumber?: bigint | null }) => {
+      const t = l.blockNumber == null ? undefined : times.get(l.blockNumber);
+      if (t === undefined) throw new Error(`no block timestamp for block ${l.blockNumber}`);
+      return t;
+    };
+
+    for (const l of registryLogs) this.applyRegistry(l, at(l));
+    for (const l of adapterLogs) this.applyAdapter(l, at(l));
+    for (const l of attestLogs) this.applyAttestation(l, at(l));
 
     const total = registryLogs.length + adapterLogs.length + attestLogs.length;
     if (total) this.log.log(`indexed ${total} events in blocks ${fromBlock}–${toBlock}`);
   }
 
+  /**
+   * Unix seconds for every distinct block these logs sit in.
+   *
+   * Distinct, because a transaction that emits six events emits them all in one block and asking
+   * six times would be six round-trips for one answer. Sequential rather than parallel: Arc's
+   * public RPC is behind Cloudflare and returns 429 under a tight loop, which the chunk pause above
+   * exists to avoid, and a handful of calls does not need the concurrency.
+   */
+  private async blockTimes(
+    logs: ReadonlyArray<{ blockNumber?: bigint | null }>,
+  ): Promise<Map<bigint, number>> {
+    const times = new Map<bigint, number>();
+    const wanted = new Set<bigint>();
+    for (const l of logs) if (l.blockNumber != null) wanted.add(l.blockNumber);
+    for (const blockNumber of wanted) {
+      const block = await this.chain.publicClient.getBlock({ blockNumber });
+      times.set(blockNumber, Number(block.timestamp));
+    }
+    return times;
+  }
+
   // biome-ignore lint/suspicious/noExplicitAny: viem's decoded log union is per-event
-  private applyRegistry(l: any) {
+  private applyRegistry(l: any, at: number) {
     const a = l.args ?? {};
     switch (l.eventName) {
       case "RFQCreated":
@@ -260,6 +299,7 @@ export class IndexerService implements OnModuleInit {
             awardDeadline: Number(a.awardDeadline),
             createdTx: l.transactionHash,
             createdBlock: Number(l.blockNumber),
+            createdAt: at,
           })
           .onConflictDoNothing()
           .run();
@@ -271,10 +311,17 @@ export class IndexerService implements OnModuleInit {
             bidder: a.bidder,
             commitHash: a.commitHash,
             committedTx: l.transactionHash,
+            committedBlock: Number(l.blockNumber),
+            committedAt: at,
           })
           .onConflictDoUpdate({
             target: [schema.bids.rfqId, schema.bids.bidder],
-            set: { commitHash: a.commitHash, committedTx: l.transactionHash },
+            set: {
+              commitHash: a.commitHash,
+              committedTx: l.transactionHash,
+              committedBlock: Number(l.blockNumber),
+              committedAt: at,
+            },
           })
           .run();
         break;
@@ -286,6 +333,8 @@ export class IndexerService implements OnModuleInit {
             deliverySeconds: Number(a.deliverySeconds),
             proposalHash: a.proposalHash ?? null,
             revealedTx: l.transactionHash,
+            revealedBlock: Number(l.blockNumber),
+            revealedAt: at,
           })
           .where(
             sql`${schema.bids.rfqId} = ${Number(a.rfqId)} and ${schema.bids.bidder} = ${a.bidder}`,
@@ -308,9 +357,10 @@ export class IndexerService implements OnModuleInit {
   }
 
   // biome-ignore lint/suspicious/noExplicitAny: viem's decoded log union is per-event
-  private applyAdapter(l: any) {
+  private applyAdapter(l: any, at: number) {
     const a = l.args ?? {};
     const rfqId = Number(a.rfqId);
+    const block = Number(l.blockNumber);
     switch (l.eventName) {
       case "EngagementStarted":
         db.insert(schema.engagements)
@@ -320,6 +370,8 @@ export class IndexerService implements OnModuleInit {
             price: String(a.price),
             milestoneCount: Number(a.milestones),
             startedTx: l.transactionHash,
+            startedBlock: block,
+            startedAt: at,
           })
           .onConflictDoNothing()
           .run();
@@ -333,6 +385,8 @@ export class IndexerService implements OnModuleInit {
             jobBudget: String(a.jobBudget),
             retention: String(a.retention),
             fundedTx: l.transactionHash,
+            fundedBlock: block,
+            fundedAt: at,
           })
           .onConflictDoNothing()
           .run();
@@ -342,6 +396,8 @@ export class IndexerService implements OnModuleInit {
           state: "Submitted",
           deliverable: a.deliverable,
           submittedTx: l.transactionHash,
+          submittedBlock: block,
+          submittedAt: at,
         });
         break;
       case "MilestoneAccepted":
@@ -350,6 +406,8 @@ export class IndexerService implements OnModuleInit {
           reason: a.reason,
           automatic: Boolean(a.automatic),
           settledTx: l.transactionHash,
+          settledBlock: block,
+          settledAt: at,
         });
         break;
       case "MilestoneRejected":
@@ -357,21 +415,109 @@ export class IndexerService implements OnModuleInit {
           state: "Rejected",
           reason: a.reason,
           settledTx: l.transactionHash,
+          settledBlock: block,
+          settledAt: at,
         });
         db.update(schema.engagements)
           .set({ status: "Rejected" })
           .where(eq(schema.engagements.rfqId, rfqId))
           .run();
         break;
+      /*
+       * THE FIVE EVENTS THE ADAPTER EMITS AND THIS RECORD COULD NOT SEE. Each is a behaviour with a
+       * payment consequence, which is the only kind of fact this record is for.
+       */
+      case "ReceiptConfirmed":
+        // The costly omission. A buyer who acknowledges arrival starts their own inspection clock;
+        // one who says nothing has it started for them from the transit allowance. So silence is a
+        // distinct, observable act with a different payment consequence — and it was invisible.
+        this.updateMilestone(rfqId, Number(a.milestone), {
+          receiptConfirmedAt: Number(a.at),
+          receiptTx: l.transactionHash,
+        });
+        break;
+      case "DeliveryExtended":
+        /*
+         * ONE ROW PER EXTENSION, KEYED BY ITS TRANSACTION, because the count and the final deadline
+         * are different facts and only one of them can be an increment safely. The cursor advances
+         * after a chunk is applied, so a process that dies in between re-applies it — and a counter
+         * would then claim extensions the buyer never granted. The row is idempotent; the deadline
+         * below is a set, which also is.
+         */
+        db.insert(schema.deliveryExtensions)
+          .values({
+            tx: l.transactionHash,
+            rfqId,
+            idx: Number(a.milestone),
+            newDeadline: Number(a.newDeadline),
+            at,
+          })
+          .onConflictDoNothing()
+          .run();
+        this.updateMilestone(rfqId, Number(a.milestone), {
+          extendedTo: Number(a.newDeadline),
+        });
+        break;
+      case "DisputeRaised":
+        db.update(schema.engagements)
+          .set({ status: "Disputed", disputeRaisedAt: at, disputeTx: l.transactionHash })
+          .where(eq(schema.engagements.rfqId, rfqId))
+          .run();
+        break;
+      case "DisputeResolved":
+        // An arbiter split the escrow. `reason` is a bytes32 like the accept and reject reasons, so
+        // it is resolvable only if a memo was published for it — recorded either way, because a
+        // record that shows money moved and cannot show why is the worse of the two.
+        db.update(schema.engagements)
+          .set({
+            status: "Resolved",
+            settledToSupplier: String(a.toSupplier),
+            settledToBuyer: String(a.toBuyer),
+            disputeReason: a.reason,
+            endedAt: at,
+            endedTx: l.transactionHash,
+          })
+          .where(eq(schema.engagements.rfqId, rfqId))
+          .run();
+        break;
+      case "RejectionFinalized":
+        // A rejection nobody challenged, now settled in the buyer's favour. Distinguishable from a
+        // disputed one only because `DisputeRaised` above is indexed too.
+        db.update(schema.engagements)
+          .set({
+            status: "Resolved",
+            settledToBuyer: String(a.toBuyer),
+            endedAt: at,
+            endedTx: l.transactionHash,
+          })
+          .where(eq(schema.engagements.rfqId, rfqId))
+          .run();
+        break;
       case "EngagementCompleted":
         db.update(schema.engagements)
-          .set({ status: "Completed" })
+          .set({
+            status: "Completed",
+            // What the final acceptance actually paid out. `toSupplier` is the retention held back
+            // across every milestone plus the performance stake, so a reader can check it against
+            // the sum of `milestones.retention` — which is how "did the retention come back" stops
+            // being a question this record cannot answer.
+            settledToSupplier: String(a.toSupplier),
+            settledToBuyer: String(a.toBuyer),
+            endedAt: at,
+            endedTx: l.transactionHash,
+          })
           .where(eq(schema.engagements.rfqId, rfqId))
           .run();
         break;
       case "EngagementAbandoned":
         db.update(schema.engagements)
-          .set({ status: "Abandoned" })
+          .set({
+            status: "Abandoned",
+            settledToSupplier: String(a.toSupplier),
+            settledToBuyer: String(a.toBuyer),
+            endedAt: at,
+            endedTx: l.transactionHash,
+          })
           .where(eq(schema.engagements.rfqId, rfqId))
           .run();
         break;
@@ -388,7 +534,7 @@ export class IndexerService implements OnModuleInit {
   }
 
   // biome-ignore lint/suspicious/noExplicitAny: viem's decoded log union is per-event
-  private applyAttestation(l: any) {
+  private applyAttestation(l: any, at: number) {
     // The log also emits AccessControl and KindRoleSet events; only Attested carries a memo hash.
     if (l.eventName !== "Attested") return;
     const a = l.args ?? {};
@@ -401,7 +547,10 @@ export class IndexerService implements OnModuleInit {
         actor: a.actor,
         model: label(a.model ?? "0x"),
         tx: l.transactionHash,
-        ts: Number(l.blockNumber),
+        // THE TIMESTAMP, not the height. This column read `Number(l.blockNumber)` — a height under
+        // a name every consumer takes for a time. The height now has its own column.
+        ts: at,
+        block: Number(l.blockNumber),
         ...this.resolveSubject(subjectId),
       })
       .onConflictDoNothing()

@@ -1,4 +1,5 @@
 import { Header } from "@/components/site/Header";
+import { hasSettlementHistory, readBuyerRecord } from "@/lib/v2/buyerRecord";
 import { sessionTenant } from "@/lib/v2/tenant";
 import { publicAddenda, publicPackVersions, publicTender } from "@sealedrfq/db/publicPack";
 import { getRequest } from "@sealedrfq/db/workspace";
@@ -204,6 +205,21 @@ export default async function Page({ params }: { params: Promise<{ request: stri
   if (!tender) notFound();
 
   /*
+   * THE BUYER'S OWN RECORD, READ AFTER THE TENDER IS KNOWN TO EXIST AND NOT BEFORE. Every other read
+   * on this page is issued ahead of that check so that the four indistinguishable absent states cost
+   * the same work; this one is different and must not join them. It reaches a registry and the agent,
+   * so issuing it for a uuid nothing matches would make a miss measurably more expensive than a hit
+   * — the exact signal the ordering above exists to deny — and it would also send a stranger's
+   * guessed uuid out to two services.
+   *
+   * It is the half of a track record no incumbent registry has: whether this buyer accepts
+   * milestones or lets the clock pay. Null for a tender not yet on chain, one on another network, a
+   * registry that would not answer or an agent that is down — the notice is about the tender and the
+   * record is an extra, so its absence shows nothing rather than an error.
+   */
+  const buyer = await readBuyerRecord(requestId);
+
+  /*
    * The newest version by ordinal, which is the one a current bid cites. `pack_versions` has a row
    * only because somebody published, so "has a version" *is* "is published" — the discriminator the
    * data layer and migration 0022 both use, and the same reduction the buyer's own pack page makes.
@@ -315,6 +331,122 @@ export default async function Page({ params }: { params: Promise<{ request: stri
               {tender.description}
             </div>
           </div>
+
+          {/*
+            THE BUYER'S OWN RECORD, ON THE PAGE A SUPPLIER READS BEFORE DECIDING TO BID.
+            
+            This is the trust signal the research found no incumbent registry provides, and the
+            reason none can is structural: a registry that is not in the payment path cannot observe
+            payment behaviour. This system holds the money.
+            
+            COUNTS WITH THEIR DENOMINATOR, NEVER A RATE WITHOUT ONE, AND NEVER A BADGE. A settlement
+            record exists only for an awarded tender that reached a milestone, and no tender here has
+            completed end to end — so every payment figure is legitimately zero, and a reader shown
+            "accepted: 0" has to be able to see that the denominator is 0 too rather than reading it
+            as a buyer who refuses to pay. Same discipline as refusing to compute a score, applied to
+            the reader instead of the formula.
+            
+            THE TWO ACCEPTANCE PATHS ARE SIDE BY SIDE AND NEVER ADDED UP. `autoRelease` is
+            permissionless and the clock pays the supplier on the buyer's silence, so one combined
+            figure would rank a buyer who never reads their mail alongside one who inspects and
+            accepts the same day.
+          */}
+          {buyer && (
+            <div className="panel">
+              <div className="head">
+                This buyer's record
+                <span className="hint">counted from the chain, not from us</span>
+              </div>
+              <div className="kv">
+                <span>Tenders posted</span>
+                <b className="num">{buyer.posted}</b>
+              </div>
+              <div className="kv">
+                <span>Awarded</span>
+                <b className="num">
+                  {buyer.record.asBuyer.rfqsAwarded} of {buyer.posted}
+                </b>
+              </div>
+              <div className="kv">
+                <span>Bids came in and nothing was awarded</span>
+                <b className="num">{buyer.record.asBuyer.rfqsClosedWithoutAward}</b>
+              </div>
+              <div className="kv">
+                <span>Posted and nobody bid</span>
+                <b className="num">{buyer.record.asBuyer.rfqsNobodyBidOn}</b>
+              </div>
+              {hasSettlementHistory(buyer.record) ? (
+                <>
+                  <div className="kv">
+                    <span>Milestones they accepted themselves</span>
+                    <b className="num">
+                      {buyer.record.asBuyer.milestonesAcceptedOnTime}
+                      {buyer.record.asBuyer.acceptedLatency.medianHours !== null && (
+                        <span className="hint">
+                          {" "}
+                          · median {buyer.record.asBuyer.acceptedLatency.medianHours}h after delivery
+                          (n={buyer.record.asBuyer.acceptedLatency.n})
+                        </span>
+                      )}
+                    </b>
+                  </div>
+                  <div className="kv">
+                    <span>Milestones the clock paid on their silence</span>
+                    <b className="num">
+                      {buyer.record.asBuyer.milestonesLeftToAutoRelease}
+                      {buyer.record.asBuyer.autoReleasedLatency.medianHours !== null && (
+                        <span className="hint">
+                          {" "}
+                          · median {buyer.record.asBuyer.autoReleasedLatency.medianHours}h after
+                          delivery (n={buyer.record.asBuyer.autoReleasedLatency.n})
+                        </span>
+                      )}
+                    </b>
+                  </div>
+                  <div className="kv">
+                    <span>Deliveries they acknowledged · never acknowledged</span>
+                    <b className="num">
+                      {buyer.record.asBuyer.receiptsConfirmed} ·{" "}
+                      {buyer.record.asBuyer.receiptsNeverConfirmed}
+                    </b>
+                  </div>
+                  <div className="kv">
+                    <span>Rejections the supplier challenged · let stand</span>
+                    <b className="num">
+                      {buyer.record.asBuyer.rejectionsDisputed} ·{" "}
+                      {buyer.record.asBuyer.rejectionsUnchallenged}
+                    </b>
+                  </div>
+                  {buyer.record.asBuyer.deliveryExtensionsGranted > 0 && (
+                    <div className="kv">
+                      <span>Times they gave a supplier more time</span>
+                      <b className="num">{buyer.record.asBuyer.deliveryExtensionsGranted}</b>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="note">
+                  <b>No payment history yet.</b> This buyer has not had a milestone delivered to
+                  them, so there is nothing to say about whether they accept work or leave the clock
+                  to pay it — not a clean record, an empty one. The denominator is zero and that is
+                  the honest reading.
+                </div>
+              )}
+              <div className="note">
+                Every figure here is a count of events on a public chain, keyed to{" "}
+                <span className="mono">{buyer.buyer}</span>, and you can recompute all of them
+                yourself without trusting this page. There is deliberately no score: a single number
+                would be the one claim on this site nobody could check.
+                <br />
+                <br />
+                The two acceptance rows are kept apart on purpose. Releasing a payment is
+                permissionless once the inspection window has run, so a supplier can be paid without
+                the buyer doing anything at all — which means "they paid" and "they answered" are
+                different facts, and adding them together would hide the one you are reading this
+                for.
+              </div>
+            </div>
+          )}
 
           <div className="panel">
             <div className="head">

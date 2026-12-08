@@ -166,6 +166,9 @@ export async function uploadDocument(
   }
 }
 
+/** A duration with the denominator it was measured over. Never a figure without its `n`. */
+export type Latency = { n: number; medianHours: number | null };
+
 export type TrackRecord = {
   address: string;
   asSupplier: {
@@ -176,15 +179,29 @@ export type TrackRecord = {
     engagementsCompleted: number;
     milestonesDelivered: number;
     milestonesRejected: number;
+    rejectionsDisputed: number;
+    engagementsAbandoned: number;
   };
   asBuyer: {
     rfqsPosted: number;
     rfqsAwarded: number;
+    /** Bids were committed and the buyer walked away. Not a tender nobody bid on — that is below. */
     rfqsClosedWithoutAward: number;
+    rfqsNobodyBidOn: number;
     milestonesAcceptedOnTime: number;
     milestonesLeftToAutoRelease: number;
+    receiptsConfirmed: number;
+    receiptsNeverConfirmed: number;
+    deliveryExtensionsGranted: number;
+    rejectionsDisputed: number;
+    rejectionsUnchallenged: number;
+    /** Never summed with the other: the clock paying on silence is not the buyer doing anything. */
+    acceptedLatency: Latency;
+    autoReleasedLatency: Latency;
   };
 };
+
+const NO_LATENCY: Latency = { n: 0, medianHours: null };
 
 const EMPTY_RECORD: TrackRecord = {
   address: "",
@@ -196,13 +213,23 @@ const EMPTY_RECORD: TrackRecord = {
     engagementsCompleted: 0,
     milestonesDelivered: 0,
     milestonesRejected: 0,
+    rejectionsDisputed: 0,
+    engagementsAbandoned: 0,
   },
   asBuyer: {
     rfqsPosted: 0,
     rfqsAwarded: 0,
     rfqsClosedWithoutAward: 0,
+    rfqsNobodyBidOn: 0,
     milestonesAcceptedOnTime: 0,
     milestonesLeftToAutoRelease: 0,
+    receiptsConfirmed: 0,
+    receiptsNeverConfirmed: 0,
+    deliveryExtensionsGranted: 0,
+    rejectionsDisputed: 0,
+    rejectionsUnchallenged: 0,
+    acceptedLatency: NO_LATENCY,
+    autoReleasedLatency: NO_LATENCY,
   },
 };
 

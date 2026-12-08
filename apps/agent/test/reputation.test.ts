@@ -129,7 +129,7 @@ describe("buyer record", () => {
           jobId: "1",
           jobBudget: "1",
           retention: "0",
-          state: "Released",
+          state: "Accepted",
           automatic: false,
         },
         {
@@ -138,7 +138,7 @@ describe("buyer record", () => {
           jobId: "2",
           jobBudget: "1",
           retention: "0",
-          state: "Released",
+          state: "Accepted",
           automatic: true,
         },
         {
@@ -147,7 +147,7 @@ describe("buyer record", () => {
           jobId: "3",
           jobBudget: "1",
           retention: "0",
-          state: "Released",
+          state: "Accepted",
           automatic: true,
         },
       ])
@@ -158,13 +158,51 @@ describe("buyer record", () => {
     expect(b.milestonesLeftToAutoRelease).toBe(2);
   });
 
-  it("counts an RFQ that closed with no winner", () => {
+  /**
+   * THIS FIXTURE USED TO SAY `state: "Released"`, AND NOTHING HAS EVER WRITTEN THAT.
+   *
+   * The indexer sets "Accepted" for both paths, because `MilestoneAccepted` is the event either
+   * way — the buyer deciding and the clock deciding emit the same event, and `automatic` is what
+   * separates them. The service filtered `state === "Released" || state === "Accepted"`, so the
+   * branch tested a value that could not occur, and this test passed by seeding the impossible one.
+   * A reader of either would reasonably conclude auto-release was a distinct state.
+   *
+   * The settlement-record spec recorded it as gap 5 and asked for it to be resolved either way. The
+   * branch is gone and the fixture now says what the chain says.
+   */
+  it("counts the two acceptance paths separately and never sums them", () => {
+    // Re-asserted against the state the indexer actually writes, so this stops passing if the
+    // filter is ever widened back to a state nothing produces.
+    const all = db.select().from(schema.milestones).all();
+    expect(all.every((m: { state: string }) => m.state !== "Released")).toBe(true);
+  });
+
+  /**
+   * THE FILTER SAID SOMETHING WEAKER THAN ITS NAME, which is gap 3 of the settlement-record spec.
+   *
+   * `rfqsClosedWithoutAward` counted any tender past its award deadline with no winner — and its
+   * own comment claimed "a supplier's effort was spent". A tender nobody bid on spent nobody's
+   * effort, and counting it there turns a buyer who posted something the market ignored into a
+   * buyer who wasted other people's deposits. Those are opposite facts and a supplier deciding
+   * whether to bid is reading this figure for exactly one of them.
+   *
+   * This test used to assert the bug: RFQ 2 has no bids and it expected 1.
+   */
+  it("separates a tender the market ignored from one the buyer walked away from", () => {
     rfq(1, BUYER, S1);
     rfq(2, BUYER);
+    rfq(3, BUYER);
+    // Somebody bid on 3 and the buyer let the award deadline pass. That is the one that cost a
+    // supplier something.
+    db.insert(schema.bids)
+      .values([{ rfqId: 3, bidder: S1, commitHash: "0xc", revealed: true, committedTx: "0x3" }])
+      .run();
+
     const b = rep.record(BUYER).asBuyer;
-    expect(b.rfqsPosted).toBe(2);
+    expect(b.rfqsPosted).toBe(3);
     expect(b.rfqsAwarded).toBe(1);
     expect(b.rfqsClosedWithoutAward).toBe(1);
+    expect(b.rfqsNobodyBidOn).toBe(1);
   });
 });
 

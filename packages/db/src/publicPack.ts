@@ -1,6 +1,7 @@
 import { withTenant } from "./index.js";
 import { type Addendum, type PackVersion, selectAddenda, selectVersions } from "./packs.js";
 import type { RequestStatus, RequestType } from "./requests.js";
+import type { ChainTenderLink } from "./chainTenders.js";
 
 /**
  * Every read in this system that happens without an account. All of them, and only these.
@@ -152,6 +153,54 @@ export async function publicTender(requestId: string): Promise<PublicTender | nu
       [requestId],
     );
     return rows[0] ?? null;
+  });
+}
+
+/**
+ * The on-chain tender a publicly-advertised request became, for a reader with no account.
+ *
+ * SIX COLUMNS AND NOT `org_id`, which 0040 decides and this only reports: the buying organisation's
+ * internal identifier has no business on a public page, and `chain_tenders` is granted table-wide by
+ * 0018 so a policy there would have published it along with whatever a later migration adds.
+ *
+ * WHY A PUBLIC READER NEEDS THIS AT ALL. The notice shows the buyer's settlement record — whether
+ * they accepted milestones or let the clock pay, with denominators — and that record is keyed by
+ * address because the chain is. The notice has no address without this: `app.public_tender` serves
+ * five columns of `requests` and a wallet is in none of them. Publishing it withholds nothing, which
+ * is the argument 0040's header makes at length: `RFQCreated` carries the buyer's address on a
+ * public chain and any reader can compute the whole record themselves.
+ *
+ * An ARRAY, oldest first, matching `chainTendersForRequest`, because a request may carry a
+ * superseding row on a different registry and `liveLink`'s rule — the newest recording is the live
+ * one — has to mean the same thing on both sides of the authentication line.
+ */
+export async function publicChainTenders(requestId: string): Promise<ChainTenderLink[]> {
+  if (!isUuid(requestId)) return [];
+  return withTenant(null, null, async (q) => {
+    const { rows } = await q.query<{
+      request_id: string;
+      chain_namespace: string;
+      chain_id: number;
+      registry: string;
+      rfq_id: string;
+      tender_id: string | null;
+      tx_hash: string;
+    }>(
+      `SELECT request_id, chain_namespace, chain_id, registry, rfq_id, tender_id, tx_hash
+         FROM app.public_chain_tender($1)`,
+      [requestId],
+    );
+    return rows.map((r) => ({
+      requestId: r.request_id,
+      chainNamespace: r.chain_namespace,
+      chainId: r.chain_id,
+      registry: r.registry,
+      // `numeric` and `bigint` both arrive as strings through pg, and both must become BigInt
+      // rather than Number: a uint256 id above 2^53 silently collapses onto a neighbour as a double.
+      rfqId: BigInt(r.rfq_id),
+      tenderId: r.tender_id === null ? null : BigInt(r.tender_id),
+      txHash: r.tx_hash,
+    }));
   });
 }
 

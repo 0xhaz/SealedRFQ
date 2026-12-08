@@ -4,6 +4,20 @@ import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 /**
  * The indexer's view of the chain. Amounts are 6-decimal USDC stored as text, because SQLite
  * integers top out at 2^63 and money should never round-trip through a float.
+ *
+ * EVERY ROW CARRIES THE BLOCK NUMBER *AND* THE BLOCK TIMESTAMP, AND THEY ARE NAMED SO THEY CANNOT
+ * BE CONFUSED. `*Block` is a height; `*At` is Unix seconds. Before this, `engagements` and
+ * `milestones` stored four transaction hashes and no time at all, so "how long did payment take" —
+ * the one figure the architecture spec says this record exists to answer — had to be fetched from
+ * the chain one receipt at a time, which is to say it was not in the record. Worse,
+ * `attestations.ts` was filled with `Number(l.blockNumber)`: a block height under a name that reads
+ * as a timestamp, which is more dangerous than storing neither, because a consumer divides it by
+ * 1000 and gets a date in 1970. `ts` now holds the block timestamp it is named for, and `block`
+ * holds the height.
+ *
+ * An index built before that correction has block heights in `attestations.ts`. The fix is a
+ * rebuild, which this index is designed to survive: it is a cache of a public chain, and
+ * `test/indexer-replay.test.ts` proves replaying the same events produces the same rows.
  */
 
 export const rfqs = sqliteTable("rfqs", {
@@ -24,6 +38,8 @@ export const rfqs = sqliteTable("rfqs", {
   evaluationHash: text("evaluation_hash"),
   createdTx: text("created_tx").notNull(),
   createdBlock: integer("created_block").notNull(),
+  /** Block timestamp, Unix seconds. Null only for a row indexed before this column existed. */
+  createdAt: integer("created_at"),
 });
 
 export const bids = sqliteTable(
@@ -38,7 +54,16 @@ export const bids = sqliteTable(
     proposalHash: text("proposal_hash"),
     revealed: integer("revealed", { mode: "boolean" }).notNull().default(false),
     committedTx: text("committed_tx").notNull(),
+    committedBlock: integer("committed_block"),
+    committedAt: integer("committed_at"),
     revealedTx: text("revealed_tx"),
+    revealedBlock: integer("revealed_block"),
+    /**
+     * When this bidder opened their bid. The reveal window's own asymmetry is measurable from
+     * here: a bidder who reveals last has seen every earlier price, and the spec names that as a
+     * fact the design does not pretend away.
+     */
+    revealedAt: integer("revealed_at"),
   },
   (t) => [index("bids_rfq").on(t.rfqId)],
 );
@@ -56,7 +81,13 @@ export const attestations = sqliteTable(
     winner: text("winner"),
     memo: text("memo"),
     tx: text("tx").notNull(),
+    /**
+     * The BLOCK TIMESTAMP, Unix seconds — which is what this column has always been named and what
+     * it now holds. It was filled with the block height; see the module docstring.
+     */
     ts: integer("ts").notNull(),
+    /** The block height, under a name that says height. */
+    block: integer("block"),
   },
   (t) => [index("attest_rfq").on(t.rfqId)],
 );
@@ -68,6 +99,30 @@ export const engagements = sqliteTable("engagements", {
   milestoneCount: integer("milestone_count").notNull(),
   status: text("status").notNull().default("Active"),
   startedTx: text("started_tx").notNull(),
+  startedBlock: integer("started_block"),
+  startedAt: integer("started_at"),
+  /**
+   * When this engagement reached a terminal state, however it reached one: completed, abandoned,
+   * resolved after a rejection, or split by an arbiter. Payment latency end to end is
+   * `endedAt - startedAt` and needs no round-trip to the chain.
+   */
+  endedAt: integer("ended_at"),
+  endedTx: text("ended_tx"),
+  /**
+   * WHAT THE TERMINAL EVENT ACTUALLY PAID, from the event's own arguments, because the record had
+   * no way to say whether retention came back. `retentionHeld` is released to the supplier at the
+   * final acceptance and nothing recorded that it was, so a buyer who paid every milestone and sat
+   * on the retention had a clean record. These two amounts plus the sum of `milestones.retention`
+   * make the claim checkable rather than assumed.
+   */
+  settledToSupplier: text("settled_to_supplier"),
+  settledToBuyer: text("settled_to_buyer"),
+  /** The supplier contested a rejection. A challenged refusal and an unchallenged one are not
+   * the same fact about a buyer, and before this both appeared only as `state: "Rejected"`. */
+  disputeRaisedAt: integer("dispute_raised_at"),
+  disputeTx: text("dispute_tx"),
+  /** The arbiter's recorded reason, as a bytes32. Resolvable only if a memo was published for it. */
+  disputeReason: text("dispute_reason"),
 });
 
 export const milestones = sqliteTable(
@@ -83,10 +138,54 @@ export const milestones = sqliteTable(
     reason: text("reason"),
     automatic: integer("automatic", { mode: "boolean" }).default(false),
     fundedTx: text("funded_tx"),
+    fundedBlock: integer("funded_block"),
+    fundedAt: integer("funded_at"),
     submittedTx: text("submitted_tx"),
+    submittedBlock: integer("submitted_block"),
+    submittedAt: integer("submitted_at"),
     settledTx: text("settled_tx"),
+    settledBlock: integer("settled_block"),
+    settledAt: integer("settled_at"),
+    /**
+     * THE COSTLY OMISSION, NOW RECORDED. The adapter is explicit that a buyer who confirms receipt
+     * starts their own inspection clock, and one who says nothing "is not allowed to block payment
+     * forever" — the clock starts anyway from the transit allowance. So silence is already a
+     * distinct, observable behaviour with a different payment consequence, and the record could not
+     * see it at all. Null means the buyer never acknowledged arrival.
+     */
+    receiptConfirmedAt: integer("receipt_confirmed_at"),
+    receiptTx: text("receipt_tx"),
+    /**
+     * The deadline the buyer last moved this milestone to. A SET and not an increment, so that
+     * re-applying the same log is a no-op — see `deliveryExtensions` for why that matters.
+     */
+    extendedTo: integer("extended_to"),
   },
   (t) => [index("ms_rfq").on(t.rfqId)],
+);
+
+/**
+ * Every time a buyer gave a supplier more time, keyed by the transaction that did it.
+ *
+ * A TABLE RATHER THAN A COUNTER, AND THE REASON IS IDEMPOTENCE. The indexer advances its cursor
+ * AFTER a chunk is applied, so a process that dies in between re-reads that chunk on restart. Every
+ * other write here is an upsert or a set and survives that; `extensions = extensions + 1` would not,
+ * and the record would claim a buyer granted four extensions because the indexer restarted twice.
+ * Keyed by `tx`, a replayed log writes the row it already wrote.
+ *
+ * It also fits the rule the rest of this record keeps: every line names the event behind it, so a
+ * reader checks the mapping instead of trusting the count.
+ */
+export const deliveryExtensions = sqliteTable(
+  "delivery_extensions",
+  {
+    tx: text("tx").primaryKey(),
+    rfqId: integer("rfq_id").notNull(),
+    idx: integer("idx").notNull(),
+    newDeadline: integer("new_deadline").notNull(),
+    at: integer("at").notNull(),
+  },
+  (t) => [index("ext_rfq").on(t.rfqId)],
 );
 
 /**

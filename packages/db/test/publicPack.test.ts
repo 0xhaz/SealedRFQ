@@ -39,7 +39,9 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 // Set before the module loads: blobStore() memoises its directory as process configuration.
 process.env.DOCUMENT_DIR = mkdtempSync(join(tmpdir(), "public-pack-"));
 
-const { publicAddenda, publicPackVersions, publicTender } = await import("../src/publicPack.js");
+const { publicAddenda, publicChainTenders, publicPackVersions, publicTender } = await import(
+  "../src/publicPack.js",
+);
 const { PackError, addendaFor, effectivePackDocuments, packDocumentBytes, packVersions } =
   await import("../src/packs.js");
 const { clarificationsFor } = await import("../src/packClarifications.js");
@@ -202,6 +204,10 @@ beforeEach(async () => {
       ('${SHUT}','${ORG}',2,'${ROOT_2}','${LATER.toISOString()}','${RUBRIC}','${ADDENDUM_SHUT}'),
       ('${OPEN_TWO}','${ORG}',1,'${ROOT_1}','${DEADLINE.toISOString()}','${RUBRIC}', NULL),
       ('${CANCELLED}','${ORG}',1,'${ROOT_1}','${DEADLINE.toISOString()}','${RUBRIC}', NULL);
+    INSERT INTO chain_tenders
+      (request_id, org_id, chain_namespace, chain_id, registry, rfq_id, tender_id, tx_hash) VALUES
+      ('${OPEN}','${ORG}','eip155',5042002,'0x${"ab".repeat(20)}',7,NULL,'0x${"cd".repeat(32)}'),
+      ('${SHUT}','${ORG}','eip155',5042002,'0x${"ef".repeat(20)}',8,NULL,'0x${"12".repeat(32)}');
     INSERT INTO clarifications
       (id, request_id, asked_by_org, question, answer, answered_at, published_at) VALUES
       ('${C_DISCLOSED}','${OPEN}','${SUPPLIER_ORG}','Where is collection?',
@@ -258,6 +264,15 @@ const PUBLIC_READS: Array<[string, (request: string) => Promise<unknown>]> = [
   ["requests", async (r) => await publicTender(r)],
   ["pack_versions", async (r) => await publicPackVersions(r)],
   ["addenda", async (r) => await publicAddenda(r)],
+  /*
+   * ADDED BY 0040, AND ADDED HERE RATHER THAN IN A TEST OF ITS OWN so that every negative case this
+   * file already states applies to it without anybody remembering to extend them: the invite-only
+   * tender, the unpublished one, the malformed id and the id nothing matches are all asserted below
+   * by iteration. A public read of `chain_tenders` is the first one that leads somewhere off this
+   * platform — to a buyer's wallet address — so it is the last one that should rely on a reviewer
+   * noticing a gap.
+   */
+  ["chain_tenders", async (r) => await publicChainTenders(r)],
 ];
 
 /** What each of those reads returns when the tender is not one a stranger may read. */
@@ -265,6 +280,7 @@ const NOTHING: Record<string, unknown> = {
   requests: null,
   pack_versions: [],
   addenda: [],
+  chain_tenders: [],
 };
 
 /**
@@ -297,6 +313,54 @@ withDb("what a reader with no account sees of an openly advertised, published te
       type: "RFQ",
       status: "open",
     });
+  });
+
+  /**
+   * THE ON-CHAIN TENDER BEHIND THE NOTICE (0040), AND THE COLUMN IT MUST NOT CARRY.
+   *
+   * Why a stranger may see this at all: the notice shows the buying organisation's own settlement
+   * record — whether they accept milestones or let the clock pay — and that record is keyed by
+   * address, because the chain is. The notice has no address without this. Publishing it withholds
+   * nothing: `RFQCreated` carries the buyer's address on a public chain and any reader can index it
+   * themselves, so leaving it off would not protect the buyer, only make the platform look as
+   * though it were shielding them.
+   *
+   * `org_id` IS THE ASSERTION THAT MATTERS. `chain_tenders` is granted table-wide by 0018, so a
+   * permissive SELECT policy would have published the buying organisation's internal identifier
+   * alongside the link, and would publish whatever a later migration adds without anybody revisiting
+   * the decision. 0040 is a definer function naming six columns for exactly that reason, and a
+   * `toEqual` is what keeps the seventh from arriving quietly.
+   */
+  it("serves the on-chain tender, and not the buying organisation's id", async () => {
+    const links = await publicChainTenders(OPEN);
+    expect(links).toEqual([
+      {
+        requestId: OPEN,
+        chainNamespace: "eip155",
+        chainId: 5042002,
+        registry: `0x${"ab".repeat(20)}`,
+        rfqId: 7n,
+        tenderId: null,
+        txHash: `0x${"cd".repeat(32)}`,
+      },
+    ]);
+    expect(Object.keys(links[0])).not.toContain("orgId");
+  });
+
+  /**
+   * A uint256 THAT WOULD NOT SURVIVE A DOUBLE. `rfq_id` is `numeric` precisely so an id above 2^63
+   * is stored rather than rounded, and `tender_id` is a `bigint`; both arrive from pg as strings, so
+   * the reader has to build BigInts and not Numbers. An id past 2^53 parsed as a double lands on a
+   * neighbouring tender, and the evidence page would then be about the wrong one.
+   */
+  it("carries a uint256 rfq id without rounding it onto its neighbour", async () => {
+    const big = (1n << 200n) + 1n;
+    await admin.query(
+      `UPDATE chain_tenders SET rfq_id = $1 WHERE request_id = $2`,
+      [big.toString(), OPEN],
+    );
+    expect((await publicChainTenders(OPEN))[0].rfqId).toBe(big);
+    await admin.query(`UPDATE chain_tenders SET rfq_id = 7 WHERE request_id = $1`, [OPEN]);
   });
 
   /**
