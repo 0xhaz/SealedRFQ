@@ -1,6 +1,6 @@
 "use client";
 
-import type { ProposalResult } from "@/app/app/[org]/requests/[id]/bid/actions";
+import type { ProposalResult } from "@/app/app/[org]/requests/[id]/bid/says";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 

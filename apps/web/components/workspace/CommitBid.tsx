@@ -1,6 +1,6 @@
 "use client";
 
-import type { BidderFactsRead } from "@/app/app/[org]/requests/[id]/bid/actions";
+import type { BidderFactsRead } from "@/app/app/[org]/requests/[id]/bid/says";
 import { recordBidBindingAction } from "@/app/app/[org]/requests/[id]/bid/actions";
 import { type SavedBid, downloadBid, loadBid, saveBid } from "@/lib/bidStore";
 import { chain } from "@/lib/chain";

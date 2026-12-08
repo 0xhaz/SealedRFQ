@@ -47,3 +47,4 @@ next-env.d.ts
 # a script run from elsewhere writes ./data/documents there instead, which is why the seed script
 # for task 11b was deleted rather than kept.
 /data/documents/
+.next-verify/

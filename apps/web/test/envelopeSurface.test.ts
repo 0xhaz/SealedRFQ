@@ -21,6 +21,13 @@ const web = join(__dirname, "..");
 const read = (p: string) => readFileSync(join(web, p), "utf8");
 
 const BID_ACTIONS = "app/app/[org]/requests/[id]/bid/actions.ts";
+/*
+ * The refusals left `actions.ts` because it is `"use server"`, and such a module may export only
+ * async functions — Next treats any other export as the module having NO exports, which is how a
+ * build error survived a clean `tsc`. The action still reaches `registerProposal` and still returns
+ * `NOT_SEALED_SAY`; the sentence itself is now declared next door.
+ */
+const BID_SAYS = "app/app/[org]/requests/[id]/bid/says.ts";
 const ENVELOPE_ACTIONS = "app/app/[org]/requests/[id]/opening/envelopeActions.ts";
 const ENVELOPE_CONTROLS = "components/workspace/EnvelopeControls.tsx";
 const OPENING_PAGE = "app/app/[org]/requests/[id]/opening/page.tsx";
@@ -53,7 +60,7 @@ describe("attaching a proposal seals it", () => {
     expect(attach).toContain("registerProposal");
     expect(attach).toContain("NOT_SEALED_SAY");
     // And the sentence says what is at stake rather than "something went wrong".
-    expect(src).toMatch(/readable by the buyer before bidding closes/);
+    expect(read(BID_SAYS)).toMatch(/readable by the buyer before bidding closes/);
   });
 
   it("no longer claims the seal exists in the future tense", () => {

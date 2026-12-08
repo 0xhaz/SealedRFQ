@@ -39,7 +39,15 @@ import { declaredSay, sentencesIn } from "./sentenceRoster";
  */
 
 const TENDER = "lib/v2/bidTender.ts";
-const ACTIONS = "app/app/[org]/requests/[id]/bid/actions.ts";
+/*
+ * THE SENTENCES MOVED OUT OF `actions.ts` AND THIS FOLLOWS THEM. That module is `"use server"`, and
+ * such a module may export ONLY async functions — Next does not reject the offending export
+ * narrowly, it treats the module as having no exports at all, so importing an action from it failed
+ * with "the module has no exports" while `tsc` stayed clean. The refusals now live in `says.ts`,
+ * which is a plain module, and this test reads that file instead. What it asserts is unchanged: one
+ * written-out literal per sentence the bidder can be shown.
+ */
+const ACTIONS = "app/app/[org]/requests/[id]/bid/says.ts";
 const BID_PAGE = "app/app/[org]/requests/[id]/bid/page.tsx";
 
 const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8");
