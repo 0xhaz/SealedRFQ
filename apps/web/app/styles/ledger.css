@@ -607,6 +607,39 @@ td:first-child {
   background: rgba(23, 19, 13, 0.05);
 }
 
+/*
+ * Engagement status badges, and a separate prefix on purpose.
+ *
+ * A tender's phase and an engagement's status are different enumerations that share two words:
+ * both have a None, and the tender's `Awarded` is the state in which the engagement's `Active`
+ * begins. Folding them into one `p-` namespace would make `p-none` mean two things and invite a
+ * later reader to reuse `p-awarded` for `Completed`, which is a different claim — a tender is
+ * awarded when the money is escrowed, and an engagement is completed when it has been paid out.
+ * The colour language is the same so the two surfaces read as one product.
+ */
+.badge.e-active {
+  color: var(--blue);
+  background: rgba(36, 86, 184, 0.07);
+}
+.badge.e-completed {
+  color: var(--green-ink);
+  background: rgba(15, 138, 95, 0.07);
+}
+.badge.e-disputed {
+  color: var(--amber-ink);
+  background: rgba(201, 138, 27, 0.09);
+}
+.badge.e-rejected,
+.badge.e-abandoned {
+  color: var(--red);
+  background: rgba(217, 45, 45, 0.07);
+}
+.badge.e-resolved,
+.badge.e-none {
+  color: var(--muted);
+  background: rgba(23, 19, 13, 0.05);
+}
+
 /* ---------- buttons ---------- */
 /* Same omission as `.btn-primary` above, and the same reason it stayed hidden: this class sits on
    buttons nearly everywhere, and a button is inline-block already. The copilot's analysis link is
