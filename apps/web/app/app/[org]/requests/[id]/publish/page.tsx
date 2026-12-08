@@ -75,6 +75,9 @@ export default async function Page({
       ? null
       : {
           manifestRoot: latest.manifestRoot,
+          // The hash this version committed, carried through rather than recomputed: the chain has
+          // to commit what the bidders priced against. See `PublishPack.rubricHash`.
+          rubricHash: latest.rubricHash,
           ordinal: latest.ordinal,
           address: publicPackUri(publishRequest),
           /*

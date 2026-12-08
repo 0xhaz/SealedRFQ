@@ -26,6 +26,8 @@ import {
   siteOrigin,
 } from "../lib/v2/publishParams";
 
+/** What a pack version commits when the tender carries no rubric of its own. */
+const STANDARD_RUBRIC_HASH = hashScoringRubric(STANDARD_RUBRIC);
 const NOW = 1_800_000_000;
 
 const request: PublishRequest = {
@@ -83,7 +85,7 @@ const build = (over: Partial<PublishForm> = {}, extra?: Partial<Parameters<typeo
     policy: { minBuyerStakeBps: 500, minDepositBps: 200 },
     v1Qualifier: null,
     chainNow: NOW,
-    pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: publicPackUri(request, ORIGIN) },
+    pack: { manifestRoot: PACK_ROOT, rubricHash: STANDARD_RUBRIC_HASH, ordinal: 1, deadlineAt: PACK_DEADLINE, address: publicPackUri(request, ORIGIN) },
     ...extra,
   });
 
@@ -151,7 +153,7 @@ describe("the escrow a buyer is asked to sign for", () => {
       policy: { minBuyerStakeBps: 500, minDepositBps: 200 },
       v1Qualifier: null,
       chainNow: NOW,
-      pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } },
+      pack: { manifestRoot: PACK_ROOT, rubricHash: STANDARD_RUBRIC_HASH, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } },
     });
     expect(built.ok).toBe(true);
     if (!built.ok) return;
@@ -165,7 +167,7 @@ describe("the escrow a buyer is asked to sign for", () => {
       policy: { minBuyerStakeBps: 6000, minDepositBps: 200 },
       v1Qualifier: null,
       chainNow: NOW,
-      pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } },
+      pack: { manifestRoot: PACK_ROOT, rubricHash: STANDARD_RUBRIC_HASH, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } },
     });
     expect(built.ok).toBe(false);
     if (built.ok) return;
@@ -282,6 +284,7 @@ describe("deadlines and windows, checked against chain time", () => {
       {
         pack: {
           manifestRoot: PACK_ROOT,
+          rubricHash: STANDARD_RUBRIC_HASH,
           ordinal: 2,
           deadlineAt: later,
           address: { uri: null, absent: "invite-only" },
@@ -303,6 +306,7 @@ describe("deadlines and windows, checked against chain time", () => {
       {
         pack: {
           manifestRoot: PACK_ROOT,
+          rubricHash: STANDARD_RUBRIC_HASH,
           ordinal: 1,
           deadlineAt: NOW - 60,
           address: { uri: null, absent: "invite-only" },
@@ -329,6 +333,7 @@ describe("deadlines and windows, checked against chain time", () => {
         {
           pack: {
             manifestRoot: PACK_ROOT,
+            rubricHash: STANDARD_RUBRIC_HASH,
             ordinal: 1,
             deadlineAt: bad,
             address: { uri: null, absent: "invite-only" },
@@ -377,7 +382,7 @@ describe("what the on-chain record is made to commit to", () => {
       policy: { minBuyerStakeBps: 500, minDepositBps: 200 },
       v1Qualifier: null,
       chainNow: NOW,
-      pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } },
+      pack: { manifestRoot: PACK_ROOT, rubricHash: STANDARD_RUBRIC_HASH, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } },
     });
     expect(rfp.ok).toBe(true);
     if (!rfp.ok) return;
@@ -460,15 +465,15 @@ describe("the pack a published tender commits to", () => {
     // `buildManifest` lowercases once and `pack_versions` stores that form; re-casing it here would
     // be a second boundary with its own opinion, and the root a supplier compares against is the
     // one the database holds.
-    const built = build({}, { pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } } });
+    const built = build({}, { pack: { manifestRoot: PACK_ROOT, rubricHash: STANDARD_RUBRIC_HASH, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } } });
     expect(built.ok).toBe(true);
     if (!built.ok) return;
     expect(built.plan.params.metadataHash).toBe(PACK_ROOT);
   });
 
   it("gives two packs two different commitments", () => {
-    const a = build({}, { pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } } });
-    const b = build({}, { pack: { manifestRoot: OTHER_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } } });
+    const a = build({}, { pack: { manifestRoot: PACK_ROOT, rubricHash: STANDARD_RUBRIC_HASH, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } } });
+    const b = build({}, { pack: { manifestRoot: OTHER_ROOT, rubricHash: STANDARD_RUBRIC_HASH, ordinal: 1, deadlineAt: PACK_DEADLINE, address: { uri: null, absent: "invite-only" } } });
     expect(a.ok && b.ok).toBe(true);
     if (!a.ok || !b.ok) return;
     expect(a.plan.params.metadataHash).not.toBe(b.plan.params.metadataHash);
@@ -487,6 +492,7 @@ describe("the pack a published tender commits to", () => {
       const built = build({}, {
         pack: {
           manifestRoot: bad as `0x${string}`,
+          rubricHash: STANDARD_RUBRIC_HASH,
           ordinal: 1,
           deadlineAt: PACK_DEADLINE,
           address: { uri: null, absent: "invite-only" },
@@ -498,7 +504,7 @@ describe("the pack a published tender commits to", () => {
 
   it("points metadataURI at the published pack", () => {
     const built = build({}, {
-      pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address: publicPackUri(openRequest, ORIGIN) },
+      pack: { manifestRoot: PACK_ROOT, rubricHash: STANDARD_RUBRIC_HASH, ordinal: 1, deadlineAt: PACK_DEADLINE, address: publicPackUri(openRequest, ORIGIN) },
     });
     expect(built.ok).toBe(true);
     if (!built.ok) return;
@@ -630,7 +636,7 @@ describe("the origin a pack url is built on", () => {
     expect(address).toEqual({ uri: null, absent: "origin-unset" });
     const built = build({}, {
       request: openRequest,
-      pack: { manifestRoot: PACK_ROOT, ordinal: 1, deadlineAt: PACK_DEADLINE, address },
+      pack: { manifestRoot: PACK_ROOT, rubricHash: STANDARD_RUBRIC_HASH, ordinal: 1, deadlineAt: PACK_DEADLINE, address },
     });
     expect(built.ok).toBe(true);
     if (!built.ok) return;

@@ -168,6 +168,20 @@ export function parseUsdc(text: string): bigint | null {
  */
 export type PublishPack = {
   manifestRoot: Hex;
+  /**
+   * The scoring rubric hash THIS PACK VERSION COMMITTED, which is the one the chain must commit too.
+   *
+   * THE SAME CLASS OF BUG `deadlineAt` BELOW WAS ADDED TO FIX, and it was live for the same reason.
+   * `publishPack` hashes the rubric into `manifestRoot`, so bidders price against it; the create
+   * parameters separately computed `hashScoringRubric(STANDARD_RUBRIC)`; and nothing compared the
+   * two. They agreed only because both hardcoded the same constant — so the moment a tender carried
+   * a rubric of its own, the pack would commit one hash and the chain another, and the evaluator
+   * (which verifies against the CHAIN's) would report "the criteria could not be confirmed" on a
+   * tender whose criteria were published correctly.
+   *
+   * One value, read from the version the buyer is publishing, exactly as `bidDeadline` is.
+   */
+  rubricHash: Hex;
   /** Which version that root belongs to, so the buyer can see what they are signing. */
   ordinal: number;
   /** Where that pack is served, or why it is served nowhere. */
@@ -583,7 +597,8 @@ export function buildCreateParams(input: PublishInput): PublishBuild {
       inviteeCount: invited.addresses.length,
       isPublic,
       params: {
-        rubricHash: hashScoringRubric(STANDARD_RUBRIC),
+        // What the pack committed, not a constant recomputed here. See `PublishPack.rubricHash`.
+        rubricHash: pack.rubricHash,
         // The pack's root, verbatim: the effective documents, the closing date and the rubric in
         // one hash. Not a digest of the request's name, which committed to no documents at all.
         metadataHash: pack.manifestRoot,

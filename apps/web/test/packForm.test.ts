@@ -20,6 +20,7 @@ const sessionTenant = vi.hoisted(() => vi.fn());
 const addPackDocument = vi.hoisted(() => vi.fn());
 const publishPack = vi.hoisted(() => vi.fn());
 const revalidatePath = vi.hoisted(() => vi.fn());
+const tenderRubric = vi.hoisted(() => vi.fn());
 
 const FakePackError = vi.hoisted(() => class PackError extends Error {});
 
@@ -31,6 +32,14 @@ vi.mock("@sealedrfq/db/packs", () => ({
   PackError: FakePackError,
 }));
 vi.mock("next/cache", () => ({ revalidatePath }));
+/**
+ * The tender's own rubric, which `publishPackAction` now resolves before committing a hash.
+ *
+ * Defaulted to null — "this tender carries no rubric of its own" — because that is what every
+ * tender published so far does, and it keeps the case below asserting what it always asserted: the
+ * hash comes from this build's own weights and never from the form.
+ */
+vi.mock("@sealedrfq/db", () => ({ tenderRubric }));
 
 import {
   addPackDocumentAction,
@@ -42,7 +51,12 @@ import {
   PackFormError,
   packDocumentFromForm,
 } from "@/lib/v2/packForm";
-import { STANDARD_RUBRIC, hashScoringRubric } from "@sealedrfq/shared";
+import {
+  STANDARD_RUBRIC,
+  hashRubric,
+  hashScoringRubric,
+  rubricFromWeights,
+} from "@sealedrfq/shared";
 
 const USER = "11111111-1111-4111-8111-111111111111";
 const ORG = "22222222-2222-4222-8222-222222222222";
@@ -363,6 +377,10 @@ describe("publishing a pack", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // AFTER `clearAllMocks`, which would otherwise wipe it. Null is "this tender carries no rubric
+    // of its own", which every tender published so far does — so the cases below keep asserting
+    // what they always asserted, and only the two new ones set anything else.
+    tenderRubric.mockResolvedValue(null);
     sessionTenant.mockResolvedValue({
       userId: USER,
       orgId: ORG,
@@ -384,9 +402,45 @@ describe("publishing a pack", () => {
   it("commits to the rubric this build scores with, not to one the caller sent", async () => {
     // A rubric hash from the form would let a crafted call publish a pack committing to criteria
     // the evaluator cannot reproduce, which is the defect `scoringRubric.ts` was written to end.
+    tenderRubric.mockResolvedValue(null);
     await publishPackAction(publishForm({ rubricHash: `0x${"f".repeat(64)}` }));
     const [, , input] = publishPack.mock.calls[0];
     expect(input.rubricHash).toBe(hashScoringRubric(STANDARD_RUBRIC));
+  });
+
+  /**
+   * AND WHEN THE TENDER HAS ONE, THE PACK COMMITS THAT. This is the half the column exists for: the
+   * pack's manifest root is what bidders price against, so a per-tender rubric that was not hashed
+   * into it would be a rubric nobody was ever shown. The create parameters then carry this same
+   * value to the chain rather than recomputing it — which is the divergence `tenderRubricHash`
+   * exists to prevent.
+   */
+  it("commits the tender's own rubric when it has one", async () => {
+    const own = rubricFromWeights({ price: 7000, delivery: 2000, quality: 1000 });
+    tenderRubric.mockResolvedValue(own);
+    await publishPackAction(publishForm());
+    const [, , input] = publishPack.mock.calls[0];
+    expect(input.rubricHash).toBe(hashRubric(own));
+    expect(input.rubricHash).not.toBe(hashScoringRubric(STANDARD_RUBRIC));
+  });
+
+  /**
+   * A STORED RUBRIC THAT CANNOT BE PUBLISHED STOPS THE PUBLICATION, rather than quietly becoming
+   * the standard weights. Silently committing different criteria from the ones the buyer set is the
+   * one outcome worse than refusing — the tender would be awarded against something nobody chose,
+   * and the hash would match it perfectly.
+   */
+  it("refuses to publish when the stored rubric names something unscoreable", async () => {
+    tenderRubric.mockResolvedValue({
+      schema: "sealedrfq.rubric.v2",
+      version: 1,
+      criteria: [
+        { id: "vibes", label: "Vibes", weightBps: 10_000, direction: "higher_is_better" },
+      ],
+    });
+    const out = await publishPackAction(publishForm());
+    expect(out.ok).toBe(false);
+    expect(publishPack).not.toHaveBeenCalled();
   });
 
   it("refuses a deadline that is not an instant", async () => {

@@ -6,6 +6,7 @@ import { auth } from "@clerk/nextjs/server";
 import { answerClarification, publishClarifications } from "@sealedrfq/db/packClarifications";
 import { PackError, addPackDocument, issueAddendum, publishPack } from "@sealedrfq/db/packs";
 import { type ChangeTier, STANDARD_RUBRIC, hashScoringRubric } from "@sealedrfq/shared";
+import { RubricCommitmentError, tenderRubricHash } from "@/lib/v2/rubricCommitment";
 import { revalidatePath } from "next/cache";
 
 export type PackResult = { ok: true } | { ok: false; error: string };
@@ -96,7 +97,7 @@ export async function addPackDocumentAction(form: FormData): Promise<PackResult>
     // A PackFormError is what the buyer typed or chose, and a PackError is a sentence about this
     // tender — published already, not yours, that document has been replaced. Both are worth
     // showing verbatim. Anything else is ours and is not described to the caller.
-    if (e instanceof PackFormError || e instanceof PackError)
+    if (e instanceof PackFormError || e instanceof PackError || e instanceof RubricCommitmentError)
       return { ok: false, error: e.message };
     return { ok: false, error: "we could not add that document to the pack" };
   }
@@ -137,15 +138,25 @@ export async function publishPackAction(form: FormData): Promise<PackResult> {
     }
     const deadlineAt = packDeadlineFromForm(form);
 
+    /*
+     * PUBLICATION IS WHERE THE RUBRIC IS FIXED, so this is where its hash is taken. `publishPack`
+     * hashes it into the manifest root alongside the documents and the closing date, bidders price
+     * against that root, and 0045's trigger refuses any change to the rubric afterwards.
+     *
+     * Resolved through `tenderRubricHash` rather than computed here, because the create parameters
+     * need the identical value and two computations that agree only by coincidence is the defect
+     * that function exists to prevent. A tender with no rubric of its own still commits the standard
+     * weights, byte for byte as before.
+     */
     await publishPack(tenant.userId, tenant.orgId, {
       requestId,
       deadlineAt,
-      rubricHash: hashScoringRubric(STANDARD_RUBRIC),
+      rubricHash: await tenderRubricHash(tenant.userId, tenant.orgId, requestId),
     });
     revalidatePack(tenant.orgSegment, requestId);
     return { ok: true };
   } catch (e) {
-    if (e instanceof PackFormError || e instanceof PackError)
+    if (e instanceof PackFormError || e instanceof PackError || e instanceof RubricCommitmentError)
       return { ok: false, error: e.message };
     return { ok: false, error: "we could not publish that pack" };
   }
@@ -228,7 +239,7 @@ export async function issueAddendumAction(form: FormData): Promise<AddendumResul
     revalidatePack(tenant.orgSegment, requestId);
     return { ok: true, issued };
   } catch (e) {
-    if (e instanceof PackFormError || e instanceof PackError)
+    if (e instanceof PackFormError || e instanceof PackError || e instanceof RubricCommitmentError)
       return { ok: false, error: e.message };
     return { ok: false, error: "we could not issue that addendum" };
   }

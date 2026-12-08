@@ -205,6 +205,31 @@ export async function publicChainTenders(requestId: string): Promise<ChainTender
 }
 
 /**
+ * The scoring rubric a publicly-advertised tender commits to, for a reader with no account.
+ *
+ * NULL MEANS THE STANDARD WEIGHTS AND NOT "NOTHING", and the caller is what turns that into a
+ * served document. A tender with no rubric of its own committed `hashScoringRubric(STANDARD_RUBRIC)`
+ * — so the honest public answer is those weights, not silence. The same null also covers a tender
+ * that is invite-only, unpublished or non-existent, which is 0026's rule: a caller holding a uuid
+ * must not be able to tell them apart.
+ *
+ * WHY IT IS PUBLIC AT ALL. A bidder deciding whether to spend a deposit is entitled to know what
+ * their bid will be scored against, and the evaluator must fetch the criteria to hash them against
+ * the value in contract storage. The hash is already on a public chain; publishing the preimage is
+ * what makes that hash mean anything.
+ */
+export async function publicTenderRubric(requestId: string): Promise<unknown | null> {
+  if (!isUuid(requestId)) return null;
+  return withTenant(null, null, async (q) => {
+    const { rows } = await q.query<{ rubric: unknown | null }>(
+      "SELECT app.public_tender_rubric($1) AS rubric",
+      [requestId],
+    );
+    return rows[0]?.rubric ?? null;
+  });
+}
+
+/**
  * Every published version of the pack, oldest first, for a reader with no account.
  *
  * This is the list `matchManifest` takes, so it is the same statement the signed-in reader uses: a
