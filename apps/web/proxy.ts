@@ -96,29 +96,44 @@ const guarded = clerkMiddleware(async (auth, req) => {
 /*
  * A clone with no Clerk keys still serves everything that does not need an account.
  *
- * `clerkMiddleware` throws at request time without a publishable key, and because the matcher
- * below covers nearly every path that used to mean HTTP 500 on the landing page and on
- * `/evidence` — the two pages a stranger is sent to first. Degrading instead of throwing keeps
- * `pnpm local` honest for someone who has not signed up to Clerk.
+ * `clerkMiddleware` throws at request time without its keys, and because the matcher below covers
+ * nearly every path that used to mean HTTP 500 on the landing page and on `/evidence` — the two
+ * pages a stranger is sent to first. Degrading instead of throwing keeps `pnpm local` honest for
+ * someone who has not signed up to Clerk.
+ *
+ * IT TAKES BOTH KEYS, AND THE HALF-CONFIGURED CASE IS WHY. This read the publishable key alone,
+ * which is the key the BROWSER needs; `clerkMiddleware` runs on the server and throws
+ * "Missing secretKey" just as readily. A deployment holding one and not the other therefore
+ * sailed past this guard and answered 500 on every page in the matcher, including the public ones
+ * this exists to keep serving. That is not hypothetical: it is what sealedrfq.com did for the
+ * window between the publishable key being set in Vercel and the secret key following it, and the
+ * landing page was the casualty. Half-configured is the NORMAL state of a deployment being set up
+ * one variable at a time, so it is the state the guard most has to survive.
  *
  * It degrades one way only. Public routes serve; everything else answers 503, because a protected
  * route that cannot authenticate anyone must refuse rather than admit. The alternative — skipping
- * the gate when the key is missing — would turn a missing environment variable in production into
+ * the gate when a key is missing — would turn a missing environment variable in production into
  * an open tenant boundary.
  */
-const keyed = Boolean(
-  process.env.CLERK_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY,
-);
+const publishableKey =
+  process.env.CLERK_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
+const keyed = Boolean(publishableKey && process.env.CLERK_SECRET_KEY);
 let warned = false;
 
 export default function proxy(req: NextRequest, event: NextFetchEvent) {
   if (keyed) return guarded(req, event);
   if (!warned) {
     warned = true;
+    // Name the key that is actually missing. "No Clerk keys" sent the last person to check the
+    // one they had already set.
+    const missing = [
+      publishableKey ? "" : "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY",
+      process.env.CLERK_SECRET_KEY ? "" : "CLERK_SECRET_KEY",
+    ].filter(Boolean);
     console.warn(
-      "No Clerk publishable key: serving public pages only. Everything under /app answers 503. " +
-        "Set NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY, CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY in " +
-        "apps/web/.env.local to enable accounts.",
+      `Clerk is not fully configured (missing: ${missing.join(", ")}): serving public pages ` +
+        "only, and everything under /app answers 503. Set these in apps/web/.env.local, or in " +
+        "the deployment's environment, to enable accounts.",
     );
   }
   if (isPublicRoute(req)) return NextResponse.next();
