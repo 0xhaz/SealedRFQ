@@ -389,6 +389,8 @@ describe("publishing a pack", () => {
     // of its own", which every tender published so far does — so the cases below keep asserting
     // what they always asserted, and only the two new ones set anything else.
     tenderRubric.mockResolvedValue(null);
+    // The action now reads the request to learn whether it advertises publicly.
+    getRequest.mockResolvedValue({ id: REQUEST, org_id: ORG, invite_only: false });
     sessionTenant.mockResolvedValue({
       userId: USER,
       orgId: ORG,
@@ -430,6 +432,37 @@ describe("publishing a pack", () => {
     const [, , input] = publishPack.mock.calls[0];
     expect(input.rubricHash).toBe(hashRubric(own));
     expect(input.rubricHash).not.toBe(hashScoringRubric(STANDARD_RUBRIC));
+  });
+
+  /**
+   * AN INVITE-ONLY TENDER CANNOT COMMIT CRITERIA OF ITS OWN, and this is the case that found it.
+   *
+   * `publicPackUri` gives an invite-only request no address, so `metadataURI` goes on chain empty.
+   * The evaluator then has nowhere to fetch criteria from, falls back to the standard weights,
+   * hashes those, and compares against a `rubricHash` taken over the buyer's own — which cannot
+   * match. No winner is recommended, `award` reverts on the missing attestation, and the tender's
+   * only exit is `closeNoAward`. Every step is correct; the combination is the fault, and a buyer
+   * reaches it by doing something entirely reasonable.
+   */
+  it("refuses to publish a custom rubric on an invite-only tender", async () => {
+    getRequest.mockResolvedValue({ id: REQUEST, org_id: ORG, invite_only: true });
+    tenderRubric.mockResolvedValue(rubricFromWeights({ price: 7000, delivery: 2000, quality: 1000 }));
+    const out = await publishPackAction(publishForm());
+    expect(out.ok).toBe(false);
+    expect(publishPack).not.toHaveBeenCalled();
+    // The sentence names both ways out, because the buyer has to choose one.
+    expect((out as { error: string }).error).toMatch(/advertise this tender publicly/i);
+  });
+
+  it("still publishes the standard weights on an invite-only tender", async () => {
+    // The default needs no publication: it is what every tender falls back to, so an invite-only
+    // tender with no rubric of its own is unaffected — which is every invite-only tender today.
+    getRequest.mockResolvedValue({ id: REQUEST, org_id: ORG, invite_only: true });
+    tenderRubric.mockResolvedValue(null);
+    const out = await publishPackAction(publishForm());
+    expect(out).toEqual({ ok: true });
+    const [, , input] = publishPack.mock.calls[0];
+    expect(input.rubricHash).toBe(hashScoringRubric(STANDARD_RUBRIC));
   });
 
   /**

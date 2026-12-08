@@ -43,8 +43,47 @@ export async function tenderRubricHash(
   userId: string,
   orgId: string,
   requestId: string,
+  /**
+   * Whether this tender will publish a public notice. An invite-only one does not, and that decides
+   * whether a rubric of its own can be committed at all — see below.
+   */
+  tender: { inviteOnly: boolean },
 ): Promise<Hex> {
   const stored = await tenderRubric(userId, orgId, requestId);
+
+  /*
+   * A CUSTOM RUBRIC ON AN INVITE-ONLY TENDER IS UNAWARDABLE, AND THAT IS WHY THIS REFUSES.
+   *
+   * The chain of consequences is short and entirely silent. `publicPackUri` returns no address for
+   * an invite-only request — deliberately, because the public notice 404s for one and "an on-chain
+   * url that resolves to one would be the chain saying 'no such tender' about a tender that is
+   * real, published and funded". So `metadataURI` goes on chain empty. The evaluator then has
+   * nowhere to fetch criteria from, falls back to the standard weights, hashes those, and compares
+   * against a `rubricHash` that was taken over the buyer's own — which cannot match. `verified` is
+   * false, no winner is recommended, `RFQRegistry.award` reverts on the missing attestation, and
+   * the tender's only exit is `closeNoAward`.
+   *
+   * Every step of that is correct behaviour. The combination is the fault, and it is reachable by a
+   * buyer doing something entirely reasonable: an invited tender with weights of their own. So it is
+   * refused here, before the hash is committed, rather than discovered after the bids are in — the
+   * same argument this module already makes about criteria nothing can score.
+   *
+   * THE TWO WAYS OUT ARE BOTH THE BUYER'S, and the sentence names them: advertise the tender
+   * publicly so its criteria can be published, or use the standard weights, which need no
+   * publication because they are the ones every tender falls back to.
+   */
+  if (stored != null && tender.inviteOnly) {
+    throw new RubricCommitmentError(
+      "This tender has scoring weights of its own and is invite-only, so nothing was committed. " +
+        "An invite-only tender publishes no public notice, which means there is nowhere to publish " +
+        "its criteria — and an award is only verifiable if the evaluator can fetch the criteria and " +
+        "re-hash them against what the tender committed. Published nowhere, they would never match, " +
+        "the evaluation would recommend nobody, and the tender could only be closed with no award. " +
+        "Either advertise this tender publicly, or use the standard weights, which need no " +
+        "publication because they are what every tender falls back to.",
+    );
+  }
+
   // `== null` catches undefined too: an absent row and a null column both mean the same thing
   // here — this tender carries no rubric of its own — and only one of them is a column value.
   if (stored == null) return hashScoringRubric(STANDARD_RUBRIC);

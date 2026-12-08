@@ -448,6 +448,22 @@ export default async function Page({
                 nobody could keep, and it is refused here rather than discovered after the bids are
                 in.
               </div>
+              {/*
+                AN INVITE-ONLY TENDER CANNOT PUBLISH ITS CRITERIA, so it cannot commit to criteria
+                of its own. Said here rather than only at publication, because by then the buyer has
+                chosen a closing date and added documents — and the refusal would arrive at the one
+                moment the pack is about to become unchangeable.
+              */}
+              {request.invite_only && (
+                <div className="note warn">
+                  This tender is invite-only, so it publishes no public notice — and there is
+                  nowhere to publish criteria a bidder or an auditor could check an award against.
+                  Weights of its own cannot be committed: the evaluator would have nothing to fetch,
+                  the hashes could never match, and the tender could only be closed with no award.
+                  Advertise it publicly to set your own, or leave the standard weights, which need
+                  no publication because they are what every tender falls back to.
+                </div>
+              )}
               <RubricWeights requestId={request.id} initial={weights} />
             </div>
           )}

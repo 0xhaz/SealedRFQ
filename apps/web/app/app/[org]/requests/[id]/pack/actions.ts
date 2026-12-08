@@ -140,6 +140,10 @@ export async function publishPackAction(form: FormData): Promise<PackResult> {
       };
     }
     const deadlineAt = packDeadlineFromForm(form);
+    // Whether this tender advertises publicly, which `tenderRubricHash` needs. Defaulting to
+    // invite-only on an unreadable request is the safe direction: it refuses a custom rubric rather
+    // than committing one that could not be published.
+    const publishing = await getRequest(tenant.userId, tenant.orgId, requestId);
 
     /*
      * PUBLICATION IS WHERE THE RUBRIC IS FIXED, so this is where its hash is taken. `publishPack`
@@ -154,7 +158,11 @@ export async function publishPackAction(form: FormData): Promise<PackResult> {
     await publishPack(tenant.userId, tenant.orgId, {
       requestId,
       deadlineAt,
-      rubricHash: await tenderRubricHash(tenant.userId, tenant.orgId, requestId),
+      rubricHash: await tenderRubricHash(tenant.userId, tenant.orgId, requestId, {
+        // Read here rather than assumed: it decides whether the tender will have a public notice
+        // to publish its criteria at, and a custom rubric with nowhere to publish is unawardable.
+        inviteOnly: Boolean(publishing?.invite_only ?? true),
+      }),
     });
     revalidatePack(tenant.orgSegment, requestId);
     return { ok: true };

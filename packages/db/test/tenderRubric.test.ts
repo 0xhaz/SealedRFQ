@@ -1,6 +1,9 @@
+import { STANDARD_RUBRIC, hashRubric, hashScoringRubric } from "@sealedrfq/shared";
 import pg from "pg";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { pool } from "../src/index.js";
+import { publishPack } from "../src/packs.js";
+import { publicTenderRubric } from "../src/publicPack.js";
 import { TenderRubricStoreError, setTenderRubric, tenderRubric } from "../src/tenderRubric.js";
 
 /**
@@ -62,12 +65,14 @@ beforeEach(async () => {
       ('${ORG_BUYER}','Northwind','org_buyer'), ('${ORG_STRANGER}','Eastwind','org_stranger');
     INSERT INTO memberships (org_id, user_id) VALUES
       ('${ORG_BUYER}','${BUYER}'), ('${ORG_STRANGER}','${STRANGER}');
-    INSERT INTO requests (id, org_id, type, status, title, description, rubric) VALUES
-      ('${DRAFT}','${ORG_BUYER}','RFP','draft','Unpublished','Still being assembled.', NULL),
+    INSERT INTO requests (id, org_id, type, status, title, description, invite_only, rubric) VALUES
+      -- Openly advertised, which is what makes its criteria servable: app.pack_is_public is the
+      -- gate, and an invite-only tender publishes no public notice to serve them at.
+      ('${DRAFT}','${ORG_BUYER}','RFP','draft','Unpublished','Still being assembled.', false, NULL),
       -- Seeded WITH a rubric, at insert time, which the trigger permits because it fires only
       -- BEFORE UPDATE OF rubric. A published tender whose rubric were null would make "refuses to
       -- clear it" vacuous: null to null is not a change and the trigger rightly allows it.
-      ('${PUBLISHED}','${ORG_BUYER}','RFP','open','Published','Bidding is open.',
+      ('${PUBLISHED}','${ORG_BUYER}','RFP','open','Published','Bidding is open.', false,
        '${JSON.stringify(rubric(4000, 4000, 2000))}'::jsonb);
     INSERT INTO pack_versions
       (request_id, org_id, ordinal, manifest_root, deadline_at, rubric_hash, addendum_id) VALUES
@@ -175,5 +180,89 @@ withDb("once the pack is published", () => {
     await admin.query("UPDATE requests SET title = 'Renamed' WHERE id = $1", [PUBLISHED]);
     const { rows } = await admin.query("SELECT title FROM requests WHERE id = $1", [PUBLISHED]);
     expect(rows[0].title).toBe("Renamed");
+  });
+});
+
+withDb("the hash the pack commits is the hash of what is published", () => {
+  /**
+   * THE INVARIANT THE WHOLE FEATURE RESTS ON, END TO END IN POSTGRES.
+   *
+   * Three values have to be one value: what `publishPack` hashes into the manifest root, what the
+   * create parameters put into contract storage, and what the route serves for the evaluator to
+   * re-hash. If any pair disagrees, the evaluator reports "the criteria could not be confirmed",
+   * recommends nobody, and `RFQRegistry.award` reverts on the missing attestation — a tender with
+   * no exit but `closeNoAward`. Each pair is cheap to get right and silent when wrong, which is
+   * exactly the shape of defect worth a test that uses the real functions rather than mocks.
+   *
+   * The chain's half is the third: `buildCreateParams` passes `pack.rubricHash` straight through,
+   * which `apps/web/test/publishParams.test.ts` pins. This covers the two that live here.
+   */
+  const DOC = "dddddddd-0000-4000-8000-00000000000a";
+
+  const publishable = async () => {
+    // `publishPack` refuses a pack with no documents, so the draft gets one.
+    await admin.query(
+      `INSERT INTO pack_documents
+         (id, request_id, org_id, kind, filename, content_sha256, byte_size, media_type)
+       VALUES ($1, $2, $3, 'reference', 'spec.pdf', $4, 1024, 'application/pdf')`,
+      [DOC, DRAFT, ORG_BUYER, "a".repeat(64)],
+    );
+  };
+
+  it("publishes the tender's own rubric hash, and serves the document that produces it", async () => {
+    await publishable();
+    const own = rubric(7000, 2000, 1000);
+    await setTenderRubric(BUYER, ORG_BUYER, DRAFT, own);
+
+    // What the application would compute at publication, from the stored rubric.
+    const committed = hashRubric(own as never);
+    await publishPack(BUYER, ORG_BUYER, {
+      requestId: DRAFT,
+      deadlineAt: new Date(Date.now() + 7 * 86_400_000),
+      rubricHash: committed,
+    });
+
+    // 1. The pack recorded it, lower-cased, as the version bidders price against.
+    const { rows } = await admin.query(
+      "SELECT rubric_hash FROM pack_versions WHERE request_id = $1",
+      [DRAFT],
+    );
+    expect(rows[0].rubric_hash).toBe(committed.toLowerCase());
+
+    // 2. The public route's source serves the document, and it hashes back to the same value.
+    const served = await publicTenderRubric(DRAFT);
+    expect(served).not.toBeNull();
+    expect(hashRubric(served as never)).toBe(committed);
+  });
+
+  /**
+   * AND THE DEFAULT PATH IS UNCHANGED, which is the half that must not regress: a tender with no
+   * rubric commits the standard weights under v1, exactly as every tender published before the
+   * column existed. That hash is immutable in contract storage, so breaking it would make every
+   * existing tender unawardable.
+   */
+  it("commits the standard v1 hash for a tender with no rubric, and serves nothing of its own", async () => {
+    await publishable();
+    const committed = hashScoringRubric(STANDARD_RUBRIC);
+    await publishPack(BUYER, ORG_BUYER, {
+      requestId: DRAFT,
+      deadlineAt: new Date(Date.now() + 7 * 86_400_000),
+      rubricHash: committed,
+    });
+
+    const { rows } = await admin.query(
+      "SELECT rubric_hash FROM pack_versions WHERE request_id = $1",
+      [DRAFT],
+    );
+    expect(rows[0].rubric_hash).toBe(committed.toLowerCase());
+    // Null, which the route renders as the standard weights — the thing this hash commits to.
+    expect(await publicTenderRubric(DRAFT)).toBeNull();
+  });
+
+  it("serves nothing for a tender nobody may read, however its rubric is set", async () => {
+    // The gate is `app.pack_is_public`, the same predicate the notice uses. An unpublished draft
+    // has no pack, so it is not public and the criteria are not served.
+    await setTenderRubric(BUYER, ORG_BUYER, DRAFT, rubric());
+    expect(await publicTenderRubric(DRAFT)).toBeNull();
   });
 });
