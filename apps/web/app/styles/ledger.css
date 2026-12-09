@@ -1063,7 +1063,14 @@ td:first-child {
   font-family: var(--serif);
   font-size: clamp(24px, 3.2vw, 34px);
   letter-spacing: -0.01em;
-  margin: 0 0 22px;
+  /*
+   * Tight under the heading, because the lede belongs to it. These were 22px here and 26px under
+   * `.story-lede`, which put roughly a blank line between a title and the sentence explaining it
+   * and another before the content, so every section opened with a gap wide enough to read as a
+   * missing element. The heading and its lede are one unit; the air belongs between that unit and
+   * what follows, which `.story-lede` still provides.
+   */
+  margin: 0 0 12px;
   text-wrap: balance;
 }
 
@@ -1187,7 +1194,7 @@ td:first-child {
   max-width: 68ch;
   font-size: 15px;
   line-height: 1.65;
-  margin: 0 0 26px;
+  margin: 0 0 20px;
 }
 
 /* ---------- hero invoice as a state machine ---------- */
@@ -1412,7 +1419,7 @@ td:first-child {
   display: grid;
   grid-template-columns: 1fr;
   gap: 30px 18px;
-  margin-top: 22px;
+  margin-top: 6px;
 }
 @media (min-width: 720px) {
   .flow {
@@ -1533,7 +1540,7 @@ td:first-child {
   grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
   gap: 32px;
   align-items: start;
-  margin-top: 24px;
+  margin-top: 6px;
 }
 .gate-cred {
   background: var(--card);
@@ -1708,7 +1715,7 @@ td:first-child {
   grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
   gap: 34px;
   align-items: start;
-  margin-top: 26px;
+  margin-top: 6px;
 }
 .after-ledger {
   position: relative;
@@ -1968,7 +1975,7 @@ td:first-child {
   display: flex;
   flex-direction: column;
   gap: 0;
-  margin-top: 20px;
+  margin-top: 6px;
   border-top: 1px solid var(--line);
 }
 .cap-row {
@@ -2369,7 +2376,7 @@ td:first-child {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-top: 22px;
+  margin-top: 6px;
 }
 .stack-row {
   display: grid;
