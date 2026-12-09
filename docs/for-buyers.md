@@ -190,12 +190,19 @@ still can. The outcome afterwards is not something you can change.
 
 ## Requirements
 
-Two kinds, and the difference is deliberate. **Checkable** requirements, such as a maximum delivery time or a
+Three kinds, and the differences are deliberate. **Checkable** requirements, such as a maximum delivery time or a
 minimum number of completed engagements, are screened automatically and appear as red flags.
 **Stated** requirements, such as a certification or an accreditation, are reported as *needing a
 person*,
 never as satisfied, because nothing on-chain can verify them. A screening tool that ticked them off
 because a supplier said so would be worse than one that admits it cannot tell.
+
+**Proved** requirements sit between the two. Require a Concordium check on your tender and the
+contract itself refuses a bid from anyone without a current proof: not a flag for you to weigh, but
+a bid that never exists. It is also what makes a minimum-bidder rule mean independent bidders
+rather than independent addresses, since one company holds one seat whatever it bids from. What it
+proves is narrow and worth knowing exactly before you rely on it, so
+[Proving who may bid](proving-who-may-bid.md) sets out both the guarantee and its four limits.
 
 ## Buying as a team
 

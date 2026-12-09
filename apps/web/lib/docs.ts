@@ -40,6 +40,7 @@ const PUBLISHED = [
   "for-buyers",
   "filling-in-the-form",
   "for-suppliers",
+  "proving-who-may-bid",
   "building-a-supplier-agent",
   "verifying-a-decision",
 ];

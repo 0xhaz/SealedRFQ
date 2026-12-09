@@ -39,7 +39,7 @@ The negatives are the interesting half, because they are what the guarantees are
 |---|---|---|
 | **Buyer** | Publish and fund, invite, award, accept or reject a milestone with a reason, extend a delivery window, confirm receipt | Read a sealed bid, change the scope or rubric after posting, award anyone the evaluator did not name, award over budget, take back a released payment, cancel once a bid exists |
 | **Evaluator** *(the AI)* | Score revealed bids, write and anchor a memo, flag a bid as non-compliant | **Award anything.** Score before the reveal window, score against a rubric other than the published one, move a single USDC |
-| **Supplier** | Bid, reveal, deliver, dispute a rejection, reclaim a deposit | See a rival's price before reveal, change a bid after sealing it, extend their own deadline |
+| **Supplier** | Bid, reveal, deliver, dispute a rejection, reclaim a deposit | See a rival's price before reveal, change a bid after sealing it, extend their own deadline, bid on a gated tender without proving eligibility, or take a second seat on one with a second wallet |
 | **Operator** *(us)* | Hold role keys on this deployment. Which ones is listed in the README and readable on-chain | Read a sealed bid, move escrow that is not in dispute, exempt an award from a policy check, or reverse a released payment |
 
 That last row deserves the detail rather than a reassuring summary. On **this** deployment the
@@ -93,6 +93,13 @@ commitment made earlier, so a bid cannot be altered after seeing the competition
 The deposit is what makes this binding. Reveal, and you get it back whether you win or lose. Fail to
 reveal, and it goes to the buyer. Without the forfeit a sealed bid would be a free option: bid on
 everything, then reveal only where the price turned out well.
+
+On some tenders you cannot get this far. A buyer may require that bidders prove their eligibility
+on Concordium first, and the contract then refuses a sealed bid from any address without a current
+proof: it reverts before the bid exists, rather than accepting it and filtering later. The proof
+discloses only that the buyer's rule is met, and a company holds one seat on the tender however
+many wallets its people control. [Proving who may bid](proving-who-may-bid.md) is that layer on its
+own.
 
 Some tenders run **open** instead, where every price is public as it arrives. That suits commodity
 buying where speed decides. It is a different promise, and the pages that report on it say which one

@@ -14,6 +14,9 @@ Three things, and it is worth separating them because they are proved differentl
    hash, anchored when the decision was made.
 3. **Nobody could see a rival's price before the reveal.** Proved by the commit and reveal mechanism, and
    only for sealed tenders. An open tender makes no such claim, and its audit page says so.
+4. **On a gated tender, every bidder passed the buyer's eligibility check, and no entity bid
+   twice.** Proved by the qualifier contract the registry consults at the bid and again at the
+   award. Only on tenders where the buyer required it.
 
 Everything else is **not** claimed and cannot be: that a supplier is competent, that goods
 arrived, that a certificate is genuine. See the limits at the end.
@@ -88,13 +91,42 @@ Company names, countries and certifications are **claimed**, signed by the walle
 them. The signature proves that address published those words. It proves nothing about whether they
 are true, and the directory says so on every entry.
 
+## Checking who you are dealing with
+
+Two identity claims run through this system and they are proved differently, so check them
+separately.
+
+**A bidder's eligibility,** on a tender where the buyer required it. The registry asks
+`ConcordiumQualifier` whether the address has a current qualification, at the bid and again at the
+award, and the refusals are on-chain reverts rather than interface warnings:
+`NotQualified` for no proof, `NullifierAlreadyUsed` for a second wallet of an entity that already
+holds the tender's seat, `QualificationExpired` for a proof that lapsed between the bid and the
+award. Nothing was recorded without a quorum-signed Concordium finalization certificate verified on
+Arc first, which `ConcordiumEpochRegistry` enforces and fails closed.
+
+**The evaluator's own identity.** The agent is registered as agent 1 in CIS-8004 on Concordium
+testnet, and its [agent card](https://www.sealedrfq.com/.well-known/agent-card.json) names the
+registry and the owner account. Trust the card for nothing but where to look: CIS-8 is then asked
+whether that owner owns the key the card names. What ties it to anything here is that the key is
+`0x82D0ab44CBdd811E6836C7F88ff6eCb094D26774`, the address holding `EVALUATOR` on the Arc
+attestation log. One key, both chains, so the agent carrying the badge is the agent Arc records
+decisions from. A badge that merely shared a project name with a deployment would prove nothing.
+
+[`/evidence`](https://www.sealedrfq.com/evidence) re-runs both of these against a live Concordium
+node when you load it and shows what each returned, with the CCDExplorer links to repeat it
+yourself. Nothing on it is cached from a build.
+
 ## What none of this proves
 
 - **That goods exist or arrived.** The contract compares hashes. For a file, the hash is the thing.
   For a shipment it is a document about the thing, and a person still has to open the box.
 - **That a certification is genuine.** Stated requirements are reported as needing a human, never as
   satisfied.
-- **That the buyer or supplier is who they say.** Identity here is a wallet address and a signature.
+- **That a supplier is the company it says it is.** On an ungated tender, identity is a wallet
+  address and a signature and nothing more. On a gated one it is also a testnet Concordium
+  credential proving residence, which is a real check on the person signing and still not evidence
+  that the company is trading, is solvent, or that the signer may contract for it. The difference
+  matters enough to be its own page: [Proving who may bid](proving-who-may-bid.md).
 - **That an open tender was not priced off rivals.** On an open tender everybody could see every
   price; that is the mode working as designed, and the audit page states it rather than inheriting
   the sealed claim.

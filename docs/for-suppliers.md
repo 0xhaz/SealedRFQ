@@ -3,6 +3,20 @@
 What you are agreeing to when you bid, what your deposit is actually at risk for, and what happens
 if delivery slips. Worth ten minutes before your first bid.
 
+## Some tenders check you first
+
+A notice is public, and bidding on it may not be. If the buyer has required a Concordium check, the
+contract refuses a bid from any address without a current proof, so prove at `/qualify` before you
+spend time pricing. Two things to get right the first time, because neither can be undone: the
+proof is recorded for your **company**, which gets one seat on the tender however many wallets your
+colleagues hold, and the seat binds to the **address** you prove with and cannot be moved to
+another afterwards. Prove with the wallet you mean to bid from, and prefer a company Safe over
+somebody's personal key. [Proving who may bid](proving-who-may-bid.md) has the detail, including
+what the proof does not say about you.
+
+A qualification is time-bounded, 24 hours on this deployment, and it is checked again at the award.
+If it lapses in between you lose the tender but keep your deposit.
+
 ## Read the tender before you bid
 
 Every tender has a **tender pack**: scope, line items, commercial terms, timetable, requirements
