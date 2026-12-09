@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Delivery } from "@/lib/v2/delivery";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
@@ -42,25 +43,38 @@ const DELIVERY = {
   submittedAt: 1_796_800_000,
 };
 
-const requireOrg = vi.fn(async () => ({
-  userId: "u",
-  orgId: "o",
-  orgSegment: "acme",
-}));
-const readDelivery = vi.fn(async () => ({ ok: true, delivery: { ...DELIVERY } }));
+/**
+ * The fixture carries only the fields this route reads, so it is cast rather than filled in.
+ * `Delivery` has two dozen more — the registry and adapter addresses, both stakes, the job id,
+ * the windows — and writing plausible values for all of them would make the fixture look
+ * authoritative about figures no test here checks.
+ */
+const delivery = (over: Partial<Delivery> = {}) =>
+  ({ ...DELIVERY, ...over }) as unknown as Delivery;
 
-vi.mock("@/lib/v2/tenant", () => ({ requireOrg: (...a: unknown[]) => requireOrg(...a) }));
+const requireOrg = vi.fn<typeof import("@/lib/v2/tenant").requireOrg>();
+const readDelivery = vi.fn<typeof import("@/lib/v2/delivery").readDelivery>();
+
+vi.mock("@/lib/v2/tenant", () => ({ requireOrg: (org: string) => requireOrg(org) }));
 vi.mock("@/lib/v2/delivery", async (importActual) => {
   // `milestoneGross` is a replication of the contract's `_fundCurrent` and is the arithmetic under
   // test, so the real one is kept. Only the chain read is replaced.
   const actual = await importActual<typeof import("@/lib/v2/delivery")>();
-  return { ...actual, readDelivery: (...a: unknown[]) => readDelivery(...a) };
+  return {
+    ...actual,
+    readDelivery: (u: string, o: string, r: string) => readDelivery(u, o, r),
+  };
 });
 
 beforeEach(() => {
-  requireOrg.mockClear();
-  readDelivery.mockClear();
-  readDelivery.mockResolvedValue({ ok: true, delivery: { ...DELIVERY } });
+  requireOrg.mockReset();
+  requireOrg.mockResolvedValue({
+    userId: "u",
+    orgId: "o",
+    orgSegment: "acme",
+  } as unknown as Awaited<ReturnType<typeof import("@/lib/v2/tenant").requireOrg>>);
+  readDelivery.mockReset();
+  readDelivery.mockResolvedValue({ ok: true, delivery: delivery() });
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -120,10 +134,7 @@ describe("the milestone invoice route", () => {
   });
 
   it("refuses when the open milestone has had nothing submitted against it", async () => {
-    readDelivery.mockResolvedValue({
-      ok: true,
-      delivery: { ...DELIVERY, submittedAt: 0 },
-    });
+    readDelivery.mockResolvedValue({ ok: true, delivery: delivery({ submittedAt: 0 }) });
     const res = await get("2");
     expect(res.status).toBe(409);
     expect(await res.text()).toContain("not been delivered yet");
@@ -139,14 +150,13 @@ describe("the milestone invoice route", () => {
      */
     readDelivery.mockResolvedValue({
       ok: true,
-      delivery: {
-        ...DELIVERY,
+      delivery: delivery({
         status: "Completed",
         currentMilestone: 2,
         currentRetention: 8_500n, // 40% of 0.425, 5% withheld
         retentionHeld: 0n,
         submittedAt: 1_796_900_000,
-      },
+      }),
     });
     const res = await get("3");
     expect(res.status).toBe(200);
