@@ -1518,6 +1518,178 @@ td:first-child {
 }
 
 /* ============================================================
+   Who is allowed to bid — the Concordium eligibility gate.
+
+   Before the lifecycle flow in the page, so before it here. Lighter than the post-award ledger
+   on purpose: this sits between the hero's animated document and that one, and three heavy
+   animated blocks in a row stop reading as emphasis and start reading as noise. A credential
+   card and a list of verdicts, with only the selected row moving.
+   ============================================================ */
+.gate {
+  margin-top: 52px;
+}
+.gate-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 32px;
+  align-items: start;
+  margin-top: 24px;
+}
+.gate-cred {
+  background: var(--card);
+  border: 1.5px solid var(--ink);
+  border-radius: 3px;
+  box-shadow: var(--shadow);
+  padding: 18px 20px 16px;
+}
+.gate-cred-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 1.5px;
+  color: var(--muted);
+  border-bottom: 2px solid var(--ink);
+  padding-bottom: 9px;
+  margin-bottom: 4px;
+}
+.gate-cred-head b {
+  color: var(--amber-ink);
+  letter-spacing: 1px;
+}
+.gate-cred-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--line);
+  color: var(--muted);
+}
+.gate-cred-row.is-shown {
+  color: var(--ink);
+}
+.gate-cred-row.is-shown b {
+  color: var(--green-ink);
+  font-weight: 600;
+}
+/*
+ * The redaction is the message: these fields exist in the credential and the proof does not
+ * disclose them. Rendered as blocks rather than omitted, because an absent row says nothing.
+ */
+.gate-redact {
+  color: var(--line);
+  letter-spacing: -1px;
+  user-select: none;
+}
+.gate-cred-foot {
+  margin-top: 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #453d31;
+}
+.gate-rows {
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+.gate-row {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  text-align: left;
+  background: var(--card);
+  border: 1.5px solid var(--line);
+  border-radius: 3px;
+  padding: 10px 13px;
+  transition: border-color 0.2s, box-shadow 0.2s, opacity 0.2s;
+  opacity: 0.6;
+}
+.gate-row:hover {
+  opacity: 1;
+  border-color: var(--ink);
+}
+.gate-row.is-on {
+  opacity: 1;
+  border-color: var(--ink);
+  box-shadow: var(--shadow);
+}
+.gate-row-who {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.gate-row-who b {
+  font-size: 14px;
+  font-weight: 600;
+}
+.gate-row-who i {
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.gate-verdict {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.4px;
+  padding: 4px 8px;
+  border-radius: 2px;
+  border: 1px solid currentColor;
+}
+.gate-verdict.ok {
+  color: var(--green-ink);
+}
+.gate-verdict.no {
+  color: var(--red-deep);
+}
+.gate-say {
+  margin-top: 14px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: #453d31;
+  border-left: 3px solid var(--red);
+  padding: 2px 0 2px 12px;
+  min-height: 58px;
+}
+.gate-foot {
+  margin-top: 22px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.gate-foot a {
+  color: var(--red);
+}
+
+@media (max-width: 820px) {
+  .gate-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+  .gate-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gate-row {
+    transition: none;
+  }
+}
+
+/* ============================================================
    After the award — the post-award ledger that animates itself.
 
    Placed here rather than appended, because this file's order follows the page's: the four

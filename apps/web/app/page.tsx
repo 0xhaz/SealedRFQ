@@ -1,6 +1,7 @@
 import { Header } from "@/components/site/Header";
 import { AfterTheAward } from "@/components/site/landing/AfterTheAward";
 import { HeroRFQ } from "@/components/site/landing/HeroRFQ";
+import { WhoCanBid } from "@/components/site/landing/WhoCanBid";
 import { TrustBoundary } from "@/components/site/landing/TrustBoundary";
 import { WhereThisFits } from "@/components/site/landing/WhereThisFits";
 import { chain, contracts, explorerAddress } from "@/lib/chain";
@@ -96,6 +97,12 @@ export default function Home() {
         </div>
         <HeroRFQ />
       </section>
+
+      {/* ---- Who is allowed to bid: the Concordium eligibility gate ----
+          Before the lifecycle below, because it happens before it. The two gates in that section
+          decide what may be AWARDED; this one decides who may play, and it is settled while the
+          tender is still open. */}
+      <WhoCanBid />
 
       {/* ---- One RFQ, sealed bids, two gates, paid by milestone ----
           This section describes the run in the evidence pack, which is why its tenses are mixed
