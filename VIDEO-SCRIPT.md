@@ -20,6 +20,29 @@ Everything described here is live on **https://www.sealedrfq.com** against **Arc
 | `qualified` — Controlled-substance cold chain, 14 depots | rfq **13** | Concordium gate armed: an unqualified commit is refused on chain |
 | `reveal`, `noaward`, `sounding` | database | public notices anyone can open without an account |
 
+**Which account is which.** You have three organisations in the switcher and they are not
+interchangeable. The buyer is your own; both suppliers were created for this fixture
+(`packages/db/scripts/seed-demo.mjs`).
+
+| Organisation | Role | Bids from |
+|---|---|---|
+| **0xhaz's Org** | **Buyer / requestor** — owns every tender in the Inbox | — |
+| **Nordwind Logistik AS** | Supplier | `0xC6FD9B17137945b0399a0e923F45056fE107851D` |
+| **Baltic Automation Oy** | Supplier | `0x4592DC5fdE2c2D7BDb5570F343c30aC5baA1dF99` |
+
+Three ways to tell at a glance, in increasing order of certainty:
+
+- **The request rows** name their owner. Every row in the Inbox says *0xhaz's Org* beside the title —
+  that is the buyer, whoever you happen to be acting as.
+- **The "Acting as" panel** at the top of the Inbox is the organisation you are currently acting for.
+- **The bid page refuses you outright** when you are the owner. `bidEligibility` checks `isOwner`
+  first, before participation, phase or qualification, so a buyer who opens their own tender's bid
+  page is told so rather than shown a form that fails later.
+
+Switch to a **supplier** org before any bidding beat, and make sure the wallet selected in MetaMask
+is that org's address from the table above. Bidding is decided about the address that commits, not
+about your sign-in — the form says so in as many words.
+
 **2. Mint a fresh tender to bid on live.** Its window has to start when *you* sit down, or it will
 have lapsed before the browser is open. Run this **immediately** before recording:
 
@@ -81,8 +104,28 @@ seat."
 
 ## 0:40 – 1:12 · The sealed bid
 
-> **SCREEN** — the bid form on the fresh tender. Type a price. Submit. Let the wallet pop and
-> confirm. Land on the confirmation showing the commitment hash.
+> **SCREEN** — the bid form on the fresh tender, at
+> `/app/<supplier-org>/requests/<id>/bid`, **acting as a supplier org**, with that org's wallet
+> selected in MetaMask.
+>
+> A sealed bid is **five gated steps**, not one submit. The form shows only the outstanding one and
+> will not offer the next until the current one is done, so rehearse the whole sequence once before
+> you record — step 4 in particular stops a presenter who is expecting a single click.
+>
+> 1. **Accept the terms.** Tick the box under the terms panel. They restate what the escrow
+>    contract does, and accepting is a condition of bidding.
+> 2. **Enter your price and delivery time**, then seal. The commitment is computed in this browser;
+>    nothing has been sent yet.
+> 3. **Keep the bid in this browser**, so this device can reveal it later.
+> 4. **Download the reveal file.** This is a gate, not a reminder: the transaction is not offered
+>    until the file is on disk, because a sealed bid can only be revealed with its exact secret and
+>    an unrevealed bid forfeits its deposit. Let the download land on screen — it is a good beat.
+> 5. **Send.** The wallet pops **twice** on an ordinary wallet: first an ERC-2612 **permit
+>    signature** for the deposit (no gas, no transaction), then the **commit transaction** itself.
+>    A company Safe takes a different path — an approval transaction and then the bid, two
+>    transactions — and the form says which one you are on before you start.
+>
+> Land on the confirmation showing the commitment hash.
 
 "Now the bid. The price is hashed in the browser with a random salt that never leaves it. What goes
 on chain is the hash and a deposit — the chain records *that* you bid, never *what* you bid. The
