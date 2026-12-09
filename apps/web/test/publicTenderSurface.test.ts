@@ -879,8 +879,19 @@ describe("a gated notice carries the steps, not only the refusal", () => {
      * turn suppliers away for nothing. The panel is only ever as true as the contract.
      */
     const gate = code(GATE);
-    expect(gate).toContain("requiresQualification");
-    expect(gate).toContain("getRFQ");
+    /*
+     * The right flag, named. Both exist on this deployment: `requiresQualification` is V1's field
+     * on the RFQ struct and is false on every live tender, and `requiresConcordium[rfqId]` is the
+     * V2 mapping the qualifier enforces. The first version of this module read the struct field,
+     * so the panel stayed hidden on a tender that was gated — and a wrong answer here renders as
+     * nothing at all, which is indistinguishable from a correct one. Hence a test that names the
+     * mapping rather than merely checking that something is read from a contract.
+     */
+    expect(gate).toContain("requiresConcordium");
+    expect(gate).not.toContain("requiresQualification");
+    // The same read the bid form makes, from the same ABI, so the notice and the form cannot
+    // disagree about whether a bid will be accepted.
+    expect(gate).toContain("CONCORDIUM_GATE_ABI");
     // And the page decides on that read, not on the description it also renders.
     const src = code(PAGE);
     expect(src).toMatch(/gate\?\.gated/);

@@ -1,8 +1,8 @@
 import { CHAIN_ID } from "@/lib/chain";
 import { publicClient } from "@/lib/rfq";
 import { liveLink } from "@/lib/v2/bidTender";
+import { CONCORDIUM_GATE_ABI } from "@/lib/v2/publishParams";
 import { publicChainTenders } from "@sealedrfq/db/publicPack";
-import { RFQRegistryAbi } from "@sealedrfq/shared";
 import type { Hex } from "viem";
 
 /**
@@ -16,10 +16,23 @@ import type { Hex } from "viem";
  * on submit and never labels its fields.
  *
  * READ FROM THE CHAIN, NEVER FROM THE PROSE. The scope text is something a buyer typed; the gate is
- * `requiresQualification` on the registry, and those can disagree. A buyer who armed the gate and
- * forgot to mention it would otherwise get a notice that promises open bidding, and a buyer who
- * described a gate they never armed would get one that turns suppliers away for nothing. The
- * sentence on the page is only allowed to be as true as the contract.
+ * a mapping on the registry, and those can disagree. A buyer who armed the gate and forgot to
+ * mention it would otherwise get a notice that promises open bidding, and a buyer who described a
+ * gate they never armed would get one that turns suppliers away for nothing. The sentence on the
+ * page is only allowed to be as true as the contract.
+ *
+ * AND IT IS `requiresConcordium`, NOT THE `requiresQualification` FIELD ON THE STRUCT. Both exist
+ * on this deployment and they are not the same flag. The struct's is V1's, carried forward and
+ * false on every live tender; the V2 gate the qualifier actually enforces is a separate mapping
+ * `requiresConcordium[rfqId]`, set by the buyer's own `requireConcordium` call after publication.
+ * The first version of this file read the struct field, and the panel stayed hidden on a tender
+ * that is gated — a wrong answer that looked exactly like a correct one, since "not gated" renders
+ * as nothing at all. `lib/v2/bidTender.ts` reads the same mapping for the bid page, so the notice
+ * and the form now agree by construction rather than by coincidence.
+ *
+ * A REVERT IS "NOT GATED", AND ONLY HERE. A V1 registry has no such function and a call to one it
+ * does not have reverts; that is the truth about a V1 tender rather than a failure, and it is the
+ * one case below that is allowed to answer false instead of null.
  *
  * SEPARATE FROM `readBuyerRecord`, WHICH ALSO READS `getRFQ`. One more round trip, on purpose: that
  * one needs the agent, and the agent being down must not be able to hide the steps. A track record
@@ -44,14 +57,20 @@ export async function readBidGate(requestId: string): Promise<BidGate | null> {
   if (link.chainNamespace !== "eip155" || link.chainId !== CHAIN_ID) return null;
 
   try {
-    const rfq = await publicClient.readContract({
+    const gated = await publicClient.readContract({
       address: link.registry as Hex,
-      abi: RFQRegistryAbi,
-      functionName: "getRFQ",
+      abi: CONCORDIUM_GATE_ABI,
+      functionName: "requiresConcordium",
       args: [link.rfqId],
     });
-    return { rfqId: link.rfqId, gated: Boolean(rfq.requiresQualification) };
+    return { rfqId: link.rfqId, gated: Boolean(gated) };
   } catch (e) {
+    /*
+     * Two causes, one answer. A V1 registry has no `requiresConcordium` and reverts, which means
+     * ungated; an RPC that would not answer means unknown. Neither can be told from the other here
+     * without parsing an error string, and both lead to the same rendering — no panel — so this
+     * returns null rather than inventing a distinction it cannot support.
+     */
     console.error("whether this tender is gated could not be read from the registry", e);
     return null;
   }
