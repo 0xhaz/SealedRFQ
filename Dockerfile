@@ -1,6 +1,7 @@
 # Agent service image (Railway, Fly, or anything that runs a container).
 #
-# At the repository root on purpose. The agent imports @sealedrfq/shared through the pnpm workspace
+# At the repository root on purpose. The agent imports @sealedrfq/shared and @sealedrfq/concordium through the pnpm
+# workspace
 # and reads contracts/deployments/<chainId>.json, so the context has to be the whole repo — and
 # Railway only reliably picks a Dockerfile over its own Railpack autodetection when it sits here.
 # Left under apps/agent it was ignored, and Railpack tried to build the monorepo itself.
@@ -24,12 +25,23 @@ RUN corepack enable && corepack prepare pnpm@9.12.2 --activate
 # falls back to an ES5 target and rejects the BigInt literals this codebase is full of.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
+# @sealedrfq/concordium is a workspace dependency of the agent, so `--filter @sealedrfq/agent...`
+# already covers it — but only if its manifest is in the build context. Without this line the
+# install step succeeded and `tsc` then failed with TS2307 on @sealedrfq/concordium, which is what
+# took the agent's redeploy down while a nine-week-old image went on answering.
+COPY packages/concordium/package.json packages/concordium/
 COPY apps/agent/package.json apps/agent/
-RUN pnpm install --frozen-lockfile --filter @sealedrfq/agent... --filter @sealedrfq/shared...
+RUN pnpm install --frozen-lockfile --filter @sealedrfq/agent... --filter @sealedrfq/shared... \
+    --filter @sealedrfq/concordium...
 
 COPY packages/shared packages/shared
+COPY packages/concordium packages/concordium
 COPY apps/agent apps/agent
-RUN pnpm --filter @sealedrfq/shared build && pnpm --filter @sealedrfq/agent build
+# Both libraries are compiled before the agent, which imports their `dist` through the package
+# exports rather than their sources: an unbuilt dependency is a missing module, not a stale one.
+RUN pnpm --filter @sealedrfq/shared build \
+    && pnpm --filter @sealedrfq/concordium build \
+    && pnpm --filter @sealedrfq/agent build
 
 # Drop dev dependencies now that both packages are compiled.
 RUN pnpm prune --prod
@@ -40,6 +52,7 @@ ENV NODE_ENV=production
 
 COPY --from=builder /app/node_modules node_modules
 COPY --from=builder /app/packages/shared packages/shared
+COPY --from=builder /app/packages/concordium packages/concordium
 COPY --from=builder /app/apps/agent apps/agent
 # Contract addresses. ChainService reads ../../contracts/deployments/<chainId>.json relative to the
 # working directory unless DEPLOYMENT_JSON says otherwise.
