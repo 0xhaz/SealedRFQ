@@ -1,4 +1,5 @@
 import { auth } from "@clerk/nextjs/server";
+import { unstable_rethrow } from "next/navigation";
 import { type NextRequest, NextResponse } from "next/server";
 
 /**
@@ -58,8 +59,20 @@ export async function GET(req: NextRequest) {
    */
   try {
     const session = await auth();
-    return session.redirectToSignIn({ returnBackUrl: new URL(back, here).toString() });
+    return await session.redirectToSignIn({ returnBackUrl: new URL(back, here).toString() });
   } catch (e) {
+    /*
+     * A SUCCESSFUL REDIRECT ARRIVES HERE AS A THROW, and catching it broke this route in
+     * production. `redirectToSignIn()` does not RETURN a response; like `redirect()`, it raises
+     * Next's `NEXT_REDIRECT` control-flow error and the framework turns that into the 307. The
+     * catch above was written for a missing-Clerk failure and swallowed the success case with it,
+     * so a fully configured deployment answered 503 while the log showed Clerk had computed the
+     * right destination. `unstable_rethrow` re-raises anything Next owns — redirect, notFound,
+     * dynamic-rendering bailouts — and returns for everything else, which is precisely the
+     * distinction this handler needs to make. It is the first statement in the block because
+     * every line after it assumes the error is ours.
+     */
+    unstable_rethrow(e);
     console.error("sign-in: no Clerk session context, so sign-in cannot be reached", e);
     return new NextResponse("Accounts are not configured on this deployment.", {
       status: 503,

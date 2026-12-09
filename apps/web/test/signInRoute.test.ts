@@ -15,10 +15,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * normalised to `//`.
  */
 
-const redirectToSignIn = vi.fn((opts?: { returnBackUrl?: string }) => ({
-  // Stands in for Clerk's redirect response; the test only cares where it was pointed.
-  returned: opts?.returnBackUrl,
-}));
+/**
+ * CLERK'S HELPER THROWS; IT DOES NOT RETURN. This mock used to hand back a plain object, and that
+ * one convenience is what let a 9-test suite pass over a route that answered 503 in production:
+ * `redirectToSignIn()` raises Next's `NEXT_REDIRECT` control-flow error the way `redirect()` does,
+ * the route's `catch` treated it as a failure, and nothing here could see the difference. A mock
+ * that returns where the real thing throws does not test the route; it tests the mock. So this one
+ * throws the same shape — `isRedirectError` reads the digest as a string, so a hand-made error is
+ * indistinguishable from Next's own.
+ */
+const PORTAL = "https://sincere-mutt-8772.accounts.dev/sign-in";
+const redirectToSignIn = vi.fn((opts?: { returnBackUrl?: string }) => {
+  const destination = `${PORTAL}?redirect_url=${encodeURIComponent(opts?.returnBackUrl ?? "")}`;
+  const error = new Error("NEXT_REDIRECT") as Error & { digest: string };
+  error.digest = `NEXT_REDIRECT;replace;${destination};307;`;
+  throw error;
+});
 
 vi.mock("@clerk/nextjs/server", () => ({
   auth: async () => ({ redirectToSignIn }),
@@ -38,6 +50,17 @@ async function get(url: string, headers: Record<string, string> = {}) {
   return GET(new NextRequest(url, { headers }));
 }
 
+/**
+ * Drive the route and require that Clerk's redirect LEAVES it. Every case below goes through this
+ * rather than through `get` directly, so the regression that shipped — a redirect swallowed into a
+ * 503 — fails each of them rather than only a dedicated test someone might not have written.
+ */
+async function signIn(url: string, headers: Record<string, string> = {}) {
+  await expect(get(url, headers)).rejects.toMatchObject({
+    digest: expect.stringMatching(/^NEXT_REDIRECT;/),
+  });
+}
+
 /** What `returnBackUrl` was set to on the one call. */
 function sentBackTo(): string | undefined {
   expect(redirectToSignIn).toHaveBeenCalledTimes(1);
@@ -49,43 +72,43 @@ describe("the /sign-in route", () => {
     // The whole point: three other files reach sign-in through `redirectToSignIn` because it knows
     // this instance's hosted sign-in url and its pending-organisation task. A `<SignIn />` page
     // here would be a second, divergent answer.
-    await get("https://sealedrfq.com/sign-in");
+    await signIn("https://sealedrfq.com/sign-in");
     expect(redirectToSignIn).toHaveBeenCalledTimes(1);
   });
 
   it("returns the reader to an explicit same-origin path", async () => {
-    await get("https://sealedrfq.com/sign-in?return=/qualify%3Ftender%3D7");
+    await signIn("https://sealedrfq.com/sign-in?return=/qualify%3Ftender%3D7");
     expect(sentBackTo()).toBe("https://sealedrfq.com/qualify?tender=7");
   });
 
   it("falls back to the referring page, so an existing bare link still behaves", async () => {
     // `app/qualify/page.tsx` links to `/sign-in` with no query string, and should not have to.
-    await get("https://sealedrfq.com/sign-in", {
+    await signIn("https://sealedrfq.com/sign-in", {
       referer: "https://sealedrfq.com/qualify?tender=7",
     });
     expect(sentBackTo()).toBe("https://sealedrfq.com/qualify?tender=7");
   });
 
   it("prefers an explicit return over the referrer", async () => {
-    await get("https://sealedrfq.com/sign-in?return=/evidence", {
+    await signIn("https://sealedrfq.com/sign-in?return=/evidence", {
       referer: "https://sealedrfq.com/qualify",
     });
     expect(sentBackTo()).toBe("https://sealedrfq.com/evidence");
   });
 
   it("refuses an absolute URL on another origin", async () => {
-    await get("https://sealedrfq.com/sign-in?return=https://evil.test/harvest");
+    await signIn("https://sealedrfq.com/sign-in?return=https://evil.test/harvest");
     expect(sentBackTo()).toBe("https://sealedrfq.com/");
   });
 
   it("refuses a protocol-relative host that reads as a path", async () => {
     // `new URL("//evil.test", base)` is https://evil.test — relative-looking, another origin.
-    await get("https://sealedrfq.com/sign-in?return=//evil.test/harvest");
+    await signIn("https://sealedrfq.com/sign-in?return=//evil.test/harvest");
     expect(sentBackTo()).toBe("https://sealedrfq.com/");
   });
 
   it("refuses a backslash variant of the same trick", async () => {
-    await get("https://sealedrfq.com/sign-in?return=/\\evil.test/harvest");
+    await signIn("https://sealedrfq.com/sign-in?return=/\\evil.test/harvest");
     const back = sentBackTo();
     expect(back?.startsWith("https://sealedrfq.com/")).toBe(true);
     expect(back).not.toContain("evil.test");
@@ -93,8 +116,32 @@ describe("the /sign-in route", () => {
 
   it("ignores a referrer from another origin", async () => {
     // A link from anywhere on the web carries its own Referer; it must not steer the return.
-    await get("https://sealedrfq.com/sign-in", { referer: "https://evil.test/post" });
+    await signIn("https://sealedrfq.com/sign-in", { referer: "https://evil.test/post" });
     expect(sentBackTo()).toBe("https://sealedrfq.com/");
+  });
+
+  it("lets Clerk's redirect out instead of reporting it as a failure", async () => {
+    // THE PRODUCTION BUG, named. With both Clerk keys set, `/sign-in` answered 503 and logged
+    // "no Clerk session context" while the logged error's own digest held the correct destination
+    // — the catch meant for a keyless build was eating the success. The route must distinguish
+    // Next's control flow from a real fault, so the reader reaches the account portal.
+    const error = await get("https://sealedrfq.com/sign-in?return=/evidence").then(
+      (res) => res,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as { digest?: string }).digest).toContain("accounts.dev");
+    expect((error as { digest?: string }).digest).toContain(
+      encodeURIComponent("https://sealedrfq.com/evidence"),
+    );
+  });
+
+  it("does not log a redirect as an error", async () => {
+    // A swallowed redirect is noisy as well as wrong: every signed-out visitor would write an
+    // error line, which is how a real fault here would come to be ignored.
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await signIn("https://sealedrfq.com/sign-in");
+    expect(logged).not.toHaveBeenCalled();
   });
 
   it("degrades to 503 rather than 500 when Clerk cannot be reached", async () => {
