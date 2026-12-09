@@ -1,0 +1,86 @@
+{
+  "ids": {
+    "userId": "87f776fc-ccc4-451c-ae92-45ff5fbd4bfe",
+    "buyer": "5b82873f-8c82-4326-b22a-dd3e6ebe066e",
+    "nordwind": "27044f0f-d36e-470e-b904-e60c0903fa9c",
+    "baltic": "bf0a9b9d-f43d-4a1b-8f71-9b90bcc596d3"
+  },
+  "requests": {
+    "bidding": {
+      "requestId": "83a14b40-b3cd-4315-a316-277754977d1f",
+      "want": "Bidding — one sealed bid in, pack superseded by addendum 1",
+      "manifestRoot": "0x2c2591201dceabd34251ba40ff1b5d0695cd68e05b69a21619441e3eba85e51f",
+      "deadlineAt": 1797056556,
+      "clarificationsAsked": true,
+      "addendumIssued": {
+        "number": 1,
+        "ordinal": 2,
+        "manifestRoot": "0x79d52799389ed48aa7bd4c7d99f7ccfa6eb34ccf4b8cbf038ec693962dc2e635"
+      },
+      "packV2Root": "0x79d52799389ed48aa7bd4c7d99f7ccfa6eb34ccf4b8cbf038ec693962dc2e635",
+      "rfqId": 11,
+      "createTx": "0x4174008c2639ff009e7899db94f8b88210d1037f5be8fb780c3c35d2fa2d07c7"
+    },
+    "selfbid": {
+      "requestId": "234f2fc6-d646-4221-a310-44307ba6cdeb",
+      "want": "Bidding — nothing committed, so you can seal and reveal your own bid",
+      "manifestRoot": "0x9e16642832c1c7fdd24ef1b059ae29845ed8f60417345b4fb3b76538eca0a96a",
+      "deadlineAt": 1796800058
+    },
+    "reveal": {
+      "requestId": "384ebbbc-7e3e-4845-ada9-267c6f532fe6",
+      "want": "Reveal — bidding closed, two sealed bids waiting to be opened",
+      "manifestRoot": "0x1adb5343a05c4aa8380e3899f3ce60874f0715c84a06ac4145fad0243be7b70e",
+      "deadlineAt": 1796797959,
+      "clarificationsAsked": true
+    },
+    "award": {
+      "requestId": "f60b5582-8461-4635-b3bb-537865aff503",
+      "want": "Award — both bids revealed, decision outstanding",
+      "manifestRoot": "0x64b828a38dff545689936725d36897430b294af87b7fc79f14e1594a8bb78802",
+      "deadlineAt": 1796797961,
+      "clarificationsAsked": true
+    },
+    "awarded": {
+      "requestId": "2a9d6637-560b-4d38-97cd-0c7e9c972411",
+      "want": "Awarded — attested and awarded to the cheapest revealed bid",
+      "manifestRoot": "0x83c7e6f7778dc09f95b1a89ea3beb611a5967a3ff1f35dca86b056e7737a608b",
+      "deadlineAt": 1796797962,
+      "clarificationsAsked": true
+    },
+    "lifecycle": {
+      "requestId": "022d3a44-c1ea-49c8-acfa-7fffa0721dda",
+      "want": "Completed — delivered and paid across three milestones, retention released",
+      "manifestRoot": "0xc15a336dbac54c62a38958422140ef959996c785724039f289ec27f6cf108b64",
+      "deadlineAt": 1796797964,
+      "rfqId": 10,
+      "createTx": "0x5265d9c3b3a5b2787f29eb8cdf11124ab3fad2fa5c11a8f7a2f0d056d7b4211e",
+      "awardedTo": "0xC6FD9B17137945b0399a0e923F45056fE107851D",
+      "evaluationHash": "0x18cbbcd22e68fc2c8e72b3c412f95f5b008f6f336fd182b5a54766e7b90b1304",
+      "engagement": "Completed",
+      "milestonesPaid": 2
+    },
+    "noaward": {
+      "requestId": "2514715f-1fb8-458b-869c-03cfc2ddbf69",
+      "want": "NoAward — expired with one reveal, so no award was possible and two deposits forfeit",
+      "manifestRoot": "0xf7d0b1d4b23b20b51030765f71a35c2b49fbb22a70b815dacce8470280ee792d",
+      "deadlineAt": 1796797966
+    },
+    "cancelled": {
+      "requestId": "d625dda5-e0fd-4d51-aa81-2cac7e37c3a0",
+      "want": "Cancelled — withdrawn by the buyer before any bid was placed",
+      "manifestRoot": "0xaa46d96d98ac66bfcf7130568053927001a7d06fa5d73781ed7a88223f055d48",
+      "deadlineAt": 1797056567
+    },
+    "sounding": {
+      "requestId": "2ef26d3a-526d-475a-bb6e-36ad4c89e4ab",
+      "want": "RFI taking responses — no deposit, nothing on chain",
+      "manifestRoot": "0x3c80ad883b6b686847b8158ec65a2ade2845bc91bd29e645b68f80ce22a35388",
+      "deadlineAt": 1797402169
+    },
+    "draft": {
+      "requestId": "9424c336-70d2-449a-8445-0365f04c150d",
+      "want": "Draft — not yet open, no pack published"
+    }
+  }
+}
