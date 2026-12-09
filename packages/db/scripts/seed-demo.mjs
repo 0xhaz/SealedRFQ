@@ -53,6 +53,7 @@ import {
   defineChain,
   fallback,
   formatUnits,
+  parseAbi,
   toHex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -154,6 +155,17 @@ const STAKE_BPS = 500;
 const DELIVERY_WINDOW = 7 * 24 * 60 * 60; // 7 days; `_validate` floors this at 5 minutes
 const ACCEPTANCE_WINDOW = 24 * 60 * 60; // 1 day; floored at 1 minute
 const RUBRIC_HASH = hashScoringRubric();
+
+/**
+ * The two functions `QualifiedRFQRegistryV2` adds, which the shared `RFQRegistryAbi` does not
+ * carry — it is generated from V1. Declared here rather than regenerating the shared ABI, because
+ * a fixture is the wrong reason to change an artefact the application reads.
+ */
+const QUALIFIED_V2_ABI = parseAbi([
+  "function requireConcordium(uint256 rfqId)",
+  "function requiresConcordium(uint256) view returns (bool)",
+  "function qualifierV2() view returns (address)",
+]);
 
 /** Bid prices and delivery quotes per supplier. Nordwind is cheapest, so it wins where awarded. */
 const BIDS = {
@@ -269,6 +281,28 @@ const TENDERS = [
     retentionBps: 500,
     deliver: true,
     want: "Completed — delivered and paid across three milestones, retention released",
+  },
+  {
+    key: "qualified",
+    type: "RFQ",
+    title: "Controlled-substance cold chain, Nordic depots",
+    description:
+      "Temperature-controlled transport and storage of scheduled pharmaceutical stock across depots in Denmark, Finland, Norway and Sweden. Bidders must be verified on Concordium before a bid is accepted: the contract refuses a commit from an address with no current qualification for this tender, and refuses the award if the qualification has lapsed by then.",
+    // Public, so the notice can be read with no account — which is the point of a tender whose
+    // gate is identity rather than invitation. Anyone may come and prove; not everyone may bid.
+    invited: false,
+    bid: 3 * DAY,
+    reveal: 3 * DAY + 60,
+    award: 4 * DAY,
+    // NOTHING IS SEEDED INTO IT, and that is not an omission. A qualification needs a
+    // zero-knowledge presentation from a real Concordium wallet, which no script can produce —
+    // `recordQualification` verifies a quorum-signed finalization certificate on chain rather
+    // than taking the qualifier's word. So the seeded suppliers cannot bid here, which is the
+    // gate working.
+    commits: [],
+    reveals: [],
+    concordium: true,
+    want: "Bidding — Concordium required, so an unqualified commit is refused on chain",
   },
   {
     key: "noaward",
@@ -1026,6 +1060,44 @@ async function stageCreate() {
       log(`   ${t.key}: chain_tenders link recorded`);
     } catch (e) {
       log(`   ${t.key}: chain_tenders — ${e.message}`);
+    }
+
+    /*
+     * ARM THE IDENTITY GATE, which is a separate call and deliberately so: `requireConcordium` is
+     * the BUYER's, not the operator's. A tender that needs verified suppliers is a procurement
+     * decision, and one deployment-wide switch would force it onto tenders that do not need it
+     * and cannot have it.
+     *
+     * It fails closed. With the gate on and no qualifier configured the tender takes no bids at
+     * all, rather than taking them unchecked — so this reads the registry's `qualifierV2` back
+     * before arming anything, instead of creating a tender nobody can ever bid on.
+     */
+    if (t.concordium) {
+      const qualifier = await publicClient.readContract({
+        address: REGISTRY,
+        abi: QUALIFIED_V2_ABI,
+        functionName: "qualifierV2",
+      });
+      if (/^0x0{40}$/i.test(qualifier)) {
+        log(`   ${t.key}: refusing to arm — the registry has no qualifier, so it would take no`);
+        log("          bids at all. Set one with setQualifierV2 first.");
+      } else {
+        await send(
+          buyerWallet,
+          {
+            address: REGISTRY,
+            abi: QUALIFIED_V2_ABI,
+            functionName: "requireConcordium",
+            args: [BigInt(rfqId)],
+            chain: arcTestnet,
+            account: buyerAccount,
+          },
+          "buyer requires Concordium",
+        );
+        r.requiresConcordium = true;
+        saveState(state);
+        log(`   ${t.key}: identity gate armed against qualifier ${qualifier}`);
+      }
     }
   }
 
