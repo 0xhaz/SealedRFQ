@@ -49,7 +49,9 @@ anything**. Say "testnet identity", never "verified company", or the claim is fa
 
 ## 0:00 – 0:18 · The problem
 
-> **SCREEN** — the landing page, scrolling slowly.
+> **SCREEN** — the landing page, scrolling slowly. Pause on **After the award** long enough
+> for one milestone to pay out; it animates on its own, and the three milestone chips are
+> clickable if you want to hold one.
 
 "Procurement awards are decided in private. The buyer sees every bid before choosing, the scoring
 criteria can be reinterpreted afterwards, and a losing supplier is rarely told why. Favouritism and

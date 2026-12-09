@@ -1,4 +1,5 @@
 import { Header } from "@/components/site/Header";
+import { AfterTheAward } from "@/components/site/landing/AfterTheAward";
 import { HeroRFQ } from "@/components/site/landing/HeroRFQ";
 import { TrustBoundary } from "@/components/site/landing/TrustBoundary";
 import { WhereThisFits } from "@/components/site/landing/WhereThisFits";
@@ -170,7 +171,7 @@ export default function Home() {
             <p>
               One escrow job per milestone. The supplier submitted a deliverable hash and the buyer
               accepted or rejected it with a reason. If a buyer goes silent, payment{" "}
-              <b>auto-releases</b>; retention is held until final acceptance.
+              <b>auto-releases</b> — <a href="#after">what that looks like, step by step</a>.
             </p>
             <div className="gate-verdicts">
               <span className="gv ok">ACCEPT ↗</span>
@@ -179,6 +180,11 @@ export default function Home() {
           </div>
         </div>
       </section>
+
+      {/* ---- After the award: the post-award half, animated ---- */}
+      <div id="after">
+        <AfterTheAward />
+      </div>
 
       {/* ---- What makes it different ---- */}
       <section className="caps">
