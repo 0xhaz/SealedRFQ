@@ -1,5 +1,6 @@
 {
   "chainId": 5042002,
+  "startBlock": 71668896,
   "note": "V2 qualification stack. Reuses the V1 policy, attestation log and escrow adapter on this chain; only the three new contracts were deployed.",
   "ConcordiumEpochRegistry": "0xf5c335a603193ca5CBb93b6362510d022F264EA6",
   "ConcordiumQualifier": "0xfF49A3A89739b390161Be11F57dd5c945647C334",
