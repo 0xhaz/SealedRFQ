@@ -12,6 +12,17 @@ const BADGE = {
   mismatch: { cls: "p-noaward", label: "ALTERED" },
   "anchored-only": { cls: "p-award", label: "ANCHORED · MEMO NOT HELD HERE" },
   none: { cls: "p-none", label: "NOTHING ANCHORED YET" },
+  /*
+   * Not a finding about the tender. The indexer that answers this page spent two months pointed at
+   * another chain's registry, and every tender on this one came back `none` — so the page said
+   * "nothing anchored yet" about awards that were anchored, paid and closed. Nothing was wrong
+   * with the chain, the contracts or the award; the page simply could not tell an unanswered
+   * question from a negative answer, and reported the one in the words of the other.
+   *
+   * Styled as a warning rather than a neutral state, because the reader has to know this page is
+   * not currently making its claim either way.
+   */
+  unanswered: { cls: "p-noaward", label: "CANNOT CHECK RIGHT NOW" },
 } as const;
 
 /**
@@ -112,6 +123,23 @@ export default async function AuditPage({ params }: { params: Promise<{ id: stri
               <div className="note">
                 That does not make the decision unverifiable. Ask whoever produced it for the memo and
                 check it below: the hash on-chain settles the argument, not who hosts the document.
+              </div>
+            </div>
+          ) : null}
+
+          {state === "unanswered" ? (
+            <div className="panel">
+              <div className="head">
+                This page could not run its check<span className="hint">our problem, not yours</span>
+              </div>
+              <div className="note warn">
+                <b>{audit.reason ?? "The service that reads the chain for this page did not answer."}</b>{" "}
+                So this page is saying nothing about RFQ № {id} — not that a decision is missing, and
+                not that one is sound. Those are different claims and it cannot make either right now.
+              </div>
+              <div className="note">
+                The anchor itself is on Arc and does not depend on us. Read the attestation from the
+                contract directly, or reload this in a few minutes.
               </div>
             </div>
           ) : null}

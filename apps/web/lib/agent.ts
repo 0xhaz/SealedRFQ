@@ -63,8 +63,16 @@ export type Evaluation = {
 };
 
 export type AuditResult = {
-  /** verified = memo matches the anchor; mismatch = altered; anchored-only = memo held elsewhere. */
-  state?: "verified" | "mismatch" | "anchored-only" | "none";
+  /**
+   * verified = memo matches the anchor; mismatch = altered; anchored-only = memo held elsewhere;
+   * none = the agent looked and found no anchor; unanswered = we never got to ask.
+   *
+   * The last one is this app's, not the agent's. Everything else on this type is the agent
+   * reporting what the chain holds, and `none` is a finding: it looked, and nothing is anchored.
+   * An agent that cannot be reached has found nothing, which is a different sentence, and for two
+   * months the page said the first when it meant the second.
+   */
+  state?: "verified" | "mismatch" | "anchored-only" | "none" | "unanswered";
   verified: boolean;
   reason?: string;
   kind?: string;
@@ -77,16 +85,37 @@ export type AuditResult = {
   memo?: unknown;
 };
 
-async function get<T>(path: string, fallback: T): Promise<T> {
+/**
+ * A read, with the failure available to the caller that wants it.
+ *
+ * `fallback` is the quiet path and stays the default: most of what the agent adds is a nicety, and
+ * a board with no memo on it is better than an error page. `onFail` is for the reads where a
+ * missing answer is itself the information — where "we could not ask" must not be rendered as
+ * "there is nothing to find". It is handed a sentence naming which of the three failures happened,
+ * because an agent that timed out, one that answered 500 and one whose URL is wrong lead a reader
+ * to three different next steps.
+ */
+async function get<T>(path: string, fallback: T, onFail?: (detail: string) => T): Promise<T> {
+  // Knowable without a request, and the only failure that is ours rather than the agent's.
+  if (agentConfigError && onFail) return onFail(agentConfigError);
   try {
     const res = await fetch(`${BASE}${path}`, {
       cache: "no-store",
       signal: AbortSignal.timeout(4000),
     });
-    if (!res.ok) return fallback;
+    if (!res.ok) {
+      return onFail ? onFail(`the agent answered ${res.status} rather than a result`) : fallback;
+    }
     return (await res.json()) as T;
-  } catch {
-    return fallback; // the agent is optional; the chain remains the source of truth
+  } catch (e) {
+    // the agent is optional; the chain remains the source of truth
+    if (!onFail) return fallback;
+    const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+    return onFail(
+      timedOut
+        ? "the agent did not answer within four seconds"
+        : "the agent could not be reached at all",
+    );
   }
 }
 
@@ -417,7 +446,11 @@ export const agent = {
   rfq: (rfqId: number) => get<IndexedRfq>(`/rfqs/${rfqId}`, { rfq: null }),
   evaluation: (rfqId: number) => get<Evaluation>(`/rfqs/${rfqId}/evaluation`, { evaluated: false }),
   audit: (rfqId: number) =>
-    get<AuditResult>(`/audit/${rfqId}`, { verified: false, reason: "agent unreachable" }),
+    get<AuditResult>(
+      `/audit/${rfqId}`,
+      { verified: false, reason: "agent unreachable" },
+      (detail) => ({ state: "unanswered", verified: false, reason: detail }),
+    ),
   health: () =>
     get<{ ok: boolean; indexedBlock: number }>("/health", { ok: false, indexedBlock: 0 }),
   /**
