@@ -42,6 +42,64 @@ beforeEach(() => {
 });
 
 /**
+ * Where a fresh index begins, and what it costs to begin late.
+ *
+ * `INDEXER_START_BLOCK` exists because on a public RPC the honest start — the block the registry
+ * was deployed in — can be five million blocks of rate-limited backfill away. Beginning later is a
+ * real loss of history, so /health reports both numbers and the two must not be conflated: a
+ * deliberately late start is not the same claim as a registry with no earlier history.
+ */
+describe("where the index begins", () => {
+  const withStart = async (value: string | undefined, run: () => void) => {
+    const saved = process.env.INDEXER_START_BLOCK;
+    if (value === undefined) delete process.env.INDEXER_START_BLOCK;
+    else process.env.INDEXER_START_BLOCK = value;
+    try {
+      run();
+    } finally {
+      if (saved === undefined) delete process.env.INDEXER_START_BLOCK;
+      else process.env.INDEXER_START_BLOCK = saved;
+    }
+  };
+
+  it("begins at the deployment block when nothing overrides it", async () => {
+    await withStart(undefined, () => {
+      const s = new IndexerService(chainAt(2_000n, 1_000)).status();
+      expect(s.startBlock).toBe(1_000);
+      expect(s.deployedAtBlock).toBe(1_000);
+    });
+  });
+
+  it("begins where the override says, and still reports the deployment block", async () => {
+    await withStart("1500", () => {
+      const s = new IndexerService(chainAt(2_000n, 1_000)).status();
+      expect(s.startBlock).toBe(1_500);
+      // The history that was given up stays visible in the payload rather than only in a log line
+      // nobody reads after the deploy.
+      expect(s.deployedAtBlock).toBe(1_000);
+    });
+  });
+
+  it("reads from the override, not the deployment block, on the first pass", async () => {
+    await withStart("1900", async () => {
+      // Deliberately not asserted through a spy on getLogs: what matters is the cursor the pass
+      // leaves behind, since that is what the next process resumes from.
+      const indexer = new IndexerService(chainAt(2_000n, 1_000));
+      await indexer.tick();
+      expect(indexer.status().indexedBlock).toBe(2_000);
+    });
+  });
+
+  it("refuses a start block that is not a number instead of reading nothing", async () => {
+    // `Number("")` is 0 and `Number("x")` is NaN; the second compares false against every block,
+    // so the loop would read nothing and every pass would report success.
+    await withStart("not-a-block", () => {
+      expect(() => new IndexerService(chainAt(2_000n, 1_000))).toThrow(/not a block number/);
+    });
+  });
+});
+
+/**
  * The indexer sat at block zero on a live deployment with tenders on-chain, and `/health` reported
  * `ok: true` throughout. These cover the three ways that happens, because the cost of the failure
  * is not a stale page — it is a procurement board that silently shows no tenders.

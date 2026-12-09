@@ -60,7 +60,31 @@ export class IndexerService implements OnModuleInit {
   private lastError: string | null = null;
   private headBlock: number | null = null;
 
-  constructor(private readonly chain: ChainService) {}
+  /**
+   * Where a fresh index begins.
+   *
+   * The deployment file's `startBlock` is the honest default: the block the registry was deployed
+   * in, so nothing that ever happened to it is missed. `INDEXER_START_BLOCK` overrides it because
+   * on a public RPC the two are not the same question. Arc testnet produces about eleven blocks a
+   * second, so a registry that has been live a month is five million blocks of backfill, and a
+   * rate-limited endpoint will not deliver that today whatever the file says.
+   *
+   * A later start means the board and the supplier history begin there, and tenders created before
+   * it are invisible to this agent — which is a real loss and the reason it is stated in the log
+   * line below rather than left to be discovered. It never changes what the contracts hold.
+   */
+  private readonly startBlock: number;
+
+  constructor(private readonly chain: ChainService) {
+    const override = process.env.INDEXER_START_BLOCK;
+    const parsed = override === undefined ? null : Number(override);
+    if (parsed !== null && (!Number.isSafeInteger(parsed) || parsed < 0)) {
+      // A typo here would otherwise become `NaN`, which compares false against every block and
+      // leaves the loop reading nothing while reporting success.
+      throw new Error(`INDEXER_START_BLOCK is not a block number: ${override}`);
+    }
+    this.startBlock = parsed ?? this.chain.deployment.startBlock;
+  }
 
   onModuleInit() {
     if (!this.enabled) {
@@ -72,9 +96,13 @@ export class IndexerService implements OnModuleInit {
       );
       return;
     }
-    this.log.log(
-      `indexing from block ${this.chain.deployment.startBlock} on chain ${this.chain.chainId}`,
-    );
+    const deployed = this.chain.deployment.startBlock;
+    this.log.log(`indexing from block ${this.startBlock} on chain ${this.chain.chainId}`);
+    if (this.startBlock > deployed) {
+      this.log.warn(
+        `INDEXER_START_BLOCK skips blocks ${deployed}-${this.startBlock - 1}: anything the registry did before block ${this.startBlock} will not appear on the board or in supplier history`,
+      );
+    }
     void this.loop();
   }
 
@@ -107,7 +135,10 @@ export class IndexerService implements OnModuleInit {
       enabled: this.enabled,
       indexedBlock,
       headBlock: this.headBlock,
-      startBlock: this.chain.deployment.startBlock,
+      startBlock: this.startBlock,
+      // Reported separately so /health shows when the two differ: an index that starts late is a
+      // deliberate choice, and it must not be mistaken for the whole of the registry's history.
+      deployedAtBlock: this.chain.deployment.startBlock,
       lag,
       // A backfill is caught up when it is within one chunk of the head.
       caughtUp: lag !== null ? BigInt(lag) <= this.chunk : null,
@@ -151,7 +182,7 @@ export class IndexerService implements OnModuleInit {
     try {
       const latest = await this.chain.publicClient.getBlockNumber();
       this.headBlock = Number(latest);
-      let from = BigInt(this.cursor() || this.chain.deployment.startBlock);
+      let from = BigInt(this.cursor() || this.startBlock);
       /*
        * A start block beyond the head is not a quiet chain, it is the wrong deployment file — the
        * usual cause being an ARC_CHAIN_ID that does not match the contracts the agent loaded. The
