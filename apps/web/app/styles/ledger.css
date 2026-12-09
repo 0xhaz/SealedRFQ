@@ -1525,6 +1525,62 @@ td:first-child {
 }
 
 /* ============================================================
+   Section openings on a wide screen: the title and its lede, side by side.
+
+   `.story-lede` is capped at 68ch so it stays readable, which on a 1500px screen left it filling
+   the left 45% of the band with nothing beside it. A heading above an empty right half reads as
+   a missing element rather than as space. Putting the two in one row fills the band with the two
+   things that belong to each other, and the measure stays capped.
+
+   Only the four sections that HAVE a lede. `.caps` opens with a title straight into its rows, and
+   a grid there would have nothing to put in the second column.
+
+   Margins are zeroed inside the grid because grid items do not collapse margins: the 12px and
+   20px that give these sections their rhythm in one column would add together here. `row-gap`
+   does that job instead.
+   ============================================================ */
+@media (min-width: 1100px) {
+  .story,
+  .fits,
+  .gate,
+  .after {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.95fr);
+    column-gap: 48px;
+    row-gap: 26px;
+    align-items: start;
+  }
+  .story > .section-title,
+  .fits > .section-title,
+  .gate > .section-title,
+  .after > .section-title {
+    grid-column: 1;
+    grid-row: 1;
+    margin-bottom: 0;
+  }
+  .story > .story-lede,
+  .fits > .story-lede,
+  .gate > .story-lede,
+  .after > .story-lede {
+    grid-column: 2;
+    grid-row: 1;
+    max-width: 64ch;
+    margin-bottom: 0;
+    /* Optical, not arithmetic: 15px body text top-aligned against a 34px serif heading sits too
+       high, because the heading's cap starts well below its box. */
+    padding-top: 9px;
+  }
+  /* Everything after the opening row runs the full width, in the order it was written. */
+  .story > :not(.section-title):not(.story-lede),
+  .fits > :not(.section-title):not(.story-lede),
+  .gate > :not(.section-title):not(.story-lede),
+  .after > :not(.section-title):not(.story-lede) {
+    grid-column: 1 / -1;
+    margin-top: 0;
+  }
+}
+
+/* ============================================================
    Who is allowed to bid — the Concordium eligibility gate.
 
    Before the lifecycle flow in the page, so before it here. Lighter than the post-award ledger
