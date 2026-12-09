@@ -5,6 +5,8 @@ import {
   arcEvidenceLinks,
   arcLabel,
   arcTxUrl,
+  ccdAccountUrl,
+  ccdInstanceUrl,
   ccdTxUrl,
   concordiumEvidenceLinks,
   parseRfqNumber,
@@ -27,9 +29,38 @@ describe("audit evidence links", () => {
   });
 
   it("sends Concordium hashes to the testnet explorer, not Arc's", () => {
-    expect(ccdTxUrl("ab")).toBe("https://testnet.ccdexplorer.io/testnet/transaction/ab");
+    expect(ccdTxUrl("ab")).toBe("https://ccdexplorer.io/testnet/transaction/ab");
     expect(arcTxUrl("0x1")).not.toContain("ccdexplorer");
     for (const l of concordiumEvidenceLinks()) expect(l.network).toBe("Concordium testnet");
+  });
+
+  /**
+   * The host, pinned, because the old one stopped resolving and this suite asserted it.
+   *
+   * CCDExplorer serves testnet at `ccdexplorer.io/testnet`. It used to answer on
+   * `testnet.ccdexplorer.io` as well, and when that subdomain went away every Concordium link on
+   * the evidence page became a browser error — on the one page whose entire argument is that a
+   * reader should go and check for themselves rather than believe us.
+   *
+   * The test above was the reason it survived: it asserted the whole URL, so it encoded the dead
+   * host as the expected answer and went green for as long as the string did not change. A test
+   * can only fail over something it is looking at, and nothing here was looking at whether the
+   * link resolved. So this one is about the SHAPE a working link has — no network subdomain, the
+   * network in the path — which is the part that was wrong and the part a copy of the old URL
+   * would reintroduce.
+   *
+   * What neither can check is reachability. An outbound link's fate is not something the server
+   * that prints it ever learns, so if CCDExplorer moves again this will not notice. Open one
+   * before a demo.
+   */
+  it("uses the explorer host that resolves, with the network in the path", () => {
+    for (const url of [ccdTxUrl("ab"), ccdAccountUrl("3abc"), ccdInstanceUrl("12940.0")]) {
+      expect(url.startsWith("https://ccdexplorer.io/testnet/"), url).toBe(true);
+      // The specific mistake: a per-network subdomain, which no longer has DNS.
+      expect(url, url).not.toContain("testnet.ccdexplorer.io");
+    }
+    // A contract instance is `<index>/<subindex>` in the path, not the dotted form.
+    expect(ccdInstanceUrl("12940.0")).toBe("https://ccdexplorer.io/testnet/instance/12940/0");
   });
 
   it("anchors the recorded card hash for agent 1", () => {

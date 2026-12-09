@@ -20,7 +20,16 @@ export const ARC_NETWORK = { id: arcTest.id, name: "Arc testnet" } as const;
 export const CONCORDIUM_NETWORK = { name: "Concordium testnet" } as const;
 
 const ARC_EXPLORER = arcTest.blockExplorers.default.url;
-const CCD_EXPLORER = "https://testnet.ccdexplorer.io/testnet";
+/*
+ * CCDExplorer's testnet lives at `ccdexplorer.io/testnet`, NOT at `testnet.ccdexplorer.io`.
+ *
+ * The subdomain stopped resolving, so every Concordium link this application served — the agent
+ * account, the registry instance, the registration transaction — landed on a browser error. The
+ * evidence page's whole argument is "do not take our word for it, go and look", and the links
+ * that carry it were dead while the page itself was perfectly healthy: nothing here could tell,
+ * because an outbound link's fate is not something the server that prints it ever learns.
+ */
+const CCD_EXPLORER = "https://ccdexplorer.io/testnet";
 
 export const arcTxUrl = (hash: string) => `${ARC_EXPLORER}/tx/${hash}`;
 export const arcAddressUrl = (address: string) => `${ARC_EXPLORER}/address/${address}`;

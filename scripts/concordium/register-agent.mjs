@@ -82,7 +82,9 @@ const NODES = {
   testnet: "grpc.testnet.concordium.com",
   mainnet: "grpc.mainnet.concordium.software",
 };
-const EXPLORER = { testnet: "https://testnet.ccdexplorer.io", mainnet: "https://ccdexplorer.io" };
+// One host for both networks: the network is a path segment, and `testnet.ccdexplorer.io`
+// no longer resolves at all.
+const EXPLORER = { testnet: "https://ccdexplorer.io", mainnet: "https://ccdexplorer.io" };
 const NAMESPACE = "sealedrfq";
 const KEY_TYPE = "secp256k1-compressed";
 const RECORD = resolve(import.meta.dirname, "../../apps/web/lib/v2/agentRegistration.json");

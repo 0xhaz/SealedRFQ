@@ -31,7 +31,7 @@ export const dynamic = "force-dynamic";
  * not make at all.
  */
 
-const CCD_EXPLORER = "https://testnet.ccdexplorer.io/testnet";
+const CCD_EXPLORER = "https://ccdexplorer.io/testnet";
 const ccdAccount = (a: string) => `${CCD_EXPLORER}/account/${a}`;
 const ccdInstance = (a: string) => `${CCD_EXPLORER}/instance/${a.replace(".", "/")}`;
 const ccdTx = (h: string) => `${CCD_EXPLORER}/transaction/${h}`;
