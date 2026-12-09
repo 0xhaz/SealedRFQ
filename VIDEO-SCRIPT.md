@@ -37,6 +37,7 @@ the sealing step. It prints the request id; keep the tab open.
 3. `https://www.sealedrfq.com/qualify` — the Concordium gate
 4. The new `selfbid` tender's bid page — signed in
 5. `https://www.sealedrfq.com/app/<your-org>/requests/022d3a44-c1ea-49c8-acfa-7fffa0721dda/delivery` — the finished engagement
+   (the **invoice** link sits on the last milestone row, and only that row has one — beat 6 says why)
 6. `https://www.sealedrfq.com/evidence` — verification
 
 **4. One honest caution before you narrate.** The money is testnet USDC, so an award reads as
@@ -109,13 +110,17 @@ contract, not a warning from the interface."
 ## 2:02 – 2:38 · Delivery and the money
 
 > **SCREEN** — the delivery page for the Klang case-packing line. Three milestones, all accepted,
-> retention released, engagement **Completed**.
+> retention released, engagement **Completed**. Click **invoice** on the last row, let the
+> plain-text commercial invoice fill the screen for two or three seconds, then come back.
 
 "Award is where most procurement demos stop, and it's where the interesting part starts. Payment
 runs milestone by milestone through ERC-8183 escrow. Here the supplier delivered three times, the
 buyer accepted three times, and each acceptance released that milestone's share — thirty, thirty,
-forty percent — with five percent held back and paid out at final acceptance. These are testnet
-amounts, so the figures are small; the mechanism is the one a real contract would use. And if the
+forty percent — with five percent held back and paid out at final acceptance. The invoice is
+generated from those figures rather than typed: the price, the split and the retention were all
+fixed on chain before anyone drew it up, so it restates the contract instead of asserting anything
+new. These are testnet amounts, so they're small; the mechanism is the one a real contract would
+use. And if the
 buyer simply goes quiet past the acceptance window, anyone can trigger the release. A supplier who
 delivered cannot be held hostage."
 
