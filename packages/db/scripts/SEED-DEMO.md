@@ -53,6 +53,30 @@ node scripts/seed-demo-verify.mjs          # read the seed back through the app'
 MINUTES=40 STAGE=selfbid node scripts/seed-demo.mjs
 ```
 
+## The identity gate, and what a script cannot do
+
+`qualified` is a tender with `concordium: true`, which makes `STAGE=create` call
+`requireConcordium(rfqId)` as the buyer after creating it. A separate call on purpose: the gate is
+the BUYER's decision, not the operator's, and one deployment-wide switch would force it onto
+tenders that neither need it nor can have it. The stage reads `qualifierV2` back before arming and
+refuses if the registry has none, because the gate fails closed — a tender demanding a check that
+cannot be performed takes no bids at all, which is the right behaviour and a terrible accident.
+
+**Nothing is seeded into it, and that is the gate working rather than an omission.** A
+qualification needs a zero-knowledge presentation from a real Concordium wallet:
+`recordQualification` verifies a quorum-signed finalization certificate on chain rather than
+taking the qualifier's word, so no script can produce one. The seeded suppliers therefore cannot
+bid here, and `commitBid` from one of them reverts with `NotQualified(address,uint256)` — selector
+`0xd3eb2333`, confirmed against rfq 12 on Arc.
+
+To demonstrate the ACCEPTING side a person has to prove with a Concordium testnet wallet at
+`/qualify?tender=<rfqId>`. A qualification stands for `validitySeconds`, 24 hours on this
+deployment, so it has to be done on the day it is shown.
+
+Check `isFresh()` on `ConcordiumEpochRegistry` before relying on any of this. It is fail-closed and
+its committee must be re-registered every reward period; a stale one refuses every certificate, so
+the gate would refuse everything for a reason that has nothing to do with the bidder.
+
 ## Past the award, which is where the interesting part starts
 
 `award` does more than it looks like: `RFQRegistry.award` calls `adapter.startEngagement` in the

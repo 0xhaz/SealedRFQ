@@ -17,6 +17,7 @@ Everything described here is live on **https://www.sealedrfq.com** against **Arc
 |---|---|---|
 | `lifecycle` — Automated case-packing line, Klang DC | rfq **10** | delivered and paid across three milestones, retention released |
 | `bidding` — 1,200 handheld barcode terminals | rfq **11** | open for bids, pack superseded by addendum 1 |
+| `qualified` — Controlled-substance cold chain | rfq **12** | **Concordium gate armed**: an unqualified commit is refused on chain |
 | `reveal`, `noaward`, `sounding` | database | public notices anyone can open without an account |
 
 **2. Mint a fresh tender to bid on live.** Its window has to start when *you* sit down, or it will
@@ -33,7 +34,8 @@ the sealing step. It prints the request id; keep the tab open.
 **3. Tabs to have ready**, in order of use:
 
 1. `https://www.sealedrfq.com` — the landing page
-2. `https://www.sealedrfq.com/tender/384ebbbc-7e3e-4845-ada9-267c6f532fe6` — a public notice
+2. `https://www.sealedrfq.com/tender/6bbaacfb-b8b8-4956-b48e-491c96df6d90` — the
+   Concordium-gated notice: public to read, refused at the bid
 3. `https://www.sealedrfq.com/qualify` — the Concordium gate
 4. The new `selfbid` tender's bid page — signed in
 5. `https://www.sealedrfq.com/app/<your-org>/requests/022d3a44-c1ea-49c8-acfa-7fffa0721dda/delivery` — the finished engagement
@@ -65,10 +67,12 @@ same party that made the decision."
 > **SCREEN** — the public tender notice. Scroll to the documents, then click through to `/qualify`.
 
 "SealedRFQ puts the decision somewhere neither party controls. The notice is public — no account,
-no login. The documents behind it are not. To open the pack and bid, a supplier proves on
-Concordium that they are resident in one of four Nordic countries, using a zero-knowledge proof
-that reveals the country and nothing else. Not their name, not their date of birth. The seat is
-recorded against the company, so one company gets one seat per tender."
+no login. Bidding is not. On this tender the buyer has required Concordium, so the contract
+refuses a bid from any address without a current proof: it reverts with NotQualified, on chain,
+before the bid exists. The proof shows the person signing is resident in one of four Nordic
+countries and nothing else — not their name, not their date of birth, not even which of the four.
+And two wallets belonging to one company collide on the same nullifier, so one company gets one
+seat."
 
 ---
 
