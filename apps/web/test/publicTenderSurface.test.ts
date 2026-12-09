@@ -808,3 +808,106 @@ describe("the page and the route agree on where a reader is sent", () => {
     expect(code(PAGE)).toMatch(/href="\/app"/);
   });
 });
+
+/**
+ * The steps a supplier takes before a gated tender will take their bid.
+ *
+ * WHAT WENT WRONG, AND IT WAS NOT A BUG IN ANYTHING. Every contract behaved correctly, every test
+ * passed, and the public notice of a Concordium-gated tender still told a supplier only that they
+ * would be refused. The word `qualify` appeared nowhere on it. The sole mention of the gate was a
+ * sentence the buyer had typed into their own scope text — "the contract refuses a commit from an
+ * address holding no current qualification" — which states the outcome of a process the page never
+ * described, to the one reader who needs to follow it. A demo script asking a presenter to "click
+ * through to /qualify" from this page could not be performed, because there was nothing to click.
+ *
+ * SO WHAT THESE HOLD IS THE INSTRUCTIONS, NOT THE RESULT. A page may say what a contract refuses;
+ * it may not say only that. The four steps, their order, and the link that makes the third of them
+ * actionable are each asserted, because every one of them is a sentence that can be tightened away
+ * in a copy edit without anything else on the site noticing.
+ */
+describe("a gated notice carries the steps, not only the refusal", () => {
+  const GATE = "lib/v2/bidGate.ts";
+
+  it("links to the page where a supplier actually qualifies", () => {
+    // The whole defect in one assertion: this link did not exist, so the instruction could not be
+    // followed from the page that imposed the requirement.
+    expect(code(PAGE)).toMatch(/href="\/qualify"/);
+  });
+
+  it("names the refusal the contract raises, so the consequence is checkable", () => {
+    expect(code(PAGE)).toContain("NotQualified");
+  });
+
+  it("carries all four steps", () => {
+    const src = code(PAGE);
+    // Collapsed, because this file is formatted to a column width and a wrap lands wherever the
+    // sentence reaches it. What is asserted is the instruction, never the line break.
+    const flat = src.replace(/\s+/g, " ");
+    // 1 · the company, not the person, because the seat is recorded against the organisation.
+    expect(flat).toMatch(/bidding company as your active organisation/i);
+    // 2 · the wallet, registered before anything is proved from it.
+    expect(flat).toMatch(/Register the wallet you will bid from/i);
+    // 3 · the proof itself, and what it does not disclose.
+    expect(flat).toMatch(/Prove on Concordium/i);
+    expect(flat).toMatch(/not your name, not your date of birth/i);
+    // 4 · the bid, and the clock that can still take the tender away afterwards.
+    expect(flat).toMatch(/Commit your sealed bid/i);
+    expect(flat).toMatch(/24\s*hours/i);
+  });
+
+  it("says the wallet is registered before the proof, which is the irreversible order", () => {
+    /*
+     * The one step whose order cannot be recovered from. A qualification binds to the address it
+     * was proved with and nobody can move it, and the nullifier spends the company's only seat on
+     * that tender — so a proof made from an unregistered or mistyped wallet is not a retry, it is
+     * the end of that company's participation. A copy edit that reorders these for flow would
+     * cost a supplier the tender, so the sequence is pinned rather than left to the numbering.
+     */
+    const flat = code(PAGE).replace(/\s+/g, " ");
+    expect(flat).toMatch(/before the next step, not after/i);
+    expect(flat.indexOf("Register the wallet you will bid from")).toBeLessThan(
+      flat.indexOf("Prove on Concordium"),
+    );
+    expect(flat).toMatch(/one seat per company/i);
+  });
+
+  it("reads the gate off the registry and never off the buyer's prose", () => {
+    /*
+     * The scope text that mentioned Concordium is something a buyer typed, and a page keyed to it
+     * would be wrong in both directions: a buyer who armed the gate without describing it would
+     * get a notice promising open bidding, and one who described a gate they never armed would
+     * turn suppliers away for nothing. The panel is only ever as true as the contract.
+     */
+    const gate = code(GATE);
+    expect(gate).toContain("requiresQualification");
+    expect(gate).toContain("getRFQ");
+    // And the page decides on that read, not on the description it also renders.
+    const src = code(PAGE);
+    expect(src).toMatch(/gate\?\.gated/);
+    expect(src).not.toMatch(/description.*Concordium/);
+  });
+
+  it("shows nothing rather than claiming an open tender when the gate cannot be read", () => {
+    /*
+     * `null` is "we could not tell" and must not collapse into `false`. A tender not yet on chain,
+     * one on another network, an RPC that would not answer: between understating and stating
+     * something untrue this takes the first, which is also what the page did before the panel
+     * existed. `gate?.gated` is that choice in the JSX — an optional chain, never a default.
+     */
+    expect(code(GATE)).toMatch(/Promise<BidGate \| null>/);
+    expect(code(GATE)).toMatch(/return null/);
+    expect(code(PAGE)).not.toMatch(/gate\?\.gated\s*\?\?/);
+  });
+
+  it("does not need the agent, so an agent that is down cannot hide the steps", () => {
+    // The buyer's record reads getRFQ too and then calls the agent. Folding this into it would
+    // have made a track record — an extra — a precondition for instructions a supplier needs in
+    // order to bid at all.
+    expect(code(GATE)).not.toContain("lib/agent");
+    expect(code(GATE)).not.toContain("agent.");
+  });
+
+  it("sends a reader to the page that states the limits of the proof", () => {
+    expect(code(PAGE)).toMatch(/href="\/docs\/proving-who-may-bid"/);
+  });
+});

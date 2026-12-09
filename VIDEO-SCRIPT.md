@@ -64,7 +64,10 @@ same party that made the decision."
 
 ## 0:18 – 0:40 · A public notice, and who may bid
 
-> **SCREEN** — the public tender notice. Scroll to the documents, then click through to `/qualify`.
+> **SCREEN** — tab 2, the public notice at `/tender/e81b4d7b-…` (*Controlled-substance cold chain,
+> 14 depots*). Signed out, to show it needs no account. Scroll past **What this tender asks for** to
+> the panel headed **Before you can bid on this tender**, let the four numbered steps sit on screen
+> for a beat, then click the `/qualify` link in step 3.
 
 "SealedRFQ puts the decision somewhere neither party controls. The notice is public — no account,
 no login. Bidding is not. On this tender the buyer has required Concordium, so the contract

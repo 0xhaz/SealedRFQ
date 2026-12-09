@@ -1,4 +1,5 @@
 import { Header } from "@/components/site/Header";
+import { readBidGate } from "@/lib/v2/bidGate";
 import { hasSettlementHistory, readBuyerRecord } from "@/lib/v2/buyerRecord";
 import { sessionTenant } from "@/lib/v2/tenant";
 import { publicAddenda, publicPackVersions, publicTender } from "@sealedrfq/db/publicPack";
@@ -217,7 +218,15 @@ export default async function Page({ params }: { params: Promise<{ request: stri
    * registry that would not answer or an agent that is down — the notice is about the tender and the
    * record is an extra, so its absence shows nothing rather than an error.
    */
-  const buyer = await readBuyerRecord(requestId);
+  /*
+   * AND WHETHER A BID NEEDS A PROOF BEFORE IT WILL BE ACCEPTED, read for the same reason and with
+   * the same timing as the record above: after the tender is known to exist, so a guessed uuid
+   * costs no more than a real one.
+   *
+   * Issued beside the record rather than inside it. The record needs the agent and this does not,
+   * and an agent that is down must not be able to take the bidding instructions off the page.
+   */
+  const [buyer, gate] = await Promise.all([readBuyerRecord(requestId), readBidGate(requestId)]);
 
   /*
    * The newest version by ordinal, which is the one a current bid cites. `pack_versions` has a row
@@ -331,6 +340,86 @@ export default async function Page({ params }: { params: Promise<{ request: stri
               {tender.description}
             </div>
           </div>
+
+          {/*
+            THE STEPS, ON A TENDER WHOSE CONTRACT WILL REFUSE A BID WITHOUT THEM.
+
+            WHAT WAS WRONG. This page carried the consequence and never the instructions. On the
+            gated tender the buyer's own scope text says the contract "refuses a commit from an
+            address holding no current qualification" — which is true, and leaves a supplier knowing
+            only that they will be turned away. The word `qualify` did not appear on this page at
+            all, so there was nothing to follow: a reader learned the outcome of a process nobody
+            had described to them. A form that validates on submit and labels none of its fields
+            fails in the same way.
+
+            WHY THE ORDER IS NUMBERED AND NOT A PROSE PARAGRAPH. Two of these steps are
+            irreversible and one of them depends on the other. A qualification binds to the address
+            it was proved with and nothing — not revocation, not the operator — can move it, and the
+            nullifier spends the company's single seat on that tender. Prove from the wrong wallet
+            and the seat is gone, so "register the address first" is not advice about tidiness, it
+            is the difference between bidding and not.
+
+            IT IS READ OFF THE REGISTRY, NOT OFF THE SCOPE TEXT. `lib/v2/bidGate.ts` says why at
+            length: prose a buyer typed and `requiresQualification` on the contract can disagree,
+            and this panel is only allowed to be as true as the contract. Absent when the gate
+            cannot be read, which understates rather than misleads.
+          */}
+          {gate?.gated && (
+            <div className="panel">
+              <div className="head">
+                Before you can bid on this tender
+                <span className="hint">the contract checks this, not us</span>
+              </div>
+              <div className="note">
+                <b>This tender is gated.</b> The buyer has required that bidders prove their
+                eligibility on Concordium first, so the registry refuses a sealed bid from an
+                address holding no current qualification for tender № {gate.rfqId.toString()}. It
+                reverts with <code>NotQualified</code>, on chain, before the bid exists. Reading
+                this notice needs none of it.
+              </div>
+              <div className="panel-body">
+                <ol className="bid-steps">
+                  <li>
+                    <b>Sign in, with the bidding company as your active organisation.</b> The seat a
+                    proof earns belongs to the company, not to the person who signed — and which
+                    company is read from your session rather than from anything typed on a form.
+                  </li>
+                  <li>
+                    <b>Register the wallet you will bid from, under Wallets &amp; signers.</b> Do
+                    this before the next step, not after. A proof binds to one address permanently,
+                    and a seat taken by a mistyped address can never be freed.
+                  </li>
+                  <li>
+                    <b>
+                      Prove on Concordium at{" "}
+                      <Link className="linklike" href="/qualify">
+                        /qualify
+                      </Link>
+                      .
+                    </b>{" "}
+                    Connect a Concordium wallet and answer the statement with a zero-knowledge
+                    proof. It discloses that the buyer&rsquo;s rule is met and nothing else — not
+                    your name, not your date of birth, not which country. One seat per company,
+                    however many wallets its people hold, and whoever proves first takes it.
+                  </li>
+                  <li>
+                    <b>Commit your sealed bid before bidding closes.</b> A qualification lasts 24
+                    hours on this deployment and is checked again at the award, so refresh it if you
+                    are bidding across a longer window. A proof that has lapsed by then loses the
+                    tender and keeps the deposit.
+                  </li>
+                </ol>
+              </div>
+              <div className="note">
+                What this does and does not establish — including the four things it is not evidence
+                of — is set out in{" "}
+                <Link className="linklike" href="/docs/proving-who-may-bid">
+                  Proving who may bid
+                </Link>
+                .
+              </div>
+            </div>
+          )}
 
           {/*
             THE BUYER'S OWN RECORD, ON THE PAGE A SUPPLIER READS BEFORE DECIDING TO BID.

@@ -2679,6 +2679,25 @@ nav {
 .doc-body p {
   margin: 0 0 14px;
 }
+/*
+ * The steps a supplier takes before a gated tender will accept a bid.
+ *
+ * Numbered rather than bulleted because the order is load-bearing and getting it wrong is not
+ * recoverable: a qualification binds to the address it was proved with and cannot be moved, so the
+ * wallet has to be registered to the organisation before the proof is made, never after.
+ */
+.bid-steps {
+  margin: 0;
+  padding-left: 24px;
+}
+.bid-steps li {
+  margin-bottom: 10px;
+  line-height: 1.6;
+}
+.bid-steps li:last-child {
+  margin-bottom: 0;
+}
+
 .doc-body ul,
 .doc-body ol {
   margin: 0 0 14px;

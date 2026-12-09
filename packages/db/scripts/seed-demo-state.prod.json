@@ -99,6 +99,14 @@
       "rfqId": 13,
       "createTx": "0x7de331c3424eac500de1b76ecb7543e16bc776d882910200055162f8b9074959",
       "requiresConcordium": true
+    },
+    "selfbid-1819": {
+      "requestId": "61cb2314-3ccd-45de-9ca3-b5a87cac073c",
+      "rfqId": 14,
+      "manifestRoot": "0x9f70b3b2e351cb561bc46f596251093dd26f29464d00e93da7f9649abd33fe64",
+      "deadlineAt": 1796842778,
+      "createTx": "0xd5b3571a628c41fe24cdb84d2afaf22140d8498a4baf96add2cb0aff3c07a60c",
+      "want": "Bidding — yours to seal, closes 2026-12-09T18:59:38.528Z"
     }
   }
 }
