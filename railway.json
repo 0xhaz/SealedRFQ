@@ -2,7 +2,20 @@
   "$schema": "https://railway.com/railway.schema.json",
   "build": {
     "builder": "DOCKERFILE",
-    "dockerfilePath": "Dockerfile"
+    "dockerfilePath": "Dockerfile",
+    "watchPatterns": [
+      "railway.json",
+      "Dockerfile",
+      "package.json",
+      "pnpm-lock.yaml",
+      "pnpm-workspace.yaml",
+      "turbo.json",
+      "tsconfig.base.json",
+      "apps/agent/**",
+      "packages/shared/**",
+      "packages/concordium/**",
+      "contracts/deployments/**"
+    ]
   },
   "deploy": {
     "startCommand": "node dist/main.js",
