@@ -37,6 +37,14 @@ import type { NextRequest } from "next/server";
  *     no history, so the submission date of an *earlier* milestone is not in contract state. It is
  *     recoverable from `JobSubmitted` logs; until something reads those, this refuses rather than
  *     invents a date, because a plausible wrong date on an invoice is worse than no invoice.
+ *
+ *     A COMPLETED ENGAGEMENT STILL HAS ONE, worth saying because the obvious reading is that
+ *     it would not. `_fundCurrent` zeroes `submittedAt` when it opens the next milestone, but
+ *     final acceptance never calls it — `_advance` settles and returns — so a finished
+ *     engagement keeps its last submission's timestamp and `currentMilestone` stays on the
+ *     last index. The final milestone of a completed contract is therefore invoiceable, which
+ *     is the one every reader will look for. `retentionHeld` is zeroed there and
+ *     `currentRetention` is not, which is the second reason this bills from the latter.
  *   * **The parties are wallets.** `orgWallet.ts` refuses the wallet-to-company reverse lookup, so
  *     the adapter's addresses are the only identifiers available here. A real invoice carries a
  *     registered address and this one does not.

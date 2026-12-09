@@ -129,6 +129,35 @@ describe("the milestone invoice route", () => {
     expect(await res.text()).toContain("not been delivered yet");
   });
 
+  it("still issues the final milestone's invoice after the engagement completes", async () => {
+    /*
+     * The case every reader looks for, and the one the obvious reading says is impossible.
+     * `_fundCurrent` zeroes `submittedAt` when it opens the next milestone — but final acceptance
+     * never calls it, so a completed engagement keeps the last submission's timestamp and
+     * `currentMilestone` stays on the last index. `retentionHeld` is zeroed at completion while
+     * `currentRetention` is not, which is also why this route bills from the latter.
+     */
+    readDelivery.mockResolvedValue({
+      ok: true,
+      delivery: {
+        ...DELIVERY,
+        status: "Completed",
+        currentMilestone: 2,
+        currentRetention: 8_500n, // 40% of 0.425, 5% withheld
+        retentionHeld: 0n,
+        submittedAt: 1_796_900_000,
+      },
+    });
+    const res = await get("3");
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain("RFQ-0010-M3");
+    expect(body).toContain("3 of 3");
+    // 40% of 0.425 = 0.17 gross, less 0.0085 retained = 0.1615 net.
+    expect(body).toContain("0.17");
+    expect(body).toContain("0.1615");
+  });
+
   it("refuses a milestone number this engagement does not have", async () => {
     for (const n of ["0", "4", "-1", "two", "1.5", ""]) {
       expect((await get(n)).status).toBe(404);
