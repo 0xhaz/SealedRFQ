@@ -730,14 +730,33 @@ async function stageDb() {
     log("   (the on-chain tender still commits to v1, which is the superseded-pack warning)");
   }
 
+  /*
+   * THE READ HAS TO BE INSIDE A TENANT, and this is where it silently was not.
+   *
+   * `pool.query` opens a transaction with no `app.user_id` or `app.org_id` set, and every policy
+   * on `pack_documents` consults them — so the SELECT returned nothing, the two loops below never
+   * ran, `recordDownload` was never called, and the summary line underneath announced a download
+   * log that did not exist. Nothing threw, because there was nothing to throw: zero rows is a
+   * perfectly good answer to a query nobody is entitled to see the rows of. The symptom was an
+   * empty "who has taken the pack" panel on a seeded workspace, and the fixture insisting it had
+   * filled one.
+   *
+   * The buyer is the right tenant to read as: they own the request, and the buyer's own view is
+   * the one the panel renders.
+   */
   log("\n── download log");
+  let logged = 0;
   for (const t of [...TENDERS, ...OFF_CHAIN]) {
     const r = state.requests[t.key];
     if (!r || t.pack === false) continue;
-    const { rows } = await pool.query(
-      "SELECT id FROM pack_documents WHERE request_id = $1 ORDER BY created_at LIMIT 2",
-      [r.requestId],
-    );
+    const rows = await withTenant(userId, buyer, async (q) => {
+      const res = await q.query(
+        "SELECT id FROM pack_documents WHERE request_id = $1 ORDER BY created_at LIMIT 2",
+        [r.requestId],
+      );
+      return res.rows;
+    });
+    if (rows.length === 0) log(`   ${t.key}: no pack documents visible to the buyer`);
     for (const row of rows) {
       for (const org of suppliers) {
         try {
@@ -746,13 +765,15 @@ async function stageDb() {
             packDocumentId: row.id,
             orgId: org,
           });
+          logged += 1;
         } catch (e) {
           log(`   ${t.key}: download — ${e.message}`);
         }
       }
     }
   }
-  log("   recorded who fetched which document, for every published pack");
+  // The count, so a run that recorded nothing cannot read as a run that recorded everything.
+  log(`   ${logged} download(s) recorded across every published pack`);
 
   saveState(state);
   log("\n── database stage complete");
