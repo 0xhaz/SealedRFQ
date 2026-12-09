@@ -107,10 +107,15 @@ const ATTESTATION_LOG = "0xBE3b811E8c812910E8bCC662Deff9C0CB829C24a";
  * single URL is a single point of failure.
  */
 const RPCS = [
+  // ARC_RPC_URL first when it is set, because `fallback` ranks by health over time and a write
+  // that meets a dead endpoint on its first try still fails: two of these three were returning
+  // nothing while a tender was being created, and the stage died with "fetch failed" twice
+  // before anyone thought to curl them. Pinning the one that answers is the recovery.
+  ...(process.env.ARC_RPC_URL ? [process.env.ARC_RPC_URL] : []),
   "https://rpc.testnet.arc.io",
   "https://rpc.testnet.arc.network",
   "https://rpc.blockdaemon.testnet.arc.network",
-];
+].filter((u, i, all) => all.indexOf(u) === i);
 
 const arcTestnet = defineChain({
   id: CHAIN_ID,
@@ -285,9 +290,9 @@ const TENDERS = [
   {
     key: "qualified",
     type: "RFQ",
-    title: "Controlled-substance cold chain, Nordic depots",
+    title: "Controlled-substance cold chain, 14 depots",
     description:
-      "Temperature-controlled transport and storage of scheduled pharmaceutical stock across depots in Denmark, Finland, Norway and Sweden. Bidders must be verified on Concordium before a bid is accepted: the contract refuses a commit from an address with no current qualification for this tender, and refuses the award if the qualification has lapsed by then.",
+      "Temperature-controlled transport and storage of scheduled pharmaceutical stock across fourteen depots, with continuous 2-8\u00b0C monitoring and chain-of-custody records per consignment. Bidders must be verified on Concordium before a bid is accepted: the contract refuses a commit from an address holding no current qualification for this tender, and refuses the award if that qualification has lapsed by then.",
     // Public, so the notice can be read with no account — which is the point of a tender whose
     // gate is identity rather than invitation. Anyone may come and prove; not everyone may bid.
     invited: false,

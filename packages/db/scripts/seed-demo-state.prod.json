@@ -82,13 +82,22 @@
       "requestId": "9424c336-70d2-449a-8445-0365f04c150d",
       "want": "Draft — not yet open, no pack published"
     },
-    "qualified": {
+    "qualified_v1_cancelled": {
       "requestId": "6bbaacfb-b8b8-4956-b48e-491c96df6d90",
       "want": "Bidding — Concordium required, so an unqualified commit is refused on chain",
       "manifestRoot": "0x6ef12ee03e245ea0d08107763cd939676667b3a9020347423e2a5276b7cd3eac",
       "deadlineAt": 1797061085,
       "rfqId": 12,
       "createTx": "0x68ec380b13976155fa6e9d2948cd537a2bf91b41823f73f18cce296e8dc626a5",
+      "requiresConcordium": true
+    },
+    "qualified": {
+      "requestId": "e81b4d7b-9547-4455-8425-76c77f4c3c5f",
+      "want": "Bidding — Concordium required, so an unqualified commit is refused on chain",
+      "manifestRoot": "0x9763f16cc079e2c954fa2b0e31db4cdbf9759e6167f884dad119ac7b0738bb79",
+      "deadlineAt": 1797062406,
+      "rfqId": 13,
+      "createTx": "0x7de331c3424eac500de1b76ecb7543e16bc776d882910200055162f8b9074959",
       "requiresConcordium": true
     }
   }

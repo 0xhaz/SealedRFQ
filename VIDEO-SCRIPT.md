@@ -17,7 +17,7 @@ Everything described here is live on **https://www.sealedrfq.com** against **Arc
 |---|---|---|
 | `lifecycle` — Automated case-packing line, Klang DC | rfq **10** | delivered and paid across three milestones, retention released |
 | `bidding` — 1,200 handheld barcode terminals | rfq **11** | open for bids, pack superseded by addendum 1 |
-| `qualified` — Controlled-substance cold chain | rfq **12** | **Concordium gate armed**: an unqualified commit is refused on chain |
+| `qualified` — Controlled-substance cold chain, 14 depots | rfq **13** | Concordium gate armed: an unqualified commit is refused on chain |
 | `reveal`, `noaward`, `sounding` | database | public notices anyone can open without an account |
 
 **2. Mint a fresh tender to bid on live.** Its window has to start when *you* sit down, or it will
@@ -34,7 +34,7 @@ the sealing step. It prints the request id; keep the tab open.
 **3. Tabs to have ready**, in order of use:
 
 1. `https://www.sealedrfq.com` — the landing page
-2. `https://www.sealedrfq.com/tender/6bbaacfb-b8b8-4956-b48e-491c96df6d90` — the
+2. `https://www.sealedrfq.com/tender/e81b4d7b-9547-4455-8425-76c77f4c3c5f` — the
    Concordium-gated notice: public to read, refused at the bid
 3. `https://www.sealedrfq.com/qualify` — the Concordium gate
 4. The new `selfbid` tender's bid page — signed in
@@ -134,12 +134,16 @@ delivered cannot be held hostage."
 
 ## 2:38 – 3:00 · The claim, checkable
 
-> **SCREEN** — `/evidence`, then an `/audit/<id>` page. Finish on the landing page.
+> **SCREEN** — `/evidence`. Let the Concordium panel finish its live check so the badge, the
+> CIS-8 key binding and the epoch registry are all on screen, then the CCDExplorer link. Finish
+> on the landing page.
 
-"Every decision here can be re-checked by someone who doesn't trust us: the rubric hash, the
-decision memo, the award, the payments. All of it is on a public chain, and the audit page
-re-computes the hashes in front of you. That's the whole point — not an audit trail we wrote about
-ourselves, but one anyone can repeat. SealedRFQ, on Arc and Concordium."
+"The agent doing the scoring has an identity you can check. It's registered in Concordium's
+agent registry, it carries the Verified by Concordium badge, and the key that badge binds is the
+same key Arc records its decisions from. One key, both chains. Every claim on this page re-runs
+against a live Concordium node when you load it, and the links go straight to CCDExplorer. An
+audit trail anyone can repeat is worth more than one we wrote about ourselves. SealedRFQ, on Arc
+and Concordium."
 
 ---
 

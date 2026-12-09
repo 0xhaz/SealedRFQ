@@ -159,6 +159,110 @@ exist.
 
 Run it yourself: `./script/demo.sh testnet`.
 
+## Concordium: who the agent is, and who may bid
+
+Three things in this system come from Concordium, and each of them answers a question Arc cannot.
+
+**The evaluator has an identity you can check.** The agent is registered as agent 1 in CIS-8004 on
+Concordium testnet, owned by
+[`4DBCxp3G…7FGb`](https://testnet.ccdexplorer.io/testnet/account/4DBCxp3GVDmTwtB1Z718ojSCEy1eBp6oJ7RrNTJk8BUsJn7FGb).
+Its [agent card](https://www.sealedrfq.com/.well-known/agent-card.json) carries the badge
+extension and names the registry it is registered in, and the card is trusted only for where to
+look: CIS-8 is then asked whether that owner owns the key the card names. A card pointing at
+somebody else's binding fails.
+
+What makes the badge worth anything here is that the key it binds is
+`0x82D0ab44CBdd811E6836C7F88ff6eCb094D26774`, the address holding `EVALUATOR` on the Arc
+attestation log. One key, both chains: the agent carrying the badge is the agent Arc records
+decisions from. A badge that merely shared a project name with a deployment would prove nothing.
+
+| | CCDExplorer |
+|---|---|
+| Agent registry (CIS-8004) | [`13042.0`](https://testnet.ccdexplorer.io/testnet/instance/13042/0) |
+| Key registry (CIS-8) | [`12940.0`](https://testnet.ccdexplorer.io/testnet/instance/12940/0) |
+| Agent owner account | [`4DBCxp3G…7FGb`](https://testnet.ccdexplorer.io/testnet/account/4DBCxp3GVDmTwtB1Z718ojSCEy1eBp6oJ7RrNTJk8BUsJn7FGb) |
+
+**Suppliers prove eligibility without handing over their identity.** A buyer may require a
+Concordium check on a tender. The supplier proves residence within an accepted set of countries,
+and the proof discloses only that the rule is met: no name, no date of birth, not even which
+country. `ConcordiumQualifier` records the result against the organisation, and
+`QualifiedRFQRegistryV2` asks it twice, at the bid and again at the award. The second check exists
+because a contract cannot see a revocation, so a qualification is time-bounded and has to be
+refreshed. It refuses the award rather than the reveal, so a supplier whose proof lapsed loses the
+tender and keeps the deposit they posted while they were eligible.
+
+Each qualification carries a nullifier scoped to one tender. Two wallets belonging to the same
+entity produce the same nullifier, so the second is refused with `NullifierAlreadyUsed`. That is
+what a minimum-bidder rule has to mean to mean anything, since counting wallets counts nothing.
+
+**Concordium finality is verified on Arc, not asserted.** `ConcordiumEpochRegistry` checks a
+quorum-signed finalization certificate before any qualification is recorded, so a qualifier who
+cannot produce a genuine, recent certificate cannot register anything whatever it claims to have
+checked. It is fail-closed: a reward period with no registered committee refuses every
+certificate.
+
+### Concordium contracts on Arc testnet
+
+| Contract | Address |
+|---|---|
+| `QualifiedRFQRegistryV2` | [`0x24cedDfcBd0E63829a561fb5c701a9Dc4430FF6c`](https://explorer.testnet.arc.io/address/0x24cedDfcBd0E63829a561fb5c701a9Dc4430FF6c) |
+| `ConcordiumQualifier` | [`0xfF49A3A89739b390161Be11F57dd5c945647C334`](https://explorer.testnet.arc.io/address/0xfF49A3A89739b390161Be11F57dd5c945647C334) |
+| `ConcordiumEpochRegistry` | [`0xf5c335a603193ca5CBb93b6362510d022F264EA6`](https://explorer.testnet.arc.io/address/0xf5c335a603193ca5CBb93b6362510d022F264EA6) |
+
+[`/evidence`](https://www.sealedrfq.com/evidence) re-runs every one of these checks live against a
+Concordium node and shows what each one returned. Nothing on it is cached from a build.
+
+### What this does not establish
+
+Four limits, written down because an identity claim that overstates itself is worse than none.
+
+Identity provider 0 on Concordium testnet is the test issuer and attests without checking
+anything. A qualification here is a testnet identity and not a verified company.
+
+A residence proof is an attribute of the person signing. It is not evidence that the company is
+trading, is solvent, or that the signer may contract for it.
+
+The nullifier is an HMAC over a server-held secret. The contract enforces that one nullifier is
+claimed once per tender; deriving it honestly is the verifier's job, and a dishonest verifier
+could issue two.
+
+Concordium exposes no state proof for its committee, so the signer set is registered by an updater
+and taken on trust. That is tolerable only because it is public and falsifiable: anyone can read
+the same committee off a Concordium node and compare it with the hash registered on Arc.
+
+## Path to production
+
+What stands between this and real buyers, in the order it would have to be done.
+
+**Identity that means something.** Testnet IdP 0 attests without checking, so the first move is
+Concordium mainnet with real identity providers, and a policy written per tender by the buyer
+rather than one hard-coded country set. The contracts already take the policy as a parameter; what
+changes is who issues the credential.
+
+**A committee updater that is somebody's job.** `ConcordiumEpochRegistry` is fail-closed and its
+signer set expires every reward period, so a missed update stops every qualification in the
+system. Today that is a script. In production it is a monitored service with alerting, and a
+documented manual path for when it fails.
+
+**Secrets out of environment variables.** The nullifier HMAC secret and the qualifier key live in
+`.env` files. Both belong in a KMS, with the qualifier key in an HSM, because a leaked qualifier
+key can write qualifications for anyone.
+
+**The honest gap in CIS-8004.** The testnet instance is configured against the mainnet CIS-8
+address, so it refuses external references however correct the binding is. On mainnet that
+mismatch disappears. Until then the badge verifies through our own check rather than through the
+registry's.
+
+**Everything that is already true of the Arc half.** The contracts run on Arc mainnet with real
+USDC, a complete lifecycle has settled there, and the procurement policy refuses an over-budget
+award today. The V2 Concordium stack is testnet only, so promoting it is a deploy and a
+configuration change rather than new mechanism.
+
+**What a buyer still has to do themselves.** This proves a person is who an issuer says they are.
+It does not vet a supplier. Trading history, insurance, certifications and the authority to
+contract are all outside it, and a procurement team that treated a Concordium badge as
+pre-qualification would be making a mistake this system cannot stop them making.
+
 ## V1 is retired: legacy contracts, no V1 interface
 
 The wallet-first V1 pages (`/rfqs`, `/suppliers`, `/admin`) are gone from the application, which now

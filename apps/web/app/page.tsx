@@ -251,6 +251,22 @@ export default function Home() {
           </div>
           <div className="cap-row">
             <h3>
+              <i>🪪</i> The agent has an identity you can check
+            </h3>
+            <p>
+              The evaluator is registered as agent 1 in CIS-8004 on Concordium, and its{" "}
+              <a href="/.well-known/agent-card.json">agent card</a> carries the Verified by
+              Concordium badge. The card is trusted only for where to look: CIS-8 is then asked
+              whether that owner owns the key the card names, so a card pointing at somebody
+              else&apos;s binding fails. The key it binds is the address holding{" "}
+              <span className="mono-sm">EVALUATOR</span> on Arc, so the agent carrying the badge
+              is the agent Arc records decisions from. <a href="/evidence">Every check, re-run
+              live</a>.
+            </p>
+          </div>
+
+          <div className="cap-row">
+            <h3>
               <i>🤖</i> The agent sells its work over x402
             </h3>
             <p>
