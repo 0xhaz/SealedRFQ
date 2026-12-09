@@ -1,0 +1,146 @@
+# SealedRFQ — three-minute demo script
+
+A recording script: spoken dialogue on the left of each beat, what to have on screen beside it.
+Read it aloud once before recording — the timings assume roughly 150 words a minute, and the whole
+thing is about 450 words, which leaves air.
+
+Everything described here is live on **https://www.sealedrfq.com** against **Arc testnet (chain
+5042002)** and **Concordium testnet**. Nothing in this script needs a local server.
+
+---
+
+## Before you press record
+
+**1. Seed state.** Already done. The production database holds ten tenders, and on chain:
+
+| What | Where | Shows |
+|---|---|---|
+| `lifecycle` — Automated case-packing line, Klang DC | rfq **10** | delivered and paid across three milestones, retention released |
+| `bidding` — 1,200 handheld barcode terminals | rfq **11** | open for bids, pack superseded by addendum 1 |
+| `reveal`, `noaward`, `sounding` | database | public notices anyone can open without an account |
+
+**2. Mint a fresh tender to bid on live.** Its window has to start when *you* sit down, or it will
+have lapsed before the browser is open. Run this **immediately** before recording:
+
+```bash
+cd packages/db
+STATE_FILE=seed-demo-state.prod.json MINUTES=40 STAGE=selfbid node scripts/seed-remote.mjs
+```
+
+That gives you forty minutes of bidding on a brand-new tender — enough to record several takes of
+the sealing step. It prints the request id; keep the tab open.
+
+**3. Tabs to have ready**, in order of use:
+
+1. `https://www.sealedrfq.com` — the landing page
+2. `https://www.sealedrfq.com/tender/384ebbbc-7e3e-4845-ada9-267c6f532fe6` — a public notice
+3. `https://www.sealedrfq.com/qualify` — the Concordium gate
+4. The new `selfbid` tender's bid page — signed in
+5. `https://www.sealedrfq.com/app/<your-org>/requests/022d3a44-c1ea-49c8-acfa-7fffa0721dda/delivery` — the finished engagement
+6. `https://www.sealedrfq.com/evidence` — verification
+
+**4. One honest caution before you narrate.** The money is testnet USDC, so an award reads as
+`0.425 USDC` rather than a six-figure contract. Don't hide it and don't dwell on it — the line in
+beat 6 handles it. Likewise, Concordium **identity provider 0 on testnet attests without checking
+anything**. Say "testnet identity", never "verified company", or the claim is false.
+
+---
+
+## 0:00 – 0:18 · The problem
+
+> **SCREEN** — the landing page, scrolling slowly.
+
+"Procurement awards are decided in private. The buyer sees every bid before choosing, the scoring
+criteria can be reinterpreted afterwards, and a losing supplier is rarely told why. Favouritism and
+an honest decision look identical from the outside. The usual fix is an audit trail written by the
+same party that made the decision."
+
+---
+
+## 0:18 – 0:40 · A public notice, and who may bid
+
+> **SCREEN** — the public tender notice. Scroll to the documents, then click through to `/qualify`.
+
+"SealedRFQ puts the decision somewhere neither party controls. The notice is public — no account,
+no login. The documents behind it are not. To open the pack and bid, a supplier proves on
+Concordium that they are resident in one of four Nordic countries, using a zero-knowledge proof
+that reveals the country and nothing else. Not their name, not their date of birth. The seat is
+recorded against the company, so one company gets one seat per tender."
+
+---
+
+## 0:40 – 1:12 · The sealed bid
+
+> **SCREEN** — the bid form on the fresh tender. Type a price. Submit. Let the wallet pop and
+> confirm. Land on the confirmation showing the commitment hash.
+
+"Now the bid. The price is hashed in the browser with a random salt that never leaves it. What goes
+on chain is the hash and a deposit — the chain records *that* you bid, never *what* you bid. The
+buyer cannot see it. Neither can we. And the deposit is what makes it binding rather than a free
+option: fail to reveal later and you forfeit it."
+
+---
+
+## 1:12 – 1:38 · Reveal and scoring
+
+> **SCREEN** — the opening page on an already-revealed tender, both prices visible. Then the
+> analysis tab showing the rubric hash.
+
+"When bidding closes, each bidder reveals, and the contract checks the price against the hash they
+committed to earlier. Only then does anyone see the numbers. The evaluator scores them against a
+rubric whose hash was fixed on chain *before* bidding opened — so the criteria cannot be
+reinterpreted after the prices are known. It is arithmetic, not a language model, because a score
+has to be reproducible by anyone holding the same rubric and the same bids."
+
+---
+
+## 1:38 – 2:02 · The award the contract refuses
+
+> **SCREEN** — the award panel. If you have time, show the refusal list on `/evidence`.
+
+"The evaluator recommends; it does not decide. Its memo is anchored on chain, and the registry then
+refuses to award any supplier that memo did not name. The buyer can award the recommended bidder,
+or nobody — there is no third option. Over budget, too few bidders, a rubric that doesn't match the
+published hash, too much spend concentrated on one supplier: each of those is a refusal from the
+contract, not a warning from the interface."
+
+---
+
+## 2:02 – 2:38 · Delivery and the money
+
+> **SCREEN** — the delivery page for the Klang case-packing line. Three milestones, all accepted,
+> retention released, engagement **Completed**.
+
+"Award is where most procurement demos stop, and it's where the interesting part starts. Payment
+runs milestone by milestone through ERC-8183 escrow. Here the supplier delivered three times, the
+buyer accepted three times, and each acceptance released that milestone's share — thirty, thirty,
+forty percent — with five percent held back and paid out at final acceptance. These are testnet
+amounts, so the figures are small; the mechanism is the one a real contract would use. And if the
+buyer simply goes quiet past the acceptance window, anyone can trigger the release. A supplier who
+delivered cannot be held hostage."
+
+---
+
+## 2:38 – 3:00 · The claim, checkable
+
+> **SCREEN** — `/evidence`, then an `/audit/<id>` page. Finish on the landing page.
+
+"Every decision here can be re-checked by someone who doesn't trust us: the rubric hash, the
+decision memo, the award, the payments. All of it is on a public chain, and the audit page
+re-computes the hashes in front of you. That's the whole point — not an audit trail we wrote about
+ourselves, but one anyone can repeat. SealedRFQ, on Arc and Concordium."
+
+---
+
+## If a take goes wrong
+
+- **The wallet pops the wrong network.** Arc testnet is chain 5042002. Switch before recording; a
+  mid-take network switch costs twenty seconds of silence.
+- **The fresh tender lapsed.** Re-run the `STAGE=selfbid` command. A tender keeps the deadline it
+  committed to on chain, so there is no extending one after the fact — only minting another.
+- **The first page load bounces through `accounts.dev`.** That is Clerk's development-instance
+  handshake and it happens once per browser. Load every tab before you record and it will not
+  appear in the take.
+- **A page shows a superseded-pack warning.** That is the `bidding` tender behaving correctly —
+  its on-chain tender commits to pack v1 and an addendum has since published v2. Either explain it
+  in one line or use a different tender.

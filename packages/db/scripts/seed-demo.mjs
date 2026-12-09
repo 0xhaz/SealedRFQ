@@ -28,6 +28,7 @@
  *   STAGE=commit  place the sealed bids that have to land before the bid deadlines       (~1 min)
  *   STAGE=reveal  reveal the bids whose tenders have reached the reveal phase            (waits)
  *   STAGE=award   attest an AWARD_RECOMMENDATION and award one tender                    (waits)
+ *   STAGE=deliver deliver and accept every milestone, then withdraw the credits        (~2 min)
  *   STAGE=status  print what the chain and the database currently say
  *
  * Every stage is resumable and idempotent: it reads what already exists and leaves it alone. State
@@ -38,13 +39,27 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { AttestationLogAbi, RFQRegistryAbi, hashScoringRubric } from "@sealedrfq/shared";
-import { http, createPublicClient, createWalletClient, defineChain, fallback, toHex } from "viem";
+import {
+  AgenticCommerceAbi,
+  AttestationLogAbi,
+  RFQRegistryAbi,
+  SealedRFQAdapterAbi,
+  hashScoringRubric,
+} from "@sealedrfq/shared";
+import {
+  http,
+  createPublicClient,
+  createWalletClient,
+  defineChain,
+  fallback,
+  formatUnits,
+  toHex,
+} from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 import { pool, withTenant, withUser } from "@sealedrfq/db";
 import { recordChainTender } from "@sealedrfq/db/chainTenders";
-import { upsertOrganization, upsertUser } from "@sealedrfq/db/identity";
+import { upsertMembership, upsertOrganization, upsertUser } from "@sealedrfq/db/identity";
 import { acknowledgePack, recordDownload } from "@sealedrfq/db/packAccess";
 import {
   answerClarification,
@@ -57,7 +72,17 @@ import { createRequest, invite, setStatus } from "@sealedrfq/db/requests";
 import { setListing, updateCompanyProfile } from "@sealedrfq/db/workspace";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const STATE_FILE = join(HERE, "seed-demo-state.json");
+/**
+ * Where the seed remembers what it has already done.
+ *
+ * ONE FILE PER DATABASE, which is why this is overridable. The state file holds `requestId`s —
+ * primary keys in a particular database — and every stage skips work it finds recorded there. Point
+ * the seed at a second database while reading the first one's state and `STAGE=db` reports each
+ * tender as already made, creates nothing, and leaves every later stage building on rows that are
+ * not there. The failure is silent and the output looks like success, so the file is named after
+ * the target rather than shared across them.
+ */
+const STATE_FILE = join(HERE, process.env.STATE_FILE ?? "seed-demo-state.json");
 
 // ───────────────────────── identities ─────────────────────────
 
@@ -220,6 +245,32 @@ const TENDERS = [
     want: "Awarded — attested and awarded to the cheapest revealed bid",
   },
   {
+    key: "lifecycle",
+    type: "RFQ",
+    title: "Automated case-packing line, Klang DC",
+    description:
+      "Supply, installation and commissioning of a servo case-packing line at the Klang distribution centre, rated 40 cases a minute, including guarding to EN ISO 13857, operator training and twelve months of parts cover. Priced and paid against three milestones: delivery to site, mechanical installation, and commissioning sign-off.",
+    invited: true,
+    bid: 10,
+    reveal: 18,
+    award: 3 * DAY,
+    commits: ["s1", "s2"],
+    reveals: ["s1", "s2"],
+    awardTo: "s1",
+    // THREE MILESTONES AND A RETENTION, which is the whole reason this tender exists alongside
+    // `awarded`. That one is a single 100% milestone with no retention, so its engagement opens
+    // and closes in one acceptance and never shows a payment schedule at all. Real procurement
+    // pays against progress and holds a little back until the end, and the contracts model both —
+    // but only a tender that asked for them can demonstrate them.
+    milestoneBps: [3000, 3000, 4000],
+    // 5% withheld from each milestone and released when the engagement completes. The supplier's
+    // credit therefore grows three times and then once more at the end, which is what makes
+    // retention visible rather than merely configured.
+    retentionBps: 500,
+    deliver: true,
+    want: "Completed — delivered and paid across three milestones, retention released",
+  },
+  {
     key: "noaward",
     type: "RFQ",
     title: "Site security monitoring, 18 depots",
@@ -340,6 +391,9 @@ const docsFor = (t) => {
 const log = (...a) => console.log(...a);
 const sha256 = (b) => createHash("sha256").update(b).digest("hex");
 
+/** Six decimals, because on Arc USDC is both the gas token and the money. */
+const usdc = (v) => `${formatUnits(v ?? 0n, 6)} USDC`;
+
 const loadState = () =>
   existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, "utf8")) : {};
 const saveState = (s) => writeFileSync(STATE_FILE, `${JSON.stringify(s, null, 2)}\n`);
@@ -415,6 +469,36 @@ async function stageDb() {
   log(`   buyer    ${buyer}  ${CLERK.buyer.name}`);
   log(`   supplier ${nordwind}  ${CLERK.nordwind.name}`);
   log(`   supplier ${baltic}  ${CLERK.baltic.name}`);
+
+  /*
+   * THE MEMBERSHIPS, WITHOUT WHICH NONE OF THE ABOVE IS REACHABLE. `requireOrg` resolves the
+   * workspace from the session's organisation, and row-level security keys every procurement table
+   * to a membership row. Seed a database that has none and the tenders exist, the policies hide
+   * them from everybody, and `/app` sends the only person who should see them back to choose an
+   * organisation they are not in.
+   *
+   * Clerk's webhook is what normally writes these, and on a fresh deployment it cannot: Clerk
+   * delivers events, it does not backfill them, so a membership created months before the endpoint
+   * existed is never sent. The row has to be made here or the seed is unusable remotely.
+   *
+   * `sync_membership` is the same function the webhook calls, so this is the real door and not an
+   * INSERT around it — including its idempotence, which is what lets this stage be re-run.
+   */
+  for (const [label, org, role] of [
+    ["buyer", CLERK.buyer, "org:admin"],
+    ["nordwind", CLERK.nordwind, "org:admin"],
+    ["baltic", CLERK.baltic, "org:admin"],
+  ]) {
+    await upsertMembership({
+      clerkUserId: CLERK.user,
+      clerkOrgId: org.id,
+      role,
+      // Dated now rather than epoch: `sync_membership` orders by this, and a zero timestamp loses
+      // to every later event, including a removal that has already been processed.
+      at: new Date(),
+    });
+    log(`   member   ${CLERK.user} -> ${label} as ${role}`);
+  }
 
   const state = loadState();
   state.ids = { userId, buyer, nordwind, baltic };
@@ -852,12 +936,16 @@ async function stageCreate() {
       bidDeadline,
       revealDeadline,
       awardDeadline,
-      retentionBps: 0,
-      deliveryWindow: DELIVERY_WINDOW,
-      acceptanceWindow: ACCEPTANCE_WINDOW,
+      // THE ENGAGEMENT'S SHAPE IS FIXED HERE AND NOWHERE ELSE. `award` hands these straight to
+      // `adapter.startEngagement`, and the adapter stores them per rfq, so a tender that is to
+      // show more than one milestone has to have said so before a single bid was placed. There is
+      // no later call that adds one. Defaults keep every existing tender byte-identical.
+      retentionBps: t.retentionBps ?? 0,
+      deliveryWindow: t.deliveryWindow ?? DELIVERY_WINDOW,
+      acceptanceWindow: t.acceptanceWindow ?? ACCEPTANCE_WINDOW,
       transitWindow: 0,
       bidMode: 0,
-      milestoneBps: [10_000],
+      milestoneBps: t.milestoneBps ?? [10_000],
       requiresProposal: t.type === "RFP",
       invitees,
       requiresQualification: false,
@@ -1455,6 +1543,240 @@ async function stageStatus() {
 
 // ───────────────────────── main ─────────────────────────
 
+// ───────────────────────── STAGE=deliver ─────────────────────────
+
+const ENGAGEMENT_STATES = [
+  "None",
+  "Active",
+  "Completed",
+  "Rejected",
+  "Disputed",
+  "Resolved",
+  "Abandoned",
+];
+const JOB_STATES = ["Open", "Funded", "Submitted", "Completed", "Rejected", "Expired"];
+
+/**
+ * What the supplier hands over. A real deliverable hash commits to the actual artefact — a signed
+ * installation certificate, a packing list, a test report — and the counterparty checks it against
+ * the file they were sent. This one commits to nothing but itself, which is the honest limit of a
+ * fixture: it proves the escrow moves on a hash, not that anything was built.
+ */
+const deliverableFor = (rfqId, milestone) =>
+  `0x${sha256(Buffer.from(`sealedrfq.demo.deliverable|${rfqId}|${milestone}`, "utf8"))}`;
+
+/**
+ * Carry an awarded tender through delivery to a completed engagement, milestone by milestone.
+ *
+ * WHY THIS STAGE HAD TO EXIST. `award` already starts the engagement — the registry calls
+ * `adapter.startEngagement` inside `award()`, funds the first milestone's job and opens it. So the
+ * seed has always left every awarded tender sitting at "funded, awaiting delivery", and the one
+ * thing a procurement demo most needs to show — that the money actually reaches the supplier when
+ * the work lands — was the one thing no stage performed. `/delivery` rendered a real page about a
+ * contract on which nothing had ever happened.
+ *
+ * THE LOOP READS THE CHAIN RATHER THAN COUNTING. Each pass asks the adapter what the engagement
+ * says and the ACP what the job says, then does the single next thing those two answers allow:
+ * a funded job is one the supplier delivers against, a submitted one is the buyer's to accept, and
+ * anything else ends the tender's turn. That is what makes the stage resumable — interrupt it
+ * after milestone two and the next run reads "milestone three, funded" and carries on — and it is
+ * also why it cannot run ahead of the contracts: every transition is the contracts' to permit.
+ *
+ * TWO DIFFERENT WALLETS, WHICH IS THE POINT. The supplier submits and the buyer accepts; neither
+ * can do the other's half. `acceptMilestone` is `_requireReviewer`, so the buyer's key signs it,
+ * and `submit` is `msg.sender != job.provider -> Unauthorized`. A fixture that drove both sides
+ * from one key would prove nothing about the control that matters here.
+ *
+ * WHAT IT DOES NOT DO. It never rejects a milestone, never disputes one and never lets one lapse.
+ * Those paths are real and the adapter implements all three; they are just not what a demo of the
+ * successful path should leave behind in the database. `STAGE=status` will show the engagement as
+ * Completed, which is the claim being made.
+ */
+async function stageDeliver() {
+  const env = readTestnetEnv();
+  const state = loadState();
+  const pk = { s1: env.SUPPLIER_1_PK, s2: env.SUPPLIER_2_PK, s3: env.SUPPLIER_3_PK };
+
+  const buyerAccount = privateKeyToAccount(env.BUYER_PK);
+  const buyerWallet = createWalletClient({ account: buyerAccount, chain: arcTestnet, transport });
+
+  // Resolved from the registry rather than pasted in: the deployment json lists the adapter under
+  // `reused`, and a seed that hard-codes an address it did not read is a seed that silently drives
+  // the wrong contract the first time one is redeployed.
+  const adapter = await publicClient.readContract({
+    address: REGISTRY,
+    abi: RFQRegistryAbi,
+    functionName: "adapter",
+  });
+  const acp = await publicClient.readContract({
+    address: adapter,
+    abi: SealedRFQAdapterAbi,
+    functionName: "acp",
+  });
+  log(`   adapter ${adapter}`);
+  log(`   acp     ${acp}`);
+
+  const engagementOf = (rfqId) =>
+    publicClient.readContract({
+      address: adapter,
+      abi: SealedRFQAdapterAbi,
+      functionName: "getEngagement",
+      args: [BigInt(rfqId)],
+    });
+
+  const settled = [];
+
+  for (const t of TENDERS.filter((x) => x.deliver && wanted(x.key))) {
+    const r = state.requests?.[t.key];
+    if (!r?.rfqId) {
+      log(`   ${t.key}: no rfq yet — run STAGE=create`);
+      continue;
+    }
+    const supplierKey = pk[t.awardTo];
+    if (!supplierKey) throw new Error(`${t.key}: awardTo "${t.awardTo}" has no key`);
+    const supplierAccount = privateKeyToAccount(supplierKey);
+    const supplierWallet = createWalletClient({
+      account: supplierAccount,
+      chain: arcTestnet,
+      transport,
+    });
+
+    log(`\n   ${t.key}: rfq ${r.rfqId}`);
+
+    // Bounded so a contract state this stage does not understand ends the run instead of spinning.
+    // Two transactions per milestone, plus slack.
+    for (let step = 0; step < 32; step++) {
+      const e = await engagementOf(r.rfqId);
+      const status = ENGAGEMENT_STATES[e.status] ?? `unknown(${e.status})`;
+
+      if (status === "None") {
+        log(`   ${t.key}: no engagement — the tender is not awarded yet`);
+        break;
+      }
+      if (status !== "Active") {
+        log(`   ${t.key}: engagement ${status}`);
+        if (status === "Completed") {
+          settled.push({ key: t.key, buyer: e.buyer, supplier: e.supplier });
+        }
+        break;
+      }
+
+      const milestone = Number(e.currentMilestone) + 1;
+      const of = `${milestone}/${e.milestoneCount}`;
+      const job = await publicClient.readContract({
+        address: acp,
+        abi: AgenticCommerceAbi,
+        functionName: "getJob",
+        args: [e.currentJobId],
+      });
+      const jobStatus = JOB_STATES[job.status] ?? `unknown(${job.status})`;
+
+      if (jobStatus === "Funded" || jobStatus === "Open") {
+        if (job.provider.toLowerCase() !== supplierAccount.address.toLowerCase()) {
+          log(`   ${t.key}: job ${e.currentJobId} belongs to ${job.provider}, not the seeded`);
+          log("          supplier — refusing to guess which key should deliver");
+          break;
+        }
+        await send(
+          supplierWallet,
+          {
+            address: acp,
+            abi: AgenticCommerceAbi,
+            functionName: "submit",
+            args: [e.currentJobId, deliverableFor(r.rfqId, milestone), "0x"],
+            chain: arcTestnet,
+            account: supplierAccount,
+          },
+          `supplier delivers milestone ${of}`,
+        );
+        continue;
+      }
+
+      if (jobStatus === "Submitted") {
+        await send(
+          buyerWallet,
+          {
+            address: adapter,
+            abi: SealedRFQAdapterAbi,
+            functionName: "acceptMilestone",
+            args: [BigInt(r.rfqId), toHex(`milestone ${milestone} accepted`, { size: 32 })],
+            chain: arcTestnet,
+            account: buyerAccount,
+          },
+          `buyer accepts milestone ${of} — payment released`,
+        );
+        continue;
+      }
+
+      log(`   ${t.key}: milestone ${of} job ${e.currentJobId} is ${jobStatus}; nothing to do here`);
+      break;
+    }
+
+    const e = await engagementOf(r.rfqId);
+    log(
+      `   ${t.key}: engagement ${ENGAGEMENT_STATES[e.status]}, ` +
+        `milestone ${e.currentMilestone}/${e.milestoneCount}, ` +
+        `retention held ${usdc(e.retentionHeld)}`,
+    );
+    r.engagement = ENGAGEMENT_STATES[e.status];
+    r.milestonesPaid = Number(e.currentMilestone);
+    saveState(state);
+  }
+
+  // ── the money, which is the only part a reader will check
+  //
+  // The adapter pays by CREDIT, not by transfer: `_release` books an amount the payee withdraws
+  // later. Until somebody calls `withdraw()` the supplier's wallet is unchanged, so a demo that
+  // stopped at "Completed" would show a contract claiming it had paid and a balance disagreeing.
+  const signers = new Map(
+    [env.BUYER_PK, env.SUPPLIER_1_PK, env.SUPPLIER_2_PK, env.SUPPLIER_3_PK]
+      .filter(Boolean)
+      .map((key) => {
+        const account = privateKeyToAccount(key);
+        return [
+          account.address.toLowerCase(),
+          { account, wallet: createWalletClient({ account, chain: arcTestnet, transport }) },
+        ];
+      }),
+  );
+
+  for (const who of settled) {
+    for (const [role, address] of [
+      ["supplier", who.supplier],
+      ["buyer", who.buyer],
+    ]) {
+      const credit = await publicClient.readContract({
+        address: adapter,
+        abi: SealedRFQAdapterAbi,
+        functionName: "withdrawable",
+        args: [address],
+      });
+      log(`   ${who.key}: ${role} ${address} has ${usdc(credit)} to withdraw`);
+      if (credit === 0n) continue;
+      const signer = signers.get(address.toLowerCase());
+      if (!signer) {
+        // Not a failure: the credit is the payee's and stays theirs until they claim it.
+        log(`   ${who.key}: no key here for ${address}, so the credit stays unclaimed`);
+        continue;
+      }
+      await send(
+        signer.wallet,
+        {
+          address: adapter,
+          abi: SealedRFQAdapterAbi,
+          functionName: "withdraw",
+          args: [],
+          chain: arcTestnet,
+          account: signer.account,
+        },
+        `${role} withdraws ${usdc(credit)}`,
+      );
+    }
+  }
+
+  log("\n── deliver stage complete");
+}
+
 const STAGES = {
   db: stageDb,
   wallets: stageWallets,
@@ -1465,6 +1787,7 @@ const STAGES = {
   commit: stageCommit,
   reveal: stageReveal,
   award: stageAward,
+  deliver: stageDeliver,
   status: stageStatus,
 };
 

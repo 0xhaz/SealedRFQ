@@ -42,6 +42,7 @@ STAGE=create  node scripts/seed-demo.mjs   # create every tender on chain, recor
 STAGE=commit  node scripts/seed-demo.mjs   # place the sealed bids
 STAGE=reveal  node scripts/seed-demo.mjs   # reveal the bids whose tenders reached Reveal
 STAGE=award   node scripts/seed-demo.mjs   # attest an AWARD_RECOMMENDATION, then award
+STAGE=deliver node scripts/seed-demo.mjs   # deliver and accept every milestone, then withdraw
 STAGE=settle  node scripts/seed-demo.mjs   # closeNoAward, then settle every deposit
 STAGE=status  node scripts/seed-demo.mjs   # what the chain and the database currently say
 
@@ -51,6 +52,73 @@ node scripts/seed-demo-verify.mjs          # read the seed back through the app'
 # A fresh tender with nothing committed, so you can seal your own bid and then reveal it:
 MINUTES=40 STAGE=selfbid node scripts/seed-demo.mjs
 ```
+
+## Past the award, which is where the interesting part starts
+
+`award` does more than it looks like: `RFQRegistry.award` calls `adapter.startEngagement` in the
+same transaction, which funds the first milestone's ERC-8183 job and opens it. So every awarded
+tender has always had a live engagement — and the seed stopped there, leaving `/delivery` rendering
+a real page about a contract on which nothing had happened. The one thing a procurement demo most
+needs to show, that the money reaches the supplier when the work lands, was the one thing no stage
+performed.
+
+`STAGE=deliver` carries it the rest of the way. For each tender marked `deliver: true` it reads the
+engagement and the job, does the single next thing those two allow, and repeats:
+
+- a **funded** job is one the supplier delivers against — `submit(jobId, deliverable)`
+- a **submitted** one is the buyer's to accept — `acceptMilestone(rfqId, reason)`, which releases
+  that milestone's share
+- anything else ends that tender's turn
+
+Two different keys sign those, and that is the point rather than an inconvenience: `submit` refuses
+anyone but the job's provider, and `acceptMilestone` refuses anyone but the buyer. Because each
+pass re-reads the chain rather than counting, the stage is resumable — interrupt it after milestone
+two and the next run sees "milestone three, funded" and carries on.
+
+Then it withdraws. **The adapter pays by credit, not by transfer**: `_release` books an amount the
+payee claims with `withdraw()`. A seed that stopped at `Completed` would leave a contract claiming
+it had paid and a wallet balance disagreeing.
+
+The `lifecycle` tender exists for this. `awarded` is a single 100% milestone with no retention, so
+its engagement opens and closes in one acceptance and never shows a payment schedule at all;
+`lifecycle` is `milestoneBps: [3000, 3000, 4000]` with `retentionBps: 500`. **Those are fixed at
+`createRFQ` and nowhere else** — `award` hands them straight to `startEngagement` — so a tender
+meant to show more than one milestone has to have said so before a single bid was placed. There is
+no later call that adds one.
+
+What it does not do: reject a milestone, dispute one, or let one lapse. All three are real and the
+adapter implements them; they are just not what a demo of the successful path should leave behind.
+
+## Seeding a database that is not the local container
+
+```bash
+cd packages/db
+STATE_FILE=seed-demo-state.prod.json STAGE=db node scripts/seed-remote.mjs
+```
+
+`seed-remote.mjs` reads `APP_DATABASE_URL`, `DATABASE_CA_CERT`, `DOCUMENT_ENCRYPTION_KEY` and
+`BLOB_STORE` from `.env.seed` at the repository root (override with `ENV_FILE`), then imports the
+seed. It is a separate entry point rather than a flag because `@sealedrfq/db` builds its pool at
+module scope and ESM hoists imports: a loader inside `seed-demo.mjs` would set the variables after
+the pool had already been built against localhost, seeding the wrong database while printing the
+right host. The file is parsed, never sourced, for the reason `migrate.sh` gives at length.
+
+**`STATE_FILE` is not optional here.** The state file records `requestId`s — primary keys in one
+particular database — and every stage skips work it finds recorded. Point the seed at a second
+database while reading the first one's state and `STAGE=db` reports every tender as already made,
+creates nothing, and leaves the later stages building on rows that do not exist. The output looks
+like success.
+
+**`DOCUMENT_ENCRYPTION_KEY` must match the deployment's.** Seed with a different key and the pack
+documents exist, hash correctly, and cannot be decrypted by the running application — a failure
+nobody meets until somebody downloads one.
+
+**Memberships are written here, which they are not locally.** `requireOrg` resolves the workspace
+from the session's organisation and row-level security keys every procurement table to a membership
+row. Clerk delivers webhook events but does not backfill them, so a membership created before the
+endpoint existed is never sent, and a freshly migrated database has none. `STAGE=db` calls
+`upsertMembership` — the same `app.sync_membership` the webhook calls — or the seeded tenders would
+be invisible to the only person who should see them.
 
 `STAGE=selfbid` is a stage and not a fixed entry in `TENDERS` because it is the one tender whose
 window has to start when a **person** sits down. The original fixed `selfbid` entry proved the
