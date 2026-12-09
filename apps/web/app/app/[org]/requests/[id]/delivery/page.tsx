@@ -190,6 +190,7 @@ export default async function DeliveryPage({
                       <th>Gross</th>
                       <th>Retention</th>
                       <th>State</th>
+                      <th>Invoice</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -227,6 +228,26 @@ export default async function DeliveryPage({
                           <td>{usdc(gross)}</td>
                           <td>{usdc(retention)}</td>
                           <td>{state}</td>
+                          {/*
+                           * ONLY THE DELIVERED MILESTONE HAS ONE, and the empty cells are the
+                           * honest answer rather than a missing feature. An invoice is dated from
+                           * the delivery it bills for; the adapter keeps `submittedAt` for the
+                           * open milestone only and no history, so an earlier milestone's date is
+                           * not in contract state. The route refuses those rather than inventing
+                           * a date, and a link that leads to a refusal is worse than no link.
+                           */}
+                          <td>
+                            {i === d.currentMilestone && d.submittedAt !== 0 ? (
+                              <Link
+                                href={`/app/${orgSegment}/requests/${id}/delivery/invoice/${i + 1}`}
+                                prefetch={false}
+                              >
+                                invoice
+                              </Link>
+                            ) : (
+                              <span className="hint">—</span>
+                            )}
+                          </td>
                         </tr>
                       );
                     })}
