@@ -126,10 +126,11 @@ export function WhoCanBid() {
       <h2 className="section-title">Before any of that: who is allowed to bid</h2>
       <p className="story-lede">
         A sealed bid is only worth sealing if the bidders are who they say they are. Before bidding
-        opens, a supplier proves on Concordium that the person signing is resident in one of four
-        Nordic countries — and the proof reveals membership of that set and nothing else. No name,
-        no date of birth, not even which of the four. The buyer turns the requirement on per tender;
-        the contract enforces it at the bid and again at the award.
+        opens, a supplier proves on Concordium that the person signing satisfies the buyer&apos;s
+        eligibility rule — residence within an accepted set of countries — and the proof discloses
+        only that the rule is met. No name, no date of birth, not even which country. Each buyer
+        sets the rule for their own tender, and the contract enforces it twice: once when the bid
+        is placed, and again when the award is made.
       </p>
 
       <div className="gate-grid">

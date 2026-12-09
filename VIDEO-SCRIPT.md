@@ -69,8 +69,8 @@ same party that made the decision."
 "SealedRFQ puts the decision somewhere neither party controls. The notice is public — no account,
 no login. Bidding is not. On this tender the buyer has required Concordium, so the contract
 refuses a bid from any address without a current proof: it reverts with NotQualified, on chain,
-before the bid exists. The proof shows the person signing is resident in one of four Nordic
-countries and nothing else — not their name, not their date of birth, not even which of the four.
+before the bid exists. The proof shows only that the person signing satisfies the buyer's
+eligibility rule — not their name, not their date of birth, not even which country they're in.
 And two wallets belonging to one company collide on the same nullifier, so one company gets one
 seat."
 

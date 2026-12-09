@@ -40,7 +40,10 @@ describe("the eligibility section's claims", () => {
 
   it("says the proof is about residence, which is what the policy asks", () => {
     expect(QUALIFICATION_POLICY.basis).toBe("residence");
-    expect(read(COMPONENT)).toMatch(/resident in/);
+    // The claim is that the page says the proof is about residence, not that it uses one
+    // particular phrasing — the first version of this asserted `/resident in/` and went red on a
+    // copy edit that said exactly the same thing.
+    expect(read(COMPONENT)).toMatch(/residen(ce|t)\b/i);
   });
 
   it("calls the testnet issuer what it is", () => {
